@@ -533,17 +533,17 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-gutter-md">
-          <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-sm">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 border border-light-outline-variant rounded-DEFAULT overflow-hidden divide-y md:divide-y-0">
+          <article className="p-gutter-md flex flex-col justify-between gap-gutter-sm border-b border-light-outline-variant md:border-r">
             <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-gutter-xs">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="flex items-center gap-gutter-xs min-w-0">
                   <PackageCheck className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
-                  <h4 className="font-label text-label-lg text-light-on-surface">
+                  <h4 className="font-label text-label-lg text-light-on-surface truncate">
                     {t.laporan.repSaldoTitle}
                   </h4>
                 </div>
-                <span className="px-2 py-0.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap">
+                <span className="font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap shrink-0">
                   {t.laporan.rowsKgBadge(
                     saldoReportRows.length,
                     totalStockKg.toLocaleString('id-ID')
@@ -584,16 +584,16 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
             </div>
           </article>
 
-          <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-sm">
+          <article className="p-gutter-md flex flex-col justify-between gap-gutter-sm border-b border-light-outline-variant xl:border-r">
             <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-gutter-xs">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="flex items-center gap-gutter-xs min-w-0">
                   <ArrowLeftRight className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
-                  <h4 className="font-label text-label-lg text-light-on-surface">
+                  <h4 className="font-label text-label-lg text-light-on-surface truncate">
                     {t.laporan.repMutasiTitle}
                   </h4>
                 </div>
-                <span className="px-2 py-0.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap">
+                <span className="font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap shrink-0">
                   {t.laporan.rowsBadge(mutasiReportRows.length)}
                 </span>
               </div>
@@ -625,16 +625,16 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
             </div>
           </article>
 
-          <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-sm">
+          <article className="p-gutter-md flex flex-col justify-between gap-gutter-sm border-b border-light-outline-variant md:border-r xl:border-r-0">
             <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-gutter-xs">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="flex items-center gap-gutter-xs min-w-0">
                   <PackagePlus className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
-                  <h4 className="font-label text-label-lg text-light-on-surface">
+                  <h4 className="font-label text-label-lg text-light-on-surface truncate">
                     {t.laporan.repInboundTitle}
                   </h4>
                 </div>
-                <span className="px-2 py-0.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap">
+                <span className="font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap shrink-0">
                   {t.laporan.rowsKgBadge(
                     inboundReportRows.length,
                     totalInboundKg.toLocaleString('id-ID')
@@ -687,16 +687,16 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
             </div>
           </article>
 
-          <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-sm">
+          <article className="p-gutter-md flex flex-col justify-between gap-gutter-sm border-b xl:border-b-0 border-light-outline-variant xl:border-r">
             <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-gutter-xs">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="flex items-center gap-gutter-xs min-w-0">
                   <Factory className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
-                  <h4 className="font-label text-label-lg text-light-on-surface">
+                  <h4 className="font-label text-label-lg text-light-on-surface truncate">
                     {t.laporan.repProdTitle}
                   </h4>
                 </div>
-                <span className="px-2 py-0.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap">
+                <span className="font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap shrink-0">
                   {t.laporan.rowsKgBadge(
                     prodReportRows.length,
                     totalProdKg.toLocaleString('id-ID')
@@ -750,16 +750,16 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
           </article>
 
           {canTrace && (
-            <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-sm">
+            <article className="p-gutter-md flex flex-col justify-between gap-gutter-sm border-b md:border-b-0 border-light-outline-variant md:border-r">
               <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-gutter-xs">
+                <div className="flex items-baseline justify-between gap-2">
+                  <div className="flex items-center gap-gutter-xs min-w-0">
                     <GitBranch className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
-                    <h4 className="font-label text-label-lg text-light-on-surface">
+                    <h4 className="font-label text-label-lg text-light-on-surface truncate">
                       {t.laporan.repTraceTitle}
                     </h4>
                   </div>
-                  <span className="px-2 py-0.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap">
+                  <span className="font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap shrink-0">
                     {t.laporan.rowsKgBadge(
                       fifoResult.traceRows.length,
                       fifoResult.totalWaste.toLocaleString('id-ID')
@@ -811,16 +811,16 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
             </article>
           )}
 
-          <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-sm">
+          <article className="p-gutter-md flex flex-col justify-between gap-gutter-sm">
             <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-gutter-xs">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="flex items-center gap-gutter-xs min-w-0">
                   <ShieldCheck className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
-                  <h4 className="font-label text-label-lg text-light-on-surface">
+                  <h4 className="font-label text-label-lg text-light-on-surface truncate">
                     {t.laporan.repAuditTitle}
                   </h4>
                 </div>
-                <span className="px-2 py-0.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap">
+                <span className="font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap shrink-0">
                   {t.laporan.rowsBadge(auditReportRows.length)}
                 </span>
               </div>

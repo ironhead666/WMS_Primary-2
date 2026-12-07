@@ -13,6 +13,7 @@ import {
 import { useWms } from '../context/WmsContext';
 import { PageId } from '../types/wms';
 import { LanguageSwitcher } from './LanguageSwitcher';
+import { ThemeSwitcher } from './ThemeSwitcher';
 
 interface AppShellProps {
   activePage: PageId;
@@ -84,29 +85,33 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
               <Package className="w-5 h-5" aria-hidden="true" />
             </div>
             <div className="flex flex-col">
-              <h1 className="font-headline text-title-md text-light-inverse-on-surface">
+              <h1 className="font-headline text-title-md text-light-inverse-on-surface whitespace-nowrap">
                 {t.common.brandTitle}
               </h1>
-              <p className="font-label text-label-sm text-light-outline-variant">
+              <p className="font-label text-label-sm text-light-outline-variant truncate max-w-xs sm:max-w-md">
                 {t.common.brandSubtitle}
               </p>
             </div>
           </button>
 
           <div className="flex flex-wrap items-center gap-gutter-sm">
+            <ThemeSwitcher variant="header" />
             <LanguageSwitcher variant="header" />
 
-            <div className="flex items-center gap-gutter-xs px-3 py-1.5 rounded-full bg-light-surface-container-highest/15 border border-light-outline/30">
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-highest/10 border border-light-outline/25 whitespace-nowrap shrink-0">
               <UserIcon
                 className="w-4 h-4 text-light-inverse-primary shrink-0"
                 aria-hidden="true"
               />
-              <span className="font-label text-label-lg text-light-inverse-on-surface">
+              <span className="font-label text-label-sm text-light-inverse-on-surface">
                 {currentUser?.username ?? 'admin'}
+              </span>
+              <span className="text-light-outline-variant" aria-hidden="true">
+                ·
               </span>
               <span
                 role="status"
-                className="ml-1 inline-flex items-center px-2 py-0.5 rounded-full bg-light-primary text-light-on-primary font-label text-label-sm"
+                className="font-mono text-label-sm text-light-inverse-primary"
               >
                 {currentUser?.role ?? 'ADMIN'}
               </span>

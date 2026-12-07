@@ -117,20 +117,23 @@ export function DetailStokBarangPage({
             <h2 className="font-headline text-headline-lg text-light-on-surface">
               {item.name}
             </h2>
-            <span className="px-2.5 py-0.5 rounded-DEFAULT bg-light-surface-container border border-light-outline-variant font-mono text-mono-sm text-light-on-surface">
+            <span className="font-mono text-mono-sm text-light-on-surface-variant">
               {item.code}
+            </span>
+            <span aria-hidden="true" className="text-light-outline-variant">
+              ·
             </span>
             <span
               role="status"
-              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-label text-label-sm ${
+              className={`inline-flex items-center gap-1 font-label text-label-sm whitespace-nowrap ${
                 status === 'Aman'
-                  ? 'bg-success-container text-on-success-container'
+                  ? 'text-success'
                   : status === 'Menipis'
-                  ? 'bg-warning-container text-on-warning-container'
-                  : 'bg-light-error-container text-light-on-error-container'
+                  ? 'text-warning'
+                  : 'text-light-error'
               }`}
             >
-              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>
                 {status === 'Aman'
                   ? t.detail.statusActive
@@ -266,9 +269,9 @@ export function DetailStokBarangPage({
       {slocSummary && (
         <section
           aria-label={t.detail.slocSectionTitle}
-          className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-md shadow-sm flex flex-col gap-gutter-sm"
+          className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant shadow-sm overflow-hidden"
         >
-          <div className="flex flex-wrap items-center justify-between gap-gutter-xs">
+          <div className="px-gutter-md py-3 bg-light-surface-container-low border-b border-light-outline-variant flex flex-wrap items-center justify-between gap-gutter-xs">
             <h3 className="font-headline text-headline-sm text-light-on-surface">
               {t.detail.slocSectionTitle}
             </h3>
@@ -277,28 +280,28 @@ export function DetailStokBarangPage({
               {t.detail.slocWarehouse8000}: {slocSummary.warehouse8000.toLocaleString('id-ID')} kg
             </span>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-gutter-sm">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 divide-y sm:divide-y-0 sm:divide-x divide-light-outline-variant">
             {CHAMBER_CODES.map((c) => {
               const bal = slocSummary.chambers[c];
               return (
                 <div
                   key={c}
-                  className={`rounded-DEFAULT border p-gutter-sm flex flex-col gap-1 ${
+                  className={`p-gutter-sm flex flex-col gap-1 ${
                     bal > 0
-                      ? 'border-light-outline-variant bg-light-surface-container-low'
-                      : 'border-light-outline-variant/60 bg-light-surface-container-lowest opacity-75'
+                      ? 'bg-light-surface-container-lowest'
+                      : 'bg-light-surface-container-lowest opacity-70'
                   }`}
                 >
                   <span className="font-label text-label-sm text-light-on-surface-variant">
                     {formatSlocLabel(c)}
                   </span>
-                  <span className="font-mono text-mono-sm text-light-on-surface tabular-nums">
+                  <span className="font-mono text-mono-sm text-light-on-surface tabular-nums font-semibold">
                     {bal.toLocaleString('id-ID')} kg
                   </span>
                 </div>
               );
             })}
-            <div className="rounded-DEFAULT border border-light-primary/30 bg-light-primary/5 p-gutter-sm flex flex-col gap-1">
+            <div className="bg-light-primary/5 p-gutter-sm flex flex-col gap-1">
               <span className="font-label text-label-sm text-light-primary">
                 {t.detail.slocWarehouse8000}
               </span>
@@ -306,7 +309,7 @@ export function DetailStokBarangPage({
                 {slocSummary.warehouse8000.toLocaleString('id-ID')} kg
               </span>
             </div>
-            <div className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low p-gutter-sm flex flex-col gap-1">
+            <div className="bg-light-surface-container-lowest p-gutter-sm flex flex-col gap-1">
               <span className="font-label text-label-sm text-light-on-surface-variant">
                 {t.detail.slocShopFloor7100}
               </span>
@@ -320,9 +323,9 @@ export function DetailStokBarangPage({
 
       <section
         aria-label={t.detail.cropYearSectionTitle}
-        className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-md shadow-sm flex flex-col gap-gutter-sm"
+        className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant shadow-sm overflow-hidden"
       >
-        <div className="flex flex-wrap items-center justify-between gap-gutter-xs">
+        <div className="px-gutter-md py-3 bg-light-surface-container-low border-b border-light-outline-variant flex flex-wrap items-center justify-between gap-gutter-xs">
           <h3 className="font-headline text-headline-sm text-light-on-surface">
             {t.detail.cropYearSectionTitle}
           </h3>
@@ -334,11 +337,11 @@ export function DetailStokBarangPage({
         </div>
 
         {cropYearBalances.length === 0 ? (
-          <p className="font-body text-body-md text-light-on-surface-variant">
+          <p className="p-gutter-md font-body text-body-md text-light-on-surface-variant">
             {t.detail.noCropYearData}
           </p>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-sm">
+          <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-light-outline-variant">
             {cropYearBalances.map((entry) => {
               const pct =
                 item.stock > 0
@@ -349,19 +352,24 @@ export function DetailStokBarangPage({
                 <button
                   key={entry.cropYear}
                   type="button"
+                  aria-pressed={isSelected}
                   onClick={() =>
                     setCropYearFilter((prev) =>
                       prev === entry.cropYear ? 'ALL' : entry.cropYear
                     )
                   }
-                  className={`text-left rounded-DEFAULT border p-gutter-sm transition-colors duration-state-change flex flex-col gap-1 ${
+                  className={`text-left p-gutter-md transition-colors duration-state-change flex flex-col gap-1 ${
                     isSelected
-                      ? 'border-light-primary bg-light-primary/5'
-                      : 'border-light-outline-variant bg-light-surface-container-low hover:bg-light-surface-container'
+                      ? 'bg-light-primary/8'
+                      : 'bg-light-surface-container-lowest hover:bg-light-surface-container-low'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-gutter-xs">
-                    <span className="px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-mono-sm text-light-primary">
+                    <span
+                      className={`font-mono text-mono-sm ${
+                        isSelected ? 'text-light-primary font-semibold' : 'text-light-primary'
+                      }`}
+                    >
                       CY {entry.cropYear}
                     </span>
                     <span className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
@@ -501,36 +509,24 @@ export function DetailStokBarangPage({
                       <td className="px-3 py-2.5 font-mono text-mono-sm tabular-nums text-right">
                         {tx.afterStock.toLocaleString('id-ID')}
                       </td>
-                      <td className="px-3 py-2.5 font-mono text-mono-sm text-light-on-surface-variant">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {(tx.fromLocation || tx.toLocation) && (
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-DEFAULT bg-light-primary/10 border border-light-primary/20 font-mono text-label-sm text-light-primary">
-                              {tx.fromLocation && tx.toLocation
-                                ? `${formatSlocLabel(tx.fromLocation)} → ${formatSlocLabel(tx.toLocation)}`
-                                : formatSlocLabel(tx.toLocation || tx.fromLocation)}
-                            </span>
-                          )}
-                          <span>
-                            {tx.barcode !== '-' && tx.cartonNo
-                              ? `${tx.barcode} (#${tx.cartonNo})`
-                              : tx.barcode}
-                          </span>
-                          {tx.batchNo && tx.batchNo !== '-' && (
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-mono text-label-sm text-light-on-surface">
-                              Batch {tx.batchNo}
-                            </span>
-                          )}
-                          {tx.lotId && tx.lotId !== '-' && (
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-mono text-label-sm text-light-primary">
-                              {tx.lotId}
-                            </span>
-                          )}
-                          {txCy && (
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-mono text-label-sm text-light-primary">
-                              CY {txCy}
-                            </span>
-                          )}
-                        </div>
+                      <td className="px-3 py-2.5 font-mono text-label-sm text-light-on-surface-variant tabular-nums">
+                        {[
+                          tx.fromLocation || tx.toLocation
+                            ? tx.fromLocation && tx.toLocation
+                              ? `${formatSlocLabel(tx.fromLocation)} → ${formatSlocLabel(tx.toLocation)}`
+                              : formatSlocLabel(tx.toLocation || tx.fromLocation)
+                            : '',
+                          tx.barcode !== '-' && tx.cartonNo
+                            ? `${tx.barcode} (#${tx.cartonNo})`
+                            : tx.barcode !== '-'
+                            ? tx.barcode
+                            : '',
+                          tx.batchNo && tx.batchNo !== '-' ? `Batch ${tx.batchNo}` : '',
+                          tx.lotId && tx.lotId !== '-' ? tx.lotId : '',
+                          txCy ? `CY ${txCy}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || '-'}
                       </td>
                       <td className="px-3 py-2.5">{tx.operator}</td>
                       <td className="px-3 py-2.5 text-light-on-surface-variant">

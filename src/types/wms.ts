@@ -43,6 +43,8 @@ export type SlocFilterKey = 'ALL' | 'CHAMBERS_ALL' | ChamberCode | '8000';
 
 export type SaldoViewMode = 'summary' | 'matrix';
 
+export type GuiTheme = 'light' | 'dark' | 'industrial';
+
 export type TransactionType =
   | 'MOVE_TO_PRODUCTION'
   | 'TRANSFER_WAREHOUSE'

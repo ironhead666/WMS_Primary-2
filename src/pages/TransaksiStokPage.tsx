@@ -261,15 +261,13 @@ export function TransaksiStokPage() {
             {t.transaksi.subtitle}
           </p>
         </div>
-        <div className="flex items-center gap-gutter-xs px-3 py-1.5 rounded-full bg-success-container text-on-success-container border border-success/20">
-          <span
-            role="status"
-            aria-label={t.transaksi.scannerReady}
-            className="inline-block w-2 h-2 rounded-full bg-success"
-          />
-          <span className="font-label text-label-sm">
-            {t.transaksi.scannerReady}
-          </span>
+        <div
+          role="status"
+          aria-label={t.transaksi.scannerReady}
+          className="inline-flex items-center gap-1.5 font-label text-label-sm text-success whitespace-nowrap shrink-0"
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{t.transaksi.scannerReady}</span>
         </div>
       </div>
 
@@ -376,14 +374,14 @@ export function TransaksiStokPage() {
           {/* Live Decoded Metadata Card */}
           <div className="lg:col-span-7 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col gap-gutter-sm">
             <div className="flex flex-wrap items-center justify-between gap-gutter-sm pb-gutter-xs border-b border-light-outline-variant">
-              <div className="flex items-center gap-gutter-sm">
-                <span
-                  role="status"
-                  className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-light-primary text-light-on-primary font-label text-label-sm"
-                >
+              <div className="flex items-center gap-2 font-mono text-mono-sm">
+                <span role="status" className="font-semibold text-light-primary whitespace-nowrap">
                   {localizedFormatLabel}
                 </span>
-                <span className="font-mono text-mono-sm text-light-on-surface">
+                <span className="text-light-outline-variant" aria-hidden="true">
+                  ·
+                </span>
+                <span className="text-light-on-surface">
                   {parsed.valid
                     ? `Grade ${parsed.gradeCode} (${
                         parsed.matchedGrade?.gradeType ?? parsed.matchedItem?.category ?? 'General'
@@ -395,9 +393,9 @@ export function TransaksiStokPage() {
               {!parsed.valid ? (
                 <span
                   role="status"
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-sm tabular-nums"
+                  className="inline-flex items-center gap-1 font-label text-label-sm text-light-error tabular-nums whitespace-nowrap"
                 >
-                  <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>
                     {parsed.errorReason === 'crop_year'
                       ? `Crop Year "${parsed.cropYearCode || '-'}" Invalid`
@@ -407,17 +405,17 @@ export function TransaksiStokPage() {
               ) : stockEnough ? (
                 <span
                   role="status"
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm tabular-nums"
+                  className="inline-flex items-center gap-1 font-label text-label-sm text-success tabular-nums whitespace-nowrap"
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>{t.transaksi.stockEnough(activeStock.toLocaleString('id-ID'))}</span>
                 </span>
               ) : (
                 <span
                   role="status"
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-sm tabular-nums"
+                  className="inline-flex items-center gap-1 font-label text-label-sm text-light-error tabular-nums whitespace-nowrap"
                 >
-                  <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>
                     {t.transaksi.stockInsufficient(activeStock.toLocaleString('id-ID'))}
                   </span>

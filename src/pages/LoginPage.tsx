@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, LogIn, Package } from 'lucide-react';
 import { LanguageSwitcher } from '../components/LanguageSwitcher';
+import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { useWms } from '../context/WmsContext';
 
 export function LoginPage() {
@@ -29,7 +30,8 @@ export function LoginPage() {
   return (
     <div className="min-h-screen flex flex-col items-center justify-center p-page-margin bg-light-surface text-light-on-surface">
       <main className="w-full max-w-md flex flex-col gap-gutter-lg">
-        <div className="flex justify-end">
+        <div className="flex flex-wrap items-center justify-end gap-gutter-xs">
+          <ThemeSwitcher variant="light" />
           <LanguageSwitcher variant="light" />
         </div>
 

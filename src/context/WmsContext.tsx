@@ -18,6 +18,7 @@ import {
   AuditLogEntry,
   BulkProductionStockInRow,
   CutragBomNode,
+  GuiTheme,
   MasterGrade,
   PageId,
   ReferenceMaps,
@@ -117,6 +118,8 @@ interface BulkReferenceRow {
 interface WmsContextValue extends WmsState {
   language: Language;
   setLanguage: (lang: Language) => void;
+  theme: GuiTheme;
+  setTheme: (theme: GuiTheme) => void;
   t: Translations;
   login: (username: string, password: string) => ActionResult;
   logout: () => void;
@@ -183,6 +186,7 @@ function mapPageToPermissionKey(page: PageId): ViewPermissionKey {
 
 const STORAGE_KEY = 'wms_primary_state_v1';
 const LANG_STORAGE_KEY = 'wms_primary_lang_v1';
+const THEME_STORAGE_KEY = 'wms_primary_theme_v1';
 
 function loadInitialLanguage(): Language {
   try {
@@ -194,6 +198,18 @@ function loadInitialLanguage(): Language {
     // Ignore storage errors
   }
   return 'id';
+}
+
+function loadInitialTheme(): GuiTheme {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light' || saved === 'dark' || saved === 'industrial') {
+      return saved;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'light';
 }
 
 function mergeInitialDocMetadata(txs: StockTransaction[]): StockTransaction[] {
@@ -356,6 +372,7 @@ const WmsContext = createContext<WmsContextValue | null>(null);
 export function WmsProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<WmsState>(loadInitialState);
   const [language, setLanguage] = useState<Language>(loadInitialLanguage);
+  const [theme, setTheme] = useState<GuiTheme>(loadInitialTheme);
 
   const t = TRANSLATIONS[language];
 
@@ -375,6 +392,16 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     }
     document.documentElement.lang = language;
   }, [language]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage errors
+    }
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
 
   const login = (username: string, password: string): ActionResult => {
     const cleanUser = username.trim();
@@ -1642,6 +1669,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         ...state,
         language,
         setLanguage,
+        theme,
+        setTheme,
         t,
         login,
         logout,
