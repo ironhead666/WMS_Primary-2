@@ -1,0 +1,997 @@
+import React, { ChangeEvent, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowDownLeft,
+  ArrowLeft,
+  CheckCircle2,
+  Download,
+  FileSpreadsheet,
+  FlaskConical,
+  PlusSquare,
+  ShieldCheck,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { useWms } from '../context/WmsContext';
+import { ChamberCode, PageId } from '../types/wms';
+import {
+  CHAMBER_CODES,
+  computeCropYearBalances,
+  computeSlocBalances,
+  formatSlocLabel,
+  isRawMaterial21DigitItem,
+} from '../utils/barcode';
+import {
+  CategoryOverrideOption,
+  detectSemiProductCategory,
+  downloadProductionStockTemplate,
+  ParsedProductionUploadRow,
+  parseProductionStockWorkbook,
+  SAMPLE_PRODUCTION_MES_ROWS,
+} from '../utils/productionStockParser';
+
+interface TambahStokBaruPageProps {
+  onNavigate: (page: PageId) => void;
+}
+
+type TambahStokMode = 'manual' | 'excel-prod';
+
+export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
+  const {
+    items,
+    references,
+    transactions,
+    recordStockIn,
+    bulkRecordProductionStockIn,
+    canViewPage,
+    t,
+  } = useWms();
+
+  const [mode, setMode] = useState<TambahStokMode>('manual');
+
+  // --- Mode 1: Manual Inbound Form ---
+  const cropYearEntries = useMemo(
+    () =>
+      Object.entries(references.crop_year).sort(([a], [b]) =>
+        a.localeCompare(b, undefined, { numeric: true })
+      ),
+    [references.crop_year]
+  );
+
+  const [itemCode, setItemCode] = useState(items[0]?.code ?? '1000026302');
+  const [qtyInput, setQtyInput] = useState('600');
+  const [supplierCode, setSupplierCode] = useState('05');
+  const [cropYear, setCropYear] = useState(
+    cropYearEntries[cropYearEntries.length - 1]?.[1] ?? ''
+  );
+  const [docNo, setDocNo] = useState('PO-2026-1204');
+  const [ajuNo, setAjuNo] = useState('AJU-040200-261204-001');
+  const [location, setLocation] = useState<ChamberCode>('CHAMBER_1');
+  const [note, setNote] = useState('');
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const selectedItem = useMemo(
+    () => items.find((i) => i.code === itemCode) ?? items[0],
+    [items, itemCode]
+  );
+
+  const isRaw21 = isRawMaterial21DigitItem(selectedItem);
+
+  const supplierEntries = useMemo(
+    () => Object.entries(references.supplier),
+    [references.supplier]
+  );
+
+  const cropYearBalances = useMemo(
+    () =>
+      selectedItem
+        ? computeCropYearBalances(transactions, selectedItem.code, references)
+        : [],
+    [selectedItem, transactions, references]
+  );
+
+  const slocBalances = useMemo(
+    () =>
+      selectedItem
+        ? computeSlocBalances(transactions, selectedItem.code, selectedItem.stock)
+        : null,
+    [selectedItem, transactions]
+  );
+
+  const before = selectedItem?.stock ?? 0;
+  const add = Math.max(0, Number(qtyInput || 0));
+  const after = before + (Number.isNaN(add) ? 0 : add);
+
+  const currentCropBefore =
+    cropYearBalances.find((b) => b.cropYear === cropYear)?.stock ?? 0;
+  const currentCropAfter =
+    currentCropBefore + (Number.isNaN(add) ? 0 : add);
+
+  const handleReset = () => {
+    setQtyInput('');
+    setDocNo('');
+    setAjuNo('');
+    setLocation('CHAMBER_1');
+    setNote('');
+    setFeedback(null);
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!docNo.trim()) {
+      setFeedback({ ok: false, text: t.messages.poRequired });
+      return;
+    }
+    if (!ajuNo.trim()) {
+      setFeedback({ ok: false, text: t.messages.ajuRequired });
+      return;
+    }
+    const res = recordStockIn({
+      itemCode,
+      qty: Number(qtyInput),
+      supplierCode,
+      cropYear: cropYear || undefined,
+      docNo,
+      ajuNo,
+      location,
+      note,
+    });
+    setFeedback({
+      ok: res.ok,
+      text: res.ok ? t.tambahStok.successMsg : res.message,
+    });
+    if (res.ok) {
+      setNote('');
+    }
+  };
+
+  // --- Mode 2: Excel Upload (Cutrag Produksi, DIET & TOAST) ---
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [categoryOverride, setCategoryOverride] =
+    useState<CategoryOverrideOption>('AUTO');
+  const [defaultQtyInput, setDefaultQtyInput] = useState('80');
+  const [skipDuplicates, setSkipDuplicates] = useState(true);
+  const [uploadedFileName, setUploadedFileName] = useState('');
+  const [parsedRows, setParsedRows] = useState<ParsedProductionUploadRow[]>([]);
+  const [excelFeedback, setExcelFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+
+  const existingLotKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const tx of transactions) {
+      if (tx.reversed || tx.type !== 'STOCK_IN') continue;
+      const lot = (tx.lotId || tx.cartonNo || '').trim().toUpperCase();
+      if (lot && lot !== '-') {
+        set.add(`${tx.itemCode}::${lot}`);
+      }
+    }
+    return set;
+  }, [transactions]);
+
+  const registeredItemCodes = useMemo(
+    () => new Set(items.map((i) => i.code)),
+    [items]
+  );
+
+  const previewEvaluation = useMemo(() => {
+    const seen = new Set<string>();
+    const fallbackQty = Number(defaultQtyInput);
+    const validFallbackQty =
+      !Number.isNaN(fallbackQty) && fallbackQty > 0 ? fallbackQty : 80;
+
+    let readyCount = 0;
+    let dupOrInvalidCount = 0;
+    let totalAddKg = 0;
+
+    const evaluated = parsedRows.map((row) => {
+      const effectiveCat = detectSemiProductCategory(row.itemName, categoryOverride);
+      const effectiveQty = row.usedFallbackQty ? validFallbackQty : row.qty;
+      const dupKey = `${row.sapCode}::${row.lotId.toUpperCase()}`;
+
+      const isDup =
+        skipDuplicates &&
+        row.valid &&
+        (existingLotKeys.has(dupKey) || seen.has(dupKey));
+
+      if (row.valid && !isDup) {
+        seen.add(dupKey);
+        readyCount += 1;
+        totalAddKg = Number((totalAddKg + effectiveQty).toFixed(2));
+      } else {
+        dupOrInvalidCount += 1;
+      }
+
+      const isNewItem = !registeredItemCodes.has(row.sapCode);
+
+      return {
+        ...row,
+        category: effectiveCat,
+        qty: effectiveQty,
+        isDup,
+        isNewItem,
+        willImport: row.valid && !isDup,
+      };
+    });
+
+    return {
+      rows: evaluated,
+      readyCount,
+      dupOrInvalidCount,
+      totalAddKg,
+    };
+  }, [
+    parsedRows,
+    categoryOverride,
+    defaultQtyInput,
+    skipDuplicates,
+    existingLotKeys,
+    registeredItemCodes,
+  ]);
+
+  const handleExcelFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setExcelFeedback(null);
+    try {
+      const buffer = await file.arrayBuffer();
+      const parsed = parseProductionStockWorkbook(buffer, {
+        defaultQty: Number(defaultQtyInput) || 80,
+        categoryOverride,
+      });
+      if (parsed.length === 0) {
+        setParsedRows([]);
+        setUploadedFileName('');
+        setExcelFeedback({ ok: false, text: t.tambahStok.excelEmptyFileError });
+        return;
+      }
+      setParsedRows(parsed);
+      setUploadedFileName(file.name);
+    } catch {
+      setExcelFeedback({ ok: false, text: t.tambahStok.excelParseError });
+    }
+  };
+
+  const handleLoadMesSample = () => {
+    setExcelFeedback(null);
+    setParsedRows(SAMPLE_PRODUCTION_MES_ROWS);
+    setUploadedFileName('mes_semi_packing_lot_sample.xlsx');
+  };
+
+  const handleClearExcelPreview = () => {
+    setParsedRows([]);
+    setUploadedFileName('');
+    setExcelFeedback(null);
+  };
+
+  const handleCommitExcelStockIn = () => {
+    const importRows = previewEvaluation.rows
+      .filter((r) => r.willImport)
+      .map((r) => ({
+        sapCode: r.sapCode,
+        itemName: r.itemName,
+        batchNo: r.batchNo,
+        lotId: r.lotId,
+        qty: r.qty,
+        category: r.category,
+        workOrder: r.workOrder,
+        workDate: r.workDate,
+        worker: r.worker,
+        operationId: r.operationId,
+      }));
+
+    const res = bulkRecordProductionStockIn(
+      importRows,
+      uploadedFileName || 'excel_upload.xlsx',
+      skipDuplicates
+    );
+    setExcelFeedback({ ok: res.ok, text: res.message });
+    if (res.ok) {
+      setParsedRows([]);
+      setUploadedFileName('');
+    }
+  };
+
+  return (
+    <>
+      {/* Contextual Back Link + Page Header */}
+      <div className="flex flex-col gap-gutter-sm">
+        {canViewPage('transaksi') && (
+          <button
+            type="button"
+            onClick={() => onNavigate('transaksi')}
+            className="inline-flex items-center gap-gutter-xs text-light-primary hover:underline font-label text-label-lg w-fit"
+          >
+            <ArrowLeft className="w-[18px] h-[18px]" aria-hidden="true" />
+            <span>{t.tambahStok.backToTx}</span>
+          </button>
+        )}
+
+        <div className="flex flex-wrap items-end justify-between gap-gutter-md">
+          <div className="flex flex-col gap-gutter-xs">
+            <h2 className="font-headline text-headline-lg text-light-on-surface">
+              {t.tambahStok.title}
+            </h2>
+            <p className="font-body text-body-md text-light-on-surface-variant">
+              {t.tambahStok.subtitle}
+            </p>
+          </div>
+          <span
+            role="status"
+            className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-success-container text-on-success-container font-label text-label-sm"
+          >
+            <ArrowDownLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{t.tambahStok.modeBadge}</span>
+          </span>
+        </div>
+
+        {/* Segmented Mode Switcher: Manual Inbound vs Excel Upload (Cutrag, DIET & TOAST) */}
+        <div
+          role="tablist"
+          aria-label={t.tambahStok.title}
+          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant w-fit"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'manual'}
+            onClick={() => setMode('manual')}
+            className={`inline-flex items-center gap-gutter-xs px-4 py-2 rounded-sm font-label text-label-lg transition-colors duration-state-change whitespace-nowrap ${
+              mode === 'manual'
+                ? 'bg-light-surface-container-lowest text-light-on-surface shadow-sm'
+                : 'text-light-on-surface-variant hover:text-light-on-surface'
+            }`}
+          >
+            <PlusSquare className="w-4 h-4" aria-hidden="true" />
+            <span>{t.tambahStok.tabManual}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'excel-prod'}
+            onClick={() => setMode('excel-prod')}
+            className={`inline-flex items-center gap-gutter-xs px-4 py-2 rounded-sm font-label text-label-lg transition-colors duration-state-change whitespace-nowrap ${
+              mode === 'excel-prod'
+                ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+                : 'text-light-on-surface-variant hover:text-light-on-surface'
+            }`}
+          >
+            <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
+            <span>{t.tambahStok.tabExcelProd}</span>
+          </button>
+        </div>
+      </div>
+
+      {mode === 'manual' ? (
+        /* Two-Column Layout: Form (7 cols) + Live Balance Impact Preview (5 cols) */
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
+          {/* Left: Tambah Stok Form */}
+          <article className="lg:col-span-7 rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+            <header className="flex flex-col gap-gutter-xs">
+              <h3 className="font-headline text-headline-md text-light-on-surface">
+                {t.tambahStok.formTitle}
+              </h3>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.tambahStok.formSubtitle}
+              </p>
+            </header>
+
+            <form onSubmit={handleSubmit} className="flex flex-col gap-gutter-md">
+              <label className="flex flex-col gap-gutter-xs">
+                <span className="font-label text-label-lg text-light-on-surface">
+                  {t.tambahStok.itemLabel}
+                </span>
+                <select
+                  value={itemCode}
+                  onChange={(e) => {
+                    const nextCode = e.target.value;
+                    setItemCode(nextCode);
+                    const nextItem = items.find((i) => i.code === nextCode);
+                    if (!isRawMaterial21DigitItem(nextItem)) {
+                      setCropYear('');
+                    } else if (!cropYear && cropYearEntries.length > 0) {
+                      setCropYear(cropYearEntries[cropYearEntries.length - 1][1]);
+                    }
+                    setFeedback(null);
+                  }}
+                  className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                >
+                  {items.map((item) => (
+                    <option key={item.code} value={item.code}>
+                      {item.name} ({item.code}) — {item.category}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-md">
+                <label className="flex flex-col gap-gutter-xs">
+                  <span className="font-label text-label-lg text-light-on-surface">
+                    {t.tambahStok.qtyLabel}
+                  </span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    value={qtyInput}
+                    onChange={(e) => setQtyInput(e.target.value)}
+                    placeholder={t.tambahStok.qtyPlaceholder}
+                    className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm tabular-nums placeholder:text-light-outline focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-gutter-xs">
+                  <span className="font-label text-label-lg text-light-on-surface">
+                    {t.tambahStok.supplierLabel}
+                  </span>
+                  <select
+                    value={supplierCode}
+                    onChange={(e) => setSupplierCode(e.target.value)}
+                    className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                  >
+                    {supplierEntries.map(([code, name]) => (
+                      <option key={code} value={code}>
+                        {code} — {name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-gutter-xs">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-label text-label-lg text-light-on-surface">
+                      {t.tambahStok.cropYearLabel}
+                    </span>
+                    {isRaw21 && (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-light-primary/10 text-light-primary font-label text-label-sm whitespace-nowrap">
+                        {t.tambahStok.cropYearRequiredBadge}
+                      </span>
+                    )}
+                  </div>
+                  <select
+                    value={cropYear}
+                    onChange={(e) => setCropYear(e.target.value)}
+                    className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                  >
+                    {!isRaw21 && (
+                      <option value="">{t.tambahStok.cropYearNoneOption}</option>
+                    )}
+                    {cropYearEntries.map(([code, label]) => (
+                      <option key={code} value={label}>
+                        {code} — {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-md">
+                <label className="flex flex-col gap-gutter-xs">
+                  <span className="font-label text-label-lg text-light-on-surface">
+                    {t.tambahStok.docNoLabel}
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={docNo}
+                    onChange={(e) => setDocNo(e.target.value)}
+                    placeholder={t.tambahStok.docNoPlaceholder}
+                    className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm placeholder:text-light-outline focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-gutter-xs">
+                  <span className="font-label text-label-lg text-light-on-surface">
+                    {t.tambahStok.ajuNoLabel}
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={ajuNo}
+                    onChange={(e) => setAjuNo(e.target.value)}
+                    placeholder={t.tambahStok.ajuNoPlaceholder}
+                    className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm placeholder:text-light-outline focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-gutter-xs">
+                  <span className="font-label text-label-lg text-light-on-surface">
+                    {t.tambahStok.locationLabel}
+                  </span>
+                  <select
+                    value={location}
+                    onChange={(e) => setLocation(e.target.value as ChamberCode)}
+                    className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                  >
+                    {CHAMBER_CODES.map((ch) => (
+                      <option key={ch} value={ch}>
+                        {formatSlocLabel(ch)}
+                        {slocBalances
+                          ? ` (${slocBalances.chambers[ch].toLocaleString('id-ID')} kg)`
+                          : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <label className="flex flex-col gap-gutter-xs">
+                <span className="font-label text-label-lg text-light-on-surface">
+                  {t.tambahStok.noteLabel}
+                </span>
+                <input
+                  type="text"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder={t.tambahStok.notePlaceholder}
+                  className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md placeholder:text-light-outline focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                />
+              </label>
+
+              {feedback && (
+                <div
+                  role="status"
+                  className={`rounded-DEFAULT border px-3 py-2.5 font-body text-body-md flex items-center gap-gutter-xs ${
+                    feedback.ok
+                      ? 'bg-success-container text-on-success-container border-success/20'
+                      : 'bg-light-error-container text-light-on-error-container border-light-error/20'
+                  }`}
+                >
+                  {feedback.ok ? (
+                    <CheckCircle2 className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+                  ) : (
+                    <AlertCircle className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{feedback.text}</span>
+                </div>
+              )}
+
+              <footer className="pt-gutter-sm border-t border-light-outline-variant flex items-center justify-end gap-gutter-sm">
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="inline-flex items-center justify-center px-4 py-2.5 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg hover:bg-light-surface-container-low transition-colors duration-state-change"
+                >
+                  {t.common.reset}
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-gutter-sm px-5 py-2.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-colors duration-state-change"
+                >
+                  <PlusSquare className="w-[18px] h-[18px]" aria-hidden="true" />
+                  <span>{t.tambahStok.submit}</span>
+                </button>
+              </footer>
+            </form>
+          </article>
+
+          {/* Right: Live Balance Impact Preview */}
+          <article className="lg:col-span-5 rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+            <header className="flex flex-col gap-gutter-xs">
+              <h3 className="font-headline text-headline-md text-light-on-surface">
+                {t.tambahStok.previewTitle}
+              </h3>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.tambahStok.previewSubtitle}
+              </p>
+            </header>
+
+            {selectedItem && (
+              <div className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col gap-gutter-sm">
+                <div className="flex items-center justify-between">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    {t.tambahStok.selectedItem}
+                  </span>
+                  <span className="font-mono text-mono-sm text-light-primary">
+                    {selectedItem.code}
+                  </span>
+                </div>
+                <p className="font-title text-title-md text-light-on-surface">
+                  {selectedItem.name}
+                </p>
+                <p className="font-body text-body-md text-light-on-surface-variant">
+                  {t.tambahStok.categoryGrade(selectedItem.category, selectedItem.grade)}
+                </p>
+                {cropYearBalances.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-gutter-xs border-t border-light-outline-variant/60">
+                    {cropYearBalances.map((cy) => (
+                      <span
+                        key={cy.cropYear}
+                        className="inline-flex items-center px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-mono-sm tabular-nums"
+                      >
+                        CY {cy.cropYear}: {cy.stock.toLocaleString('id-ID')} kg
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-3 gap-gutter-sm">
+              <div className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-sm flex flex-col gap-gutter-xs">
+                <span className="font-label text-label-sm text-light-on-surface-variant">
+                  {t.tambahStok.beforeStock}
+                </span>
+                <span className="font-mono text-mono-sm text-light-on-surface tabular-nums">
+                  {before.toLocaleString('id-ID')} kg
+                </span>
+              </div>
+              <div className="rounded-DEFAULT bg-success-container border border-success/20 p-gutter-sm flex flex-col gap-gutter-xs">
+                <span className="font-label text-label-sm text-on-success-container">
+                  {t.tambahStok.addition}
+                </span>
+                <span className="font-mono text-mono-sm text-on-success-container tabular-nums">
+                  +{(Number.isNaN(add) ? 0 : add).toLocaleString('id-ID')} kg
+                </span>
+              </div>
+              <div className="rounded-DEFAULT bg-light-surface-container-low border border-light-primary/40 p-gutter-sm flex flex-col gap-gutter-xs">
+                <span className="font-label text-label-sm text-light-primary">
+                  {t.tambahStok.afterStock}
+                </span>
+                <span className="font-mono text-mono-sm text-light-primary tabular-nums">
+                  {after.toLocaleString('id-ID')} kg
+                </span>
+              </div>
+            </div>
+
+            {cropYear && (
+              <div className="rounded-DEFAULT bg-light-primary/5 border border-light-primary/20 px-3 py-2.5 flex items-center justify-between gap-gutter-sm">
+                <span className="font-label text-label-sm text-light-primary">
+                  {t.tambahStok.cropYearImpactTitle(cropYear)}
+                </span>
+                <span className="font-mono text-mono-sm text-light-primary tabular-nums">
+                  {currentCropBefore.toLocaleString('id-ID')} kg →{' '}
+                  {currentCropAfter.toLocaleString('id-ID')} kg
+                </span>
+              </div>
+            )}
+
+            {slocBalances && (
+              <div className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-sm flex flex-col gap-1.5">
+                <span className="font-label text-label-sm text-light-on-surface-variant">
+                  {t.tambahStok.slocRouteTitle}
+                </span>
+                <p className="font-mono text-mono-sm text-light-primary">
+                  {t.tambahStok.slocRouteDesc(formatSlocLabel(location))}
+                </p>
+                <div className="flex flex-wrap gap-1.5 pt-1 border-t border-light-outline-variant/60">
+                  {CHAMBER_CODES.map((ch) => (
+                    <span
+                      key={ch}
+                      className={`inline-flex items-center px-2 py-0.5 rounded-DEFAULT border font-mono text-label-sm tabular-nums ${
+                        ch === location
+                          ? 'bg-light-primary/10 border-light-primary/40 text-light-primary'
+                          : 'bg-light-surface-container-lowest border-light-outline-variant text-light-on-surface'
+                      }`}
+                    >
+                      {formatSlocLabel(ch)}: {slocBalances.chambers[ch].toLocaleString('id-ID')} kg
+                    </span>
+                  ))}
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-on-surface tabular-nums">
+                    8000: {slocBalances.warehouse8000.toLocaleString('id-ID')} kg
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="pt-gutter-xs border-t border-light-outline-variant flex items-start gap-gutter-xs">
+              <ShieldCheck
+                className="w-[18px] h-[18px] text-light-primary shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.tambahStok.auditNote}
+              </p>
+            </div>
+          </article>
+        </div>
+      ) : (
+        /* Mode 2: Excel Upload for Cutrag Produksi, DIET & TOAST */
+        <section className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-lg">
+          {/* Header & File Actions */}
+          <header className="flex flex-wrap items-start justify-between gap-gutter-md">
+            <div className="flex flex-col gap-gutter-xs max-w-2xl">
+              <h3 className="font-headline text-headline-md text-light-on-surface">
+                {t.tambahStok.excelTitle}
+              </h3>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.tambahStok.excelSubtitle}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-gutter-sm">
+              <button
+                type="button"
+                onClick={downloadProductionStockTemplate}
+                className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg hover:bg-light-surface-container-low transition-colors duration-state-change whitespace-nowrap"
+              >
+                <Download className="w-4 h-4" aria-hidden="true" />
+                <span>{t.tambahStok.excelDownloadTemplate}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleLoadMesSample}
+                className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-low text-light-primary border border-light-primary/25 font-label text-label-lg hover:bg-light-primary/10 transition-colors duration-state-change whitespace-nowrap"
+              >
+                <FlaskConical className="w-4 h-4" aria-hidden="true" />
+                <span>{t.tambahStok.excelLoadSample}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors duration-state-change whitespace-nowrap"
+              >
+                <Upload className="w-4 h-4" aria-hidden="true" />
+                <span>{t.tambahStok.excelChooseFile}</span>
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={handleExcelFileUpload}
+                className="hidden"
+              />
+            </div>
+          </header>
+
+          {/* Column Hint + Upload Options Strip */}
+          <div className="pt-gutter-md border-t border-light-outline-variant flex flex-col gap-gutter-md">
+            <p className="font-mono text-mono-sm text-light-on-surface-variant">
+              {t.tambahStok.excelDropHint}
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-md items-end">
+              <label className="flex flex-col gap-gutter-xs">
+                <span className="font-label text-label-lg text-light-on-surface">
+                  {t.tambahStok.excelCategoryLabel}
+                </span>
+                <select
+                  value={categoryOverride}
+                  onChange={(e) =>
+                    setCategoryOverride(e.target.value as CategoryOverrideOption)
+                  }
+                  className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                >
+                  <option value="AUTO">{t.tambahStok.excelCatAuto}</option>
+                  <option value="CUTRAG PRODUKSI">{t.tambahStok.excelCatCutrag}</option>
+                  <option value="DIET">{t.tambahStok.excelCatDiet}</option>
+                  <option value="TOAST">{t.tambahStok.excelCatToast}</option>
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-gutter-xs">
+                <span className="font-label text-label-lg text-light-on-surface">
+                  {t.tambahStok.excelDefaultQtyLabel}
+                </span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={defaultQtyInput}
+                  onChange={(e) => setDefaultQtyInput(e.target.value)}
+                  className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm tabular-nums focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                />
+              </label>
+
+              <label className="flex items-center gap-gutter-sm py-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={skipDuplicates}
+                  onChange={(e) => setSkipDuplicates(e.target.checked)}
+                  className="w-4 h-4 rounded-sm border-light-outline text-light-primary focus:ring-light-primary"
+                />
+                <span className="font-body text-body-md text-light-on-surface">
+                  {t.tambahStok.excelSkipDuplicateLabel}
+                </span>
+              </label>
+            </div>
+          </div>
+
+          {excelFeedback && (
+            <div
+              role="status"
+              className={`rounded-DEFAULT border px-3 py-2.5 font-body text-body-md flex items-center gap-gutter-xs ${
+                excelFeedback.ok
+                  ? 'bg-success-container text-on-success-container border-success/20'
+                  : 'bg-light-error-container text-light-on-error-container border-light-error/20'
+              }`}
+            >
+              {excelFeedback.ok ? (
+                <CheckCircle2 className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+              ) : (
+                <AlertCircle className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+              )}
+              <span>{excelFeedback.text}</span>
+            </div>
+          )}
+
+          {/* Summary Strip + Preview Table */}
+          {parsedRows.length === 0 ? (
+            <div className="py-12 px-4 text-center border-t border-light-outline-variant flex flex-col items-center gap-gutter-sm">
+              <FileSpreadsheet
+                className="w-8 h-8 text-light-on-surface-variant"
+                aria-hidden="true"
+              />
+              <p className="font-body text-body-md text-light-on-surface-variant max-w-xl">
+                {t.tambahStok.excelEmptyPreview}
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-gutter-md py-gutter-md border-y border-light-outline-variant">
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    {t.tambahStok.excelMetricTotal}
+                  </span>
+                  <span className="font-headline text-headline-md text-light-on-surface tabular-nums">
+                    {previewEvaluation.rows.length}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    {t.tambahStok.excelMetricReady}
+                  </span>
+                  <span className="font-headline text-headline-md text-success tabular-nums">
+                    {previewEvaluation.readyCount}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    {t.tambahStok.excelMetricDupSkipped}
+                  </span>
+                  <span className="font-headline text-headline-md text-warning tabular-nums">
+                    {previewEvaluation.dupOrInvalidCount}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    {t.tambahStok.excelMetricAddedKg}
+                  </span>
+                  <span className="font-headline text-headline-md text-light-primary tabular-nums">
+                    +{previewEvaluation.totalAddKg.toLocaleString('id-ID')} kg
+                  </span>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto max-h-96 overflow-y-auto">
+                <table className="w-full border-collapse text-left">
+                  <thead className="sticky top-0 bg-light-surface-container-low z-10">
+                    <tr className="border-y border-light-outline-variant">
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.excelColRow}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.excelColCategory}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.excelColSapCode}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.excelColName}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.excelColBatchNo}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.excelColLotId}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.excelColRefDate}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                        {t.tambahStok.excelColQty}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.excelColStatus}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                    {previewEvaluation.rows.map((row, idx) => {
+                      const statusText = !row.valid
+                        ? `${t.tambahStok.excelStatusInvalid}${
+                            row.errorReason ? ` (${row.errorReason})` : ''
+                          }`
+                        : row.isDup
+                        ? t.tambahStok.excelStatusDuplicate
+                        : row.isNewItem
+                        ? t.tambahStok.excelStatusNewItem
+                        : t.tambahStok.excelStatusReady;
+
+                      const statusClass = !row.valid
+                        ? 'text-light-error'
+                        : row.isDup
+                        ? 'text-warning'
+                        : row.isNewItem
+                        ? 'text-light-primary'
+                        : 'text-success';
+
+                      return (
+                        <tr
+                          key={`${row.rowNumber}-${row.sapCode}-${row.batchNo}-${row.lotId}-${idx}`}
+                          className={`hover:bg-light-surface-container-low/50 ${
+                            !row.willImport ? 'opacity-60' : ''
+                          }`}
+                        >
+                          <td className="px-3 py-2 font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                            {idx + 1}
+                          </td>
+                          <td className="px-3 py-2 font-label text-label-sm whitespace-nowrap">
+                            {row.category}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-mono-sm tabular-nums whitespace-nowrap">
+                            {row.sapCode || '-'}
+                          </td>
+                          <td className="px-3 py-2 max-w-xs truncate" title={row.itemName}>
+                            {row.itemName || '-'}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-mono-sm tabular-nums whitespace-nowrap">
+                            {row.batchNo || '-'}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-mono-sm text-light-primary tabular-nums whitespace-nowrap">
+                            {row.lotId || '-'}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-label-sm text-light-on-surface-variant tabular-nums whitespace-nowrap">
+                            {[row.workOrder, row.workDate].filter(Boolean).join(' · ') || '-'}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-mono-sm tabular-nums text-right whitespace-nowrap">
+                            {row.qty.toLocaleString('id-ID')} kg
+                            {row.usedFallbackQty && (
+                              <span className="block text-label-sm text-light-on-surface-variant">
+                                {t.tambahStok.excelFallbackQtyTag}
+                              </span>
+                            )}
+                          </td>
+                          <td className={`px-3 py-2 font-label text-label-sm whitespace-nowrap ${statusClass}`}>
+                            {statusText}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <footer className="pt-gutter-sm border-t border-light-outline-variant flex flex-wrap items-center justify-between gap-gutter-sm">
+                <span className="font-mono text-mono-sm text-light-on-surface-variant">
+                  {uploadedFileName}
+                </span>
+
+                <div className="flex flex-wrap items-center gap-gutter-sm">
+                  <button
+                    type="button"
+                    onClick={handleClearExcelPreview}
+                    className="inline-flex items-center gap-gutter-xs px-4 py-2.5 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg hover:bg-light-surface-container-low transition-colors duration-state-change whitespace-nowrap"
+                  >
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
+                    <span>{t.tambahStok.excelClearRows}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={previewEvaluation.readyCount === 0}
+                    onClick={handleCommitExcelStockIn}
+                    className="inline-flex items-center gap-gutter-sm px-5 py-2.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container disabled:opacity-45 disabled:cursor-not-allowed transition-colors duration-state-change whitespace-nowrap"
+                  >
+                    <PlusSquare className="w-[18px] h-[18px]" aria-hidden="true" />
+                    <span>
+                      {t.tambahStok.excelCommitBtn(
+                        previewEvaluation.readyCount,
+                        previewEvaluation.totalAddKg.toLocaleString('id-ID')
+                      )}
+                    </span>
+                  </button>
+                </div>
+              </footer>
+            </>
+          )}
+        </section>
+      )}
+    </>
+  );
+}

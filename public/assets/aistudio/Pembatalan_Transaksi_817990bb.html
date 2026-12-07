@@ -1,0 +1,343 @@
+<!DOCTYPE html><html lang="id"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Pembatalan Transaksi — WMS Primary</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="de806c9cda95f45f===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCFCE7',
+        'on-success-container': '#166534',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#92400E',
+        'light-primary': '#0037B0',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#1D4ED8',
+        'light-on-primary-container': '#CAD3FF',
+        'light-secondary': '#A73A00',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#FD651E',
+        'light-on-secondary-container': '#571A00',
+        'light-tertiary': '#7F2500',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#A73400',
+        'light-on-tertiary-container': '#FFC9B7',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#FAF8FF',
+        'light-on-background': '#1A1B23',
+        'light-surface': '#FAF8FF',
+        'light-surface-dim': '#D9D9E5',
+        'light-surface-bright': '#FAF8FF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F3F2FE',
+        'light-surface-container': '#EDEDF9',
+        'light-surface-container-high': '#E8E7F3',
+        'light-surface-container-highest': '#E2E1ED',
+        'light-on-surface': '#1A1B23',
+        'light-surface-variant': '#E0E1F4',
+        'light-on-surface-variant': '#434655',
+        'light-outline': '#747686',
+        'light-outline-variant': '#C4C5D7',
+        'light-inverse-surface': '#2E3039',
+        'light-inverse-on-surface': '#F0F0FB',
+        'light-inverse-primary': '#B7C4FF',
+        'dark-primary': '#B7C4FF',
+        'dark-on-primary': '#002682',
+        'dark-primary-container': '#1D4ED8',
+        'dark-on-primary-container': '#CAD3FF',
+        'dark-secondary': '#FFB599',
+        'dark-on-secondary': '#5A1C00',
+        'dark-secondary-container': '#F66018',
+        'dark-on-secondary-container': '#320C00',
+        'dark-tertiary': '#FFB59C',
+        'dark-on-tertiary': '#5C1900',
+        'dark-tertiary-container': '#A73400',
+        'dark-on-tertiary-container': '#FFC9B7',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#11131B',
+        'dark-on-background': '#E2E1ED',
+        'dark-surface': '#11131B',
+        'dark-surface-dim': '#11131B',
+        'dark-surface-bright': '#373942',
+        'dark-surface-container-lowest': '#0C0E16',
+        'dark-surface-container-low': '#1A1B23',
+        'dark-surface-container': '#1E1F27',
+        'dark-surface-container-high': '#282932',
+        'dark-surface-container-highest': '#33343D',
+        'dark-on-surface': '#E2E1ED',
+        'dark-surface-variant': '#434655',
+        'dark-on-surface-variant': '#C4C5D7',
+        'dark-outline': '#8E90A0',
+        'dark-outline-variant': '#434655',
+        'dark-inverse-surface': '#E2E1ED',
+        'dark-inverse-on-surface': '#2E3039',
+        'dark-inverse-primary': '#2151DA',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'headline': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'title': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'body': ['"Lato"', 'sans-serif'],
+        'label': ['"Lato"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['18px', { lineHeight: '26px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '700' }],
+        'label-sm': ['11px', { lineHeight: '16px', letterSpacing: '0.3px', fontWeight: '700' }],
+        'mono-lg': ['16px', { lineHeight: '24px', letterSpacing: '0.5px', fontWeight: '600' }],
+        'mono-sm': ['13px', { lineHeight: '18px', letterSpacing: '0.25px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '200ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Lato:wght@400;700&amp;family=Plus+Jakarta+Sans:wght@600;700&amp;family=Spline+Sans+Mono:wght@500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-light-surface text-light-on-surface font-body antialiased">
+  <div class="min-h-screen flex flex-col">
+
+    <!-- App Header (Shared Shell) -->
+    <header class="bg-light-inverse-surface text-light-inverse-on-surface border-b border-light-outline-variant">
+      <div class="max-w-7xl mx-auto px-page-margin py-gutter-md flex flex-wrap items-center justify-between gap-gutter-md">
+        <div class="flex items-center gap-gutter-sm">
+          <div class="w-9 h-9 rounded-DEFAULT bg-light-primary-container text-light-on-primary flex items-center justify-center">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">inventory_2</span>
+          </div>
+          <div class="flex flex-col">
+            <h1 data-design-text-token="title-md" class="font-headline text-title-md text-light-inverse-on-surface">WMS Primary</h1>
+            <p data-design-text-token="label-sm" class="font-label text-label-sm text-light-outline-variant">Pencatatan Stok &amp; Barcode Master</p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-gutter-sm">
+          <div class="flex items-center gap-gutter-xs px-3 py-1.5 rounded-full bg-light-surface-container-highest/15 border border-light-outline/30">
+            <span class="material-symbols-outlined text-[16px] text-light-inverse-primary" aria-hidden="true">person</span>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-inverse-on-surface">admin</span>
+            <span data-component-id="badge-numeric" data-component-type="badge" data-component-variant="numeric" role="status" class="ml-1 inline-flex items-center px-2 py-0.5 rounded-full bg-light-primary text-light-on-primary font-label text-label-sm">
+              <span data-design-text-token="label-sm">ADMIN</span>
+            </span>
+          </div>
+          <button data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="inline-flex items-center justify-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-error text-light-on-error font-label text-label-lg hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-error transition-opacity duration-state-change ease-state-change">
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">logout</span>
+            <span data-design-text-token="label-lg">Logout</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Primary Navigation (Shared Shell) -->
+    <nav aria-label="Menu utama" class="bg-light-surface-container-lowest border-b border-light-outline-variant">
+      <div class="max-w-7xl mx-auto px-page-margin flex items-center gap-gutter-xs overflow-x-auto">
+        <a href="../transaksi-stok/TransaksiStok.html" class="inline-flex items-center gap-gutter-xs px-4 py-3 border-b-2 border-transparent text-light-on-surface-variant hover:text-light-on-surface font-label text-label-lg whitespace-nowrap transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">qr_code_scanner</span>
+          <span data-design-text-token="label-lg">1. Transaksi Stok</span>
+        </a>
+        <a href="../detail-stok-barang/DetailStokBarang.html" class="inline-flex items-center gap-gutter-xs px-4 py-3 border-b-2 border-transparent text-light-on-surface-variant hover:text-light-on-surface font-label text-label-lg whitespace-nowrap transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">warehouse</span>
+          <span data-design-text-token="label-lg">2. Saldo Stok</span>
+        </a>
+        <a href="../laporan-mutasi-stok/LaporanMutasiStok.html" aria-current="page" class="inline-flex items-center gap-gutter-xs px-4 py-3 border-b-2 border-light-primary text-light-primary font-label text-label-lg whitespace-nowrap">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">history</span>
+          <span data-design-text-token="label-lg">3. Riwayat &amp; Audit Trail</span>
+        </a>
+        <a href="../pengaturan-peringatan-stok/PengaturanPeringatanStok.html" class="inline-flex items-center gap-gutter-xs px-4 py-3 border-b-2 border-transparent text-light-on-surface-variant hover:text-light-on-surface font-label text-label-lg whitespace-nowrap transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">tune</span>
+          <span data-design-text-token="label-lg">4. Master Setting</span>
+        </a>
+      </div>
+    </nav>
+
+    <!-- Main Content -->
+    <main class="flex-1 max-w-7xl w-full mx-auto px-page-margin py-gutter-lg flex flex-col gap-gutter-lg">
+
+      <!-- Contextual Back Link + Header -->
+      <div class="flex flex-col gap-gutter-sm">
+        <a href="../laporan-mutasi-stok/LaporanMutasiStok.html" class="inline-flex items-center gap-gutter-xs text-light-primary hover:underline font-label text-label-lg w-fit">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_back</span>
+          <span data-design-text-token="label-lg">Kembali ke Laporan Mutasi Stok</span>
+        </a>
+        <div class="flex flex-wrap items-end justify-between gap-gutter-md">
+          <div class="flex flex-col gap-gutter-xs">
+            <h2 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface">Pembatalan &amp; Koreksi Transaksi</h2>
+            <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant">Batalkan transaksi salah input dengan membuat entri pembalik (reversal) yang tercatat di Audit Trail.</p>
+          </div>
+          <span data-component-id="badge-error" data-component-type="badge" data-component-variant="error" role="status" class="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-sm">
+            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">admin_panel_settings</span>
+            <span data-design-text-token="label-sm">Khusus ADMIN · Wajib Alasan</span>
+          </span>
+        </div>
+      </div>
+
+      <!-- Two-Column Reversal Workbench -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
+
+        <!-- Left: Select Transaction & Enter Mandatory Reason (7 cols) -->
+        <article data-component-id="card-action" data-component-type="card" data-component-variant="action" class="lg:col-span-7 rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+          <header class="flex flex-col gap-gutter-xs">
+            <h3 data-design-text-token="headline-md" class="font-headline text-headline-md text-light-on-surface">Pilih Transaksi yang Dibatalkan</h3>
+            <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant">Buku besar stok bersifat append-only; pembatalan akan mengembalikan saldo secara otomatis.</p>
+          </header>
+
+          <form id="voidForm" class="flex flex-col gap-gutter-md">
+            <label data-component-id="select-native" data-component-type="select" data-component-variant="native" class="flex flex-col gap-gutter-xs">
+              <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface">Transaksi Target</span>
+              <select id="voidTxSelect" class="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none">
+                <option value="412" data-type="MOVE_TO_PRODUCTION" data-item="RIFPTBCT (1000026302)" data-qty="180" data-current="1450" data-dir="add" data-barcode="040501J01250004120180">#412 — MOVE_TO_PRODUCTION · RIFPTBCT (-180 kg) · 08:42</option>
+                <option value="411" data-type="MOVE_TO_PRODUCTION" data-item="Expanded Stem;A (1000026270)" data-qty="200" data-current="2800" data-dir="add" data-barcode="141250814S240089">#411 — MOVE_TO_PRODUCTION · Expanded Stem;A (-200 kg) · 07:55</option>
+                <option value="409" data-type="STOCK_IN" data-item="RIFPTBCT (1000026302)" data-qty="1200" data-current="1450" data-dir="sub" data-barcode="-">#409 — STOCK_IN · RIFPTBCT (+1.200 kg) · PO-2026-1189</option>
+              </select>
+            </label>
+
+            <label data-component-id="input-field-text" data-component-type="input-field" data-component-variant="text" class="flex flex-col gap-gutter-xs">
+              <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface">Alasan Pembatalan (Wajib)</span>
+              <input id="voidReason" type="text" placeholder="Contoh: Salah scan karton #000412, fisik masih di rak gudang" class="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md placeholder:text-light-outline focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Alasan ini akan dicatat permanen di tabel Audit Trail.</span>
+            </label>
+
+            <div class="rounded-DEFAULT bg-warning-container text-on-warning-container border border-warning/20 p-gutter-sm flex items-start gap-gutter-xs">
+              <span class="material-symbols-outlined text-[18px] shrink-0 mt-0.5" aria-hidden="true">info</span>
+              <p data-design-text-token="body-md" class="font-body text-body-md">Sistem akan membuat transaksi koreksi (<span class="font-mono text-mono-sm">ADJUST_ADD</span> / <span class="font-mono text-mono-sm">ADJUST_SUB</span>) agar riwayat transaksi asli tetap utuh untuk audit.</p>
+            </div>
+
+            <div id="voidStatus" class="hidden"></div>
+
+            <footer class="pt-gutter-sm border-t border-light-outline-variant flex items-center justify-end gap-gutter-sm">
+              <a href="../laporan-mutasi-stok/LaporanMutasiStok.html" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center px-4 py-2.5 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg hover:bg-light-surface-container-low transition-colors duration-state-change">
+                <span data-design-text-token="label-lg">Batal</span>
+              </a>
+              <button data-component-id="button-destructive" data-component-type="button" data-component-variant="destructive" type="submit" class="inline-flex items-center justify-center gap-gutter-xs px-5 py-2.5 rounded-DEFAULT bg-light-error text-light-on-error font-label text-label-lg hover:opacity-90 transition-opacity duration-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">undo</span>
+                <span data-design-text-token="label-lg">Konfirmasi Pembatalan</span>
+              </button>
+            </footer>
+          </form>
+        </article>
+
+        <!-- Right: Reversal Impact Preview (5 cols) -->
+        <article data-component-id="card-elevated" data-component-type="card" data-component-variant="elevated" class="lg:col-span-5 rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+          <header class="flex flex-col gap-gutter-xs">
+            <h3 data-design-text-token="headline-md" class="font-headline text-headline-md text-light-on-surface">Ringkasan Dampak Pembatalan</h3>
+            <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant">Verifikasi saldo sebelum dan sesudah transaksi dibatalkan.</p>
+          </header>
+
+          <div class="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col gap-gutter-xs">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Item Terdampak</span>
+            <p id="voidItemName" data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">RIFPTBCT (1000026302)</p>
+            <p id="voidBarcode" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant">Barcode: 040501J01250004120180</p>
+          </div>
+
+          <div class="grid grid-cols-3 gap-gutter-sm">
+            <div class="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-sm flex flex-col gap-gutter-xs">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Saldo Kini</span>
+              <span id="voidBefore" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface tabular-nums">1.450 kg</span>
+            </div>
+            <div class="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-sm flex flex-col gap-gutter-xs">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Pembalik</span>
+              <span id="voidDelta" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-success tabular-nums">+180 kg</span>
+            </div>
+            <div class="rounded-DEFAULT bg-light-surface-container-low border border-light-primary/40 p-gutter-sm flex flex-col gap-gutter-xs">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-primary">Saldo Baru</span>
+              <span id="voidAfter" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-primary tabular-nums">1.630 kg</span>
+            </div>
+          </div>
+        </article>
+
+      </div>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const sel = document.getElementById("voidTxSelect");
+      const reason = document.getElementById("voidReason");
+      const status = document.getElementById("voidStatus");
+
+      function updateVoidPreview() {
+        const opt = sel.options[sel.selectedIndex];
+        const qty = Number(opt.getAttribute("data-qty") || 0);
+        const cur = Number(opt.getAttribute("data-current") || 0);
+        const dir = opt.getAttribute("data-dir");
+        const after = dir === "add" ? cur + qty : cur - qty;
+
+        document.getElementById("voidItemName").textContent = opt.getAttribute("data-item");
+        document.getElementById("voidBarcode").textContent = "Barcode: " + opt.getAttribute("data-barcode");
+        document.getElementById("voidBefore").textContent = cur.toLocaleString("id-ID") + " kg";
+        document.getElementById("voidDelta").textContent = (dir === "add" ? "+" : "-") + qty.toLocaleString("id-ID") + " kg";
+        document.getElementById("voidAfter").textContent = after.toLocaleString("id-ID") + " kg";
+      }
+
+      sel.addEventListener("change", updateVoidPreview);
+
+      document.getElementById("voidForm").addEventListener("submit", function (e) {
+        e.preventDefault();
+        if (!reason.value.trim()) {
+          status.className = "rounded-DEFAULT bg-light-error-container text-light-on-error-container border border-light-error/20 px-3 py-2.5 font-body text-body-md flex items-center gap-gutter-xs";
+          status.innerHTML = '<span class="material-symbols-outlined text-[18px]" aria-hidden="true">error</span><span>Alasan pembatalan wajib diisi sebelum menyimpan koreksi.</span>';
+          reason.focus();
+          return;
+        }
+        status.className = "rounded-DEFAULT bg-success-container text-on-success-container border border-success/20 px-3 py-2.5 font-body text-body-md flex items-center gap-gutter-xs";
+        status.innerHTML = '<span class="material-symbols-outlined text-[18px]" aria-hidden="true">check_circle</span><span>Pembatalan tercatat sebagai entri koreksi di Audit Trail.</span>';
+      });
+
+      updateVoidPreview();
+    })();
+  </script>
+
+
+</body></html>

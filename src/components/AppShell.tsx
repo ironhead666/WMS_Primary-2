@@ -1,0 +1,161 @@
+import React from 'react';
+import {
+  GitBranch,
+  History,
+  LayoutDashboard,
+  LogOut,
+  Package,
+  QrCode,
+  SlidersHorizontal,
+  User as UserIcon,
+  Warehouse,
+} from 'lucide-react';
+import { useWms } from '../context/WmsContext';
+import { PageId } from '../types/wms';
+import { LanguageSwitcher } from './LanguageSwitcher';
+
+interface AppShellProps {
+  activePage: PageId;
+  onNavigate: (page: PageId) => void;
+  children: React.ReactNode;
+}
+
+export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
+  const { currentUser, logout, t, canViewPage } = useWms();
+
+  const navSection: PageId =
+    activePage === 'detail'
+      ? 'saldo'
+      : activePage === 'tambah-stok'
+      ? 'transaksi'
+      : activePage === 'pembatalan'
+      ? 'laporan'
+      : activePage === 'peringatan'
+      ? 'setting'
+      : activePage;
+
+  const allNavItems: { id: PageId; label: string; icon: React.ReactNode }[] = [
+    {
+      id: 'dashboard',
+      label: t.common.navDashboard,
+      icon: <LayoutDashboard className="w-[18px] h-[18px]" aria-hidden="true" />,
+    },
+    {
+      id: 'transaksi',
+      label: t.common.navTransaksi,
+      icon: <QrCode className="w-[18px] h-[18px]" aria-hidden="true" />,
+    },
+    {
+      id: 'saldo',
+      label: t.common.navSaldo,
+      icon: <Warehouse className="w-[18px] h-[18px]" aria-hidden="true" />,
+    },
+    {
+      id: 'laporan',
+      label: t.common.navLaporan,
+      icon: <History className="w-[18px] h-[18px]" aria-hidden="true" />,
+    },
+    {
+      id: 'setting',
+      label: t.common.navSetting,
+      icon: <SlidersHorizontal className="w-[18px] h-[18px]" aria-hidden="true" />,
+    },
+    {
+      id: 'traceability',
+      label: t.common.navTraceability,
+      icon: <GitBranch className="w-[18px] h-[18px]" aria-hidden="true" />,
+    },
+  ];
+
+  const navItems = allNavItems.filter((item) => canViewPage(item.id));
+  const homePage: PageId = navItems[0]?.id ?? 'dashboard';
+
+  return (
+    <div className="min-h-screen flex flex-col bg-light-surface text-light-on-surface">
+      {/* App Header (Shared Shell) */}
+      <header className="bg-light-inverse-surface text-light-inverse-on-surface border-b border-light-outline-variant">
+        <div className="max-w-7xl mx-auto px-page-margin py-gutter-md flex flex-wrap items-center justify-between gap-gutter-md">
+          <button
+            type="button"
+            onClick={() => onNavigate(homePage)}
+            className="flex items-center gap-gutter-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-inverse-primary rounded-DEFAULT"
+          >
+            <div className="w-9 h-9 rounded-DEFAULT bg-light-primary-container text-light-on-primary flex items-center justify-center shrink-0">
+              <Package className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div className="flex flex-col">
+              <h1 className="font-headline text-title-md text-light-inverse-on-surface">
+                {t.common.brandTitle}
+              </h1>
+              <p className="font-label text-label-sm text-light-outline-variant">
+                {t.common.brandSubtitle}
+              </p>
+            </div>
+          </button>
+
+          <div className="flex flex-wrap items-center gap-gutter-sm">
+            <LanguageSwitcher variant="header" />
+
+            <div className="flex items-center gap-gutter-xs px-3 py-1.5 rounded-full bg-light-surface-container-highest/15 border border-light-outline/30">
+              <UserIcon
+                className="w-4 h-4 text-light-inverse-primary shrink-0"
+                aria-hidden="true"
+              />
+              <span className="font-label text-label-lg text-light-inverse-on-surface">
+                {currentUser?.username ?? 'admin'}
+              </span>
+              <span
+                role="status"
+                className="ml-1 inline-flex items-center px-2 py-0.5 rounded-full bg-light-primary text-light-on-primary font-label text-label-sm"
+              >
+                {currentUser?.role ?? 'ADMIN'}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={logout}
+              className="inline-flex items-center justify-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-error text-light-on-error font-label text-label-lg hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-error transition-opacity duration-state-change ease-state-change whitespace-nowrap shrink-0"
+            >
+              <LogOut className="w-4 h-4" aria-hidden="true" />
+              <span>{t.common.logout}</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Primary Navigation (Shared Shell) */}
+      <nav
+        aria-label="Menu utama"
+        className="bg-light-surface-container-lowest border-b border-light-outline-variant"
+      >
+        <div className="max-w-7xl mx-auto px-page-margin flex items-center gap-gutter-xs overflow-x-auto">
+          {navItems.map((item) => {
+            const isActive = navSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-current={isActive ? 'page' : undefined}
+                onClick={() => onNavigate(item.id)}
+                className={`inline-flex items-center gap-gutter-xs px-4 py-3 border-b-2 font-label text-label-lg whitespace-nowrap shrink-0 transition-colors duration-state-change ${
+                  isActive
+                    ? 'border-light-primary text-light-primary'
+                    : 'border-transparent text-light-on-surface-variant hover:text-light-on-surface'
+                }`}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-page-margin py-gutter-lg flex flex-col gap-gutter-lg">
+        {children}
+      </main>
+    </div>
+  );
+}

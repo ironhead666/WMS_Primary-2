@@ -1,0 +1,169 @@
+import { useEffect, useMemo, useState } from 'react';
+import { ShieldAlert } from 'lucide-react';
+import { AppShell } from './components/AppShell';
+import { WmsProvider, useWms } from './context/WmsContext';
+import { DetailStokBarangPage } from './pages/DetailStokBarangPage';
+import { DashboardPage } from './pages/DashboardPage';
+import { LaporanMutasiStokPage } from './pages/LaporanMutasiStokPage';
+import { LoginPage } from './pages/LoginPage';
+import { MasterSettingPage } from './pages/MasterSettingPage';
+import { PembatalanTransaksiPage } from './pages/PembatalanTransaksiPage';
+import { PengaturanPeringatanStokPage } from './pages/PengaturanPeringatanStokPage';
+import { SaldoStokPage } from './pages/SaldoStokPage';
+import { TambahStokBaruPage } from './pages/TambahStokBaruPage';
+import { TraceabilityFifoPage } from './pages/TraceabilityFifoPage';
+import { TransaksiStokPage } from './pages/TransaksiStokPage';
+import { PageId, SaldoViewMode, SlocFilterKey } from './types/wms';
+
+const FALLBACK_PAGE_ORDER: PageId[] = [
+  'dashboard',
+  'transaksi',
+  'saldo',
+  'laporan',
+  'traceability',
+  'tambah-stok',
+  'pembatalan',
+  'setting',
+];
+
+export interface SlocNavigationPreset {
+  sloc: SlocFilterKey;
+  view: SaldoViewMode;
+  nonce: number;
+}
+
+function WmsAppContent() {
+  const { currentUser, items, canViewPage, rolePermissions, t } = useWms();
+  const [activePage, setActivePage] = useState<PageId>('dashboard');
+  const [selectedItemCode, setSelectedItemCode] = useState<string>(
+    items[0]?.code ?? '1000026302'
+  );
+  const [slocPreset, setSlocPreset] = useState<SlocNavigationPreset | null>(null);
+
+  const firstAllowedPage = useMemo(() => {
+    if (!currentUser) return 'dashboard';
+    return (
+      FALLBACK_PAGE_ORDER.find((p) => canViewPage(p, currentUser.role)) ?? null
+    );
+  }, [currentUser, canViewPage, rolePermissions]);
+
+  const currentAllowed = currentUser
+    ? canViewPage(activePage, currentUser.role)
+    : false;
+
+  useEffect(() => {
+    if (currentUser && !currentAllowed && firstAllowedPage) {
+      setActivePage(firstAllowedPage);
+    }
+  }, [currentUser, currentAllowed, firstAllowedPage]);
+
+  if (!currentUser) {
+    return <LoginPage />;
+  }
+
+  const handleNavigate = (page: PageId) => {
+    if (!canViewPage(page, currentUser.role)) {
+      return;
+    }
+    setActivePage(page);
+  };
+
+  const handleOpenDetail = (itemCode: string) => {
+    if (!canViewPage('saldo', currentUser.role)) {
+      return;
+    }
+    setSelectedItemCode(itemCode);
+    setActivePage('detail');
+  };
+
+  const handleOpenSloc = (sloc: SlocFilterKey, view: SaldoViewMode = 'matrix') => {
+    if (!canViewPage('saldo', currentUser.role)) {
+      return;
+    }
+    setSlocPreset({ sloc, view, nonce: Date.now() });
+    setActivePage('saldo');
+  };
+
+  const isMasterSettingBlocked =
+    (activePage === 'setting' || activePage === 'peringatan') &&
+    currentUser.role !== 'ADMIN';
+
+  return (
+    <AppShell activePage={activePage} onNavigate={handleNavigate}>
+      {!currentAllowed || isMasterSettingBlocked ? (
+        <section
+          role="alert"
+          className="rounded-md bg-light-surface-container-lowest border border-light-error/30 p-gutter-xl shadow-sm flex flex-col items-start gap-gutter-md max-w-2xl mx-auto my-gutter-lg"
+        >
+          <div className="flex items-center gap-gutter-sm text-light-error">
+            <ShieldAlert className="w-6 h-6 shrink-0" aria-hidden="true" />
+            <h2 className="font-headline text-headline-md text-light-on-surface">
+              {t.common.accessDeniedTitle}
+            </h2>
+          </div>
+          <p className="font-body text-body-md text-light-on-surface-variant">
+            {t.common.accessDeniedDesc}
+          </p>
+          {firstAllowedPage && (
+            <button
+              type="button"
+              onClick={() => setActivePage(firstAllowedPage)}
+              className="inline-flex items-center justify-center px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors duration-state-change"
+            >
+              {t.common.backToAllowed}
+            </button>
+          )}
+        </section>
+      ) : (
+        <>
+          {activePage === 'dashboard' && (
+            <DashboardPage
+              onNavigate={handleNavigate}
+              onOpenDetail={handleOpenDetail}
+              onOpenSloc={handleOpenSloc}
+            />
+          )}
+          {activePage === 'transaksi' && <TransaksiStokPage />}
+          {activePage === 'saldo' && (
+            <SaldoStokPage
+              onNavigate={handleNavigate}
+              onOpenDetail={handleOpenDetail}
+              slocPreset={slocPreset}
+            />
+          )}
+          {activePage === 'detail' && (
+            <DetailStokBarangPage
+              selectedItemCode={selectedItemCode}
+              onSelectItemCode={setSelectedItemCode}
+              onNavigate={handleNavigate}
+            />
+          )}
+          {activePage === 'tambah-stok' && (
+            <TambahStokBaruPage onNavigate={handleNavigate} />
+          )}
+          {activePage === 'laporan' && (
+            <LaporanMutasiStokPage onNavigate={handleNavigate} />
+          )}
+          {activePage === 'pembatalan' && (
+            <PembatalanTransaksiPage onNavigate={handleNavigate} />
+          )}
+          {activePage === 'setting' && currentUser.role === 'ADMIN' && (
+            <MasterSettingPage onNavigate={handleNavigate} />
+          )}
+          {activePage === 'peringatan' && currentUser.role === 'ADMIN' && (
+            <PengaturanPeringatanStokPage onNavigate={handleNavigate} />
+          )}
+          {activePage === 'traceability' && <TraceabilityFifoPage />}
+        </>
+      )}
+    </AppShell>
+  );
+}
+
+export default function App() {
+  return (
+    <WmsProvider>
+      <WmsAppContent />
+    </WmsProvider>
+  );
+}

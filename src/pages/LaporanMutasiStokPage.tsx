@@ -1,0 +1,1120 @@
+import { useMemo, useState } from 'react';
+import * as XLSX from 'xlsx';
+import {
+  ArrowLeftRight,
+  Calendar,
+  Download,
+  Factory,
+  FileSpreadsheet,
+  GitBranch,
+  PackageCheck,
+  PackagePlus,
+  ShieldCheck,
+  Undo2,
+} from 'lucide-react';
+import { TransactionTypeBadge } from '../components/StatusBadge';
+import { useWms } from '../context/WmsContext';
+import { PageId } from '../types/wms';
+import {
+  computeCropYearBalances,
+  computeStockStatus,
+  exportToCsv,
+  formatSlocLabel,
+  resolveTxCropYear,
+} from '../utils/barcode';
+import { computeFifoTraceability } from '../utils/fifoTraceability';
+
+interface LaporanMutasiStokPageProps {
+  onNavigate: (page: PageId) => void;
+}
+
+type SheetDef = {
+  name: string;
+  rows: Record<string, string | number>[];
+};
+
+function downloadWorkbook(filename: string, sheets: SheetDef[]): void {
+  const wb = XLSX.utils.book_new();
+  for (const s of sheets) {
+    const safeRows =
+      s.rows.length > 0 ? s.rows : [{ Info: 'No records for selected period' }];
+    const ws = XLSX.utils.json_to_sheet(safeRows);
+    XLSX.utils.book_append_sheet(wb, ws, s.name.slice(0, 31));
+  }
+  XLSX.writeFile(wb, filename);
+}
+
+function toCsvFromObjects(
+  filename: string,
+  headers: string[],
+  rows: Record<string, string | number>[]
+): void {
+  const matrix = rows.map((r) => headers.map((h) => r[h] ?? '-'));
+  exportToCsv(filename, headers, matrix);
+}
+
+export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps) {
+  const {
+    currentUser,
+    items,
+    grades,
+    transactions,
+    auditLogs,
+    references,
+    wasteRecords,
+    wasteBoms,
+    bomHierarchy,
+    canViewPage,
+    t,
+  } = useWms();
+
+  const isAdmin = currentUser?.role === 'ADMIN';
+  const canTrace = canViewPage('traceability');
+
+  const availableMonths = useMemo(() => {
+    const set = new Set<string>();
+    for (const tx of transactions) {
+      const m = tx.time.slice(0, 7);
+      if (m) set.add(m);
+    }
+    for (const w of wasteRecords) {
+      const m = w.wasteDate.slice(0, 7);
+      if (m) set.add(m);
+    }
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [transactions, wasteRecords]);
+
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => {
+    const wasteMonths = wasteRecords
+      .map((w) => w.wasteDate.slice(0, 7))
+      .filter(Boolean)
+      .sort((a, b) => b.localeCompare(a));
+    if (wasteMonths[0]) return wasteMonths[0];
+    return availableMonths[0] ?? '2026-12';
+  });
+
+  const activeMonth = useMemo(() => {
+    if (selectedMonth && availableMonths.includes(selectedMonth)) {
+      return selectedMonth;
+    }
+    return availableMonths[0] ?? '2026-12';
+  }, [selectedMonth, availableMonths]);
+
+  const [filterType, setFilterType] = useState('');
+  const [filterFrom, setFilterFrom] = useState('2026-07-01');
+  const [filterTo, setFilterTo] = useState('2026-12-31');
+  const [filterQuery, setFilterQuery] = useState('');
+
+  const filteredTransactions = useMemo(() => {
+    const q = filterQuery.toLowerCase().trim();
+    return transactions.filter((tx) => {
+      const matchType = !filterType || tx.type === filterType;
+      const txDate = tx.time.slice(0, 10);
+      const matchFrom = !filterFrom || txDate >= filterFrom;
+      const matchTo = !filterTo || txDate <= filterTo;
+      const cy = resolveTxCropYear(tx, references);
+      const matchQuery =
+        !q ||
+        tx.itemName.toLowerCase().includes(q) ||
+        tx.itemCode.toLowerCase().includes(q) ||
+        tx.barcode.toLowerCase().includes(q) ||
+        (tx.batchNo ?? '').toLowerCase().includes(q) ||
+        (tx.lotId ?? '').toLowerCase().includes(q) ||
+        (tx.cartonNo ?? '').toLowerCase().includes(q) ||
+        (tx.gradeCode ?? '').toLowerCase().includes(q) ||
+        cy.toLowerCase().includes(q) ||
+        (tx.poNo ?? '').toLowerCase().includes(q) ||
+        (tx.ajuNo ?? '').toLowerCase().includes(q) ||
+        (tx.fromLocation ?? '').toLowerCase().includes(q) ||
+        (tx.toLocation ?? '').toLowerCase().includes(q) ||
+        formatSlocLabel(tx.fromLocation).toLowerCase().includes(q) ||
+        formatSlocLabel(tx.toLocation).toLowerCase().includes(q) ||
+        tx.operator.toLowerCase().includes(q) ||
+        tx.note.toLowerCase().includes(q);
+      return matchType && matchFrom && matchTo && matchQuery;
+    });
+  }, [transactions, references, filterType, filterFrom, filterTo, filterQuery]);
+
+  const saldoReportRows = useMemo(() => {
+    return items.map((item) => {
+      const cyList = computeCropYearBalances(transactions, item.code, references);
+      const cySummary =
+        cyList.length > 0
+          ? cyList
+              .map((c) => `CY ${c.cropYear}: ${c.stock.toLocaleString('id-ID')} kg`)
+              .join(' | ')
+          : '-';
+      return {
+        Item_Code: item.code,
+        Item_Name: item.name,
+        Category: item.category,
+        Grade: item.grade,
+        Current_Stock_Kg: item.stock,
+        Min_Threshold_Kg: item.minThreshold,
+        Status: computeStockStatus(item.stock, item.minThreshold),
+        Crop_Year_Breakdown: cySummary,
+      };
+    });
+  }, [items, transactions, references]);
+
+  const totalStockKg = useMemo(
+    () => items.reduce((s, i) => s + i.stock, 0),
+    [items]
+  );
+
+  const mutasiReportRows = useMemo(() => {
+    return filteredTransactions.map((tx) => ({
+      ID: tx.id,
+      Timestamp: tx.time,
+      Type: tx.type,
+      Item_Code: tx.itemCode,
+      Item_Name: tx.itemName,
+      SLOC_From: tx.fromLocation ? formatSlocLabel(tx.fromLocation) : '-',
+      SLOC_To: tx.toLocation ? formatSlocLabel(tx.toLocation) : '-',
+      Transfer_Qty_Kg: tx.transferQty ?? 0,
+      Qty_Delta_Kg: tx.qtyDelta,
+      Opening_Bal_Kg: tx.beforeStock,
+      Closing_Bal_Kg: tx.afterStock,
+      Barcode: tx.barcode,
+      Batch_No: tx.batchNo ?? '-',
+      Lot_ID: tx.lotId ?? '-',
+      Grade: tx.gradeCode ?? '-',
+      Crop_Year: resolveTxCropYear(tx, references) || '-',
+      PO_No: tx.poNo ?? '-',
+      AJU_Reg_No: tx.ajuNo ?? '-',
+      Operator: tx.operator,
+      Notes: tx.reversed ? `${tx.note} [${t.laporan.reversedTag}]` : tx.note,
+    }));
+  }, [filteredTransactions, references, t.laporan.reversedTag]);
+
+  const inboundMonthTxs = useMemo(
+    () =>
+      transactions.filter(
+        (tx) =>
+          tx.type === 'STOCK_IN' &&
+          !tx.reversed &&
+          tx.time.slice(0, 7) === activeMonth
+      ),
+    [transactions, activeMonth]
+  );
+
+  const inboundReportRows = useMemo(() => {
+    return inboundMonthTxs.map((tx) => ({
+      ID: tx.id,
+      Timestamp: tx.time,
+      To_Location: tx.toLocation ? formatSlocLabel(tx.toLocation) : 'Chamber 1',
+      Item_Code: tx.itemCode,
+      Item_Name: tx.itemName,
+      Batch_No: tx.batchNo ?? '-',
+      Lot_ID: tx.lotId ?? '-',
+      Grade: tx.gradeCode ?? '-',
+      Crop_Year: resolveTxCropYear(tx, references) || '-',
+      Qty_In_Kg: tx.qtyDelta,
+      PO_No: tx.poNo ?? '-',
+      AJU_Reg_No: tx.ajuNo ?? '-',
+      Operator: tx.operator,
+      Notes: tx.note,
+    }));
+  }, [inboundMonthTxs, references]);
+
+  const totalInboundKg = useMemo(
+    () => inboundMonthTxs.reduce((s, tx) => s + tx.qtyDelta, 0),
+    [inboundMonthTxs]
+  );
+
+  const prodMonthTxs = useMemo(
+    () =>
+      transactions.filter(
+        (tx) =>
+          tx.type === 'MOVE_TO_PRODUCTION' &&
+          !tx.reversed &&
+          tx.time.slice(0, 7) === activeMonth
+      ),
+    [transactions, activeMonth]
+  );
+
+  const prodReportRows = useMemo(() => {
+    return prodMonthTxs.map((tx) => ({
+      ID: tx.id,
+      Timestamp: tx.time,
+      From_Location: tx.fromLocation ? formatSlocLabel(tx.fromLocation) : 'Gudang Besar (8000)',
+      To_Location: tx.toLocation ? formatSlocLabel(tx.toLocation) : 'Shop Floor (7100)',
+      Item_Code: tx.itemCode,
+      Item_Name: tx.itemName,
+      Batch_No: tx.batchNo ?? '-',
+      Lot_ID: tx.lotId ?? '-',
+      Carton_No: tx.cartonNo ?? '-',
+      Barcode: tx.barcode,
+      Grade: tx.gradeCode ?? '-',
+      Crop_Year: resolveTxCropYear(tx, references) || '-',
+      Qty_Moved_Kg: Math.abs(tx.qtyDelta),
+      PO_No: tx.poNo ?? '-',
+      AJU_Reg_No: tx.ajuNo ?? '-',
+      Operator: tx.operator,
+      Notes: tx.note,
+    }));
+  }, [prodMonthTxs, references]);
+
+  const totalProdKg = useMemo(
+    () => prodMonthTxs.reduce((s, tx) => s + Math.abs(tx.qtyDelta), 0),
+    [prodMonthTxs]
+  );
+
+  const fifoResult = useMemo(
+    () =>
+      computeFifoTraceability(
+        transactions,
+        wasteRecords,
+        references,
+        grades,
+        items,
+        wasteBoms,
+        activeMonth,
+        bomHierarchy
+      ),
+    [transactions, wasteRecords, references, grades, items, wasteBoms, activeMonth, bomHierarchy]
+  );
+
+  const traceReportRows = useMemo(() => {
+    const rows: Record<string, string | number>[] = [];
+    for (const r of fifoResult.traceRows) {
+      if (r.allocations.length === 0) {
+        rows.push({
+          Month: activeMonth,
+          Waste_Date: r.waste.wasteDate,
+          Waste_Batch_Ref: r.waste.batchRef,
+          Waste_Lot_ID: r.waste.lotIdRef || '-',
+          Waste_Code: r.waste.itemCode,
+          Waste_Name: r.waste.itemName,
+          Total_Waste_Kg: r.waste.wasteQty,
+          BOM_Source_Material: '-',
+          BOM_Share_Pct: '-',
+          FIFO_Lot_Time: '-',
+          FIFO_Batch_No: '-',
+          FIFO_Lot_ID: '-',
+          Carton_Barcode: '-',
+          Crop_Year: r.waste.cropYearRef || '-',
+          Origin_Supplier: '-',
+          PO_No: r.waste.poRef || '-',
+          AJU_Reg_No: r.waste.ajuRef || '-',
+          Allocated_Kg: 0,
+          Unallocated_Kg: r.unallocatedQty,
+          Status: r.status,
+        });
+      } else {
+        for (const alloc of r.allocations) {
+          rows.push({
+            Month: activeMonth,
+            Waste_Date: r.waste.wasteDate,
+            Waste_Batch_Ref: r.waste.batchRef,
+            Waste_Lot_ID: r.waste.lotIdRef || '-',
+            Waste_Code: r.waste.itemCode,
+            Waste_Name: r.waste.itemName,
+            Total_Waste_Kg: r.waste.wasteQty,
+            BOM_Source_Material:
+              alloc.bomSharePct !== undefined
+                ? `${alloc.itemName} (${alloc.itemCode})`
+                : '-',
+            BOM_Share_Pct:
+              alloc.bomSharePct !== undefined ? `${alloc.bomSharePct}%` : '-',
+            FIFO_Lot_Time: alloc.txTime,
+            FIFO_Batch_No: alloc.batchNo,
+            FIFO_Lot_ID: alloc.lotId,
+            Carton_Barcode: `#${alloc.cartonNo} (${alloc.barcode})`,
+            Crop_Year: alloc.cropYear !== '-' ? alloc.cropYear : r.waste.cropYearRef || '-',
+            Origin_Supplier: `${alloc.originName} / ${alloc.supplierName}`,
+            PO_No: alloc.poNumbers.join(', ') || '-',
+            AJU_Reg_No: alloc.ajuNumbers.join(', ') || '-',
+            Allocated_Kg: alloc.allocatedQty,
+            Unallocated_Kg: r.unallocatedQty,
+            Status: r.status,
+          });
+        }
+      }
+    }
+    return rows;
+  }, [fifoResult.traceRows, activeMonth]);
+
+  const fifoLotRows = useMemo(() => {
+    return fifoResult.lotSummaries.map((lot, idx) => ({
+      FIFO_Seq: `FIFO-${String(idx + 1).padStart(2, '0')}`,
+      Lot_Tx_ID: lot.txId,
+      Prod_Time: lot.txTime,
+      Item_Code: lot.itemCode,
+      Item_Name: lot.itemName,
+      Batch_No: lot.batchNo,
+      Lot_ID: lot.lotId,
+      Carton_No: lot.cartonNo,
+      Barcode: lot.barcode,
+      Crop_Year: lot.cropYear,
+      PO_No: lot.poNumbers.join(', ') || '-',
+      AJU_Reg_No: lot.ajuNumbers.join(', ') || '-',
+      Moved_Qty_Kg: lot.initialQty,
+      Allocated_Waste_Kg: lot.allocatedWasteQty,
+      Remaining_Clean_Kg: lot.remainingQty,
+      Status: lot.status,
+    }));
+  }, [fifoResult.lotSummaries]);
+
+  const auditReportRows = useMemo(
+    () =>
+      auditLogs.map((log) => ({
+        ID: log.id,
+        Timestamp: log.time,
+        User: log.user,
+        Action: log.action,
+        Target: log.target,
+        Detail: log.detail,
+      })),
+    [auditLogs]
+  );
+
+  const handleReset = () => {
+    setFilterType('');
+    setFilterFrom('2026-07-01');
+    setFilterTo('2026-12-31');
+    setFilterQuery('');
+  };
+
+  const handleExportTxCsv = () => {
+    const headers = [
+      'ID',
+      'Timestamp',
+      'Type',
+      'Item_Code',
+      'Item_Name',
+      'SLOC_From',
+      'SLOC_To',
+      'Transfer_Qty_Kg',
+      'Qty_Delta_Kg',
+      'Opening_Bal_Kg',
+      'Closing_Bal_Kg',
+      'Barcode',
+      'Batch_No',
+      'Lot_ID',
+      'Grade',
+      'Crop_Year',
+      'PO_No',
+      'AJU_Reg_No',
+      'Operator',
+      'Notes',
+    ];
+    toCsvFromObjects('laporan_mutasi_stok_wms.csv', headers, mutasiReportRows);
+  };
+
+  const handleExportAuditCsv = () => {
+    toCsvFromObjects(
+      'audit_trail_wms.csv',
+      ['ID', 'Timestamp', 'User', 'Action', 'Target', 'Detail'],
+      auditReportRows
+    );
+  };
+
+  const handleDownloadFullWorkbook = () => {
+    const sheets: SheetDef[] = [
+      { name: 'Saldo_Stok_CropYear', rows: saldoReportRows },
+      { name: 'Mutasi_Stok', rows: mutasiReportRows },
+      { name: `Inbound_${activeMonth}`, rows: inboundReportRows },
+      { name: `Move_Prod_${activeMonth}`, rows: prodReportRows },
+    ];
+    if (canTrace) {
+      sheets.push({ name: `Waste_FIFO_${activeMonth}`, rows: traceReportRows });
+      sheets.push({ name: `FIFO_Lots_${activeMonth}`, rows: fifoLotRows });
+    }
+    sheets.push({ name: 'Audit_Trail', rows: auditReportRows });
+    if (isAdmin && wasteBoms.length > 0) {
+      sheets.push({
+        name: 'Master_BOM_Waste',
+        rows: wasteBoms.map((b) => ({
+          FG_Code: b.finishedGoodCode,
+          Waste_Code: b.wasteCode,
+          Waste_Name: b.wasteName,
+          Level: b.level ?? '-',
+          Parent_Code: b.parentCode ?? '-',
+          Process: b.processName,
+          Source_Code: b.sourceItemCode,
+          Source_Name: b.sourceItemName,
+          Qty_Per_100Kg: b.bomQty,
+          UoM: b.uom ?? 'KG',
+          Ratio_Per_100Kg_Pct: b.ratioPer100KgPct ?? b.bomQty,
+          Share_Pct: Number((b.shareRatio * 100).toFixed(2)),
+        })),
+      });
+    }
+    if (isAdmin && bomHierarchy.length > 0) {
+      sheets.push({
+        name: 'BOM_Hierarchy_100Kg',
+        rows: bomHierarchy.map((n) => ({
+          FG_Code: n.fgCode,
+          Level: n.level,
+          Parent_Code: n.parentCode,
+          Component_Number: n.componentCode,
+          Object_Description: n.description,
+          Qty_Per_100Kg: n.compQtyPer100Kg,
+          UoM: n.uom,
+          Ratio_Per_100Kg_Pct: n.ratioPer100KgPct,
+          Ratio_In_Parent_Pct: n.shareInParentPct,
+          Node_Type: n.nodeType,
+        })),
+      });
+    }
+    downloadWorkbook(`wms_laporan_lengkap_${activeMonth}.xlsx`, sheets);
+  };
+
+  return (
+    <>
+      <div className="flex flex-wrap items-end justify-between gap-gutter-md">
+        <div className="flex flex-col gap-gutter-xs">
+          <h2 className="font-headline text-headline-lg text-light-on-surface">
+            {t.laporan.title}
+          </h2>
+          <p className="font-body text-body-md text-light-on-surface-variant">
+            {t.laporan.subtitle}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-gutter-sm">
+          {canViewPage('pembatalan') && (
+            <button
+              type="button"
+              onClick={() => onNavigate('pembatalan')}
+              className="inline-flex items-center justify-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg hover:bg-light-surface-container-low whitespace-nowrap transition-colors duration-state-change"
+            >
+              <Undo2 className="w-[18px] h-[18px]" aria-hidden="true" />
+              <span>{t.laporan.voidTxBtn}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleDownloadFullWorkbook}
+            className="inline-flex items-center justify-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+          >
+            <FileSpreadsheet className="w-[18px] h-[18px]" aria-hidden="true" />
+            <span>{t.laporan.downloadAllXlsx}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Unified Report Download Center */}
+      <section
+        aria-label={t.laporan.hubTitle}
+        className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-gutter-md">
+          <div className="flex flex-col gap-gutter-xs">
+            <h3 className="font-headline text-headline-md text-light-on-surface">
+              {t.laporan.hubTitle}
+            </h3>
+            <p className="font-body text-body-md text-light-on-surface-variant">
+              {t.laporan.hubSubtitle}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-gutter-sm">
+            <Calendar className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
+            <label
+              htmlFor="report-hub-month"
+              className="font-label text-label-sm text-light-on-surface-variant whitespace-nowrap"
+            >
+              {t.laporan.hubMonthLabel}
+            </label>
+            <select
+              id="report-hub-month"
+              value={activeMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+            >
+              {availableMonths.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-gutter-md">
+          <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-sm">
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-gutter-xs">
+                  <PackageCheck className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
+                  <h4 className="font-label text-label-lg text-light-on-surface">
+                    {t.laporan.repSaldoTitle}
+                  </h4>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap">
+                  {t.laporan.rowsKgBadge(
+                    saldoReportRows.length,
+                    totalStockKg.toLocaleString('id-ID')
+                  )}
+                </span>
+              </div>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.laporan.repSaldoDesc}
+              </p>
+            </div>
+            <div className="flex items-center gap-gutter-xs pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadWorkbook(`saldo_stok_cropyear_${activeMonth}.xlsx`, [
+                    { name: 'Saldo_Stok_CropYear', rows: saldoReportRows },
+                  ])
+                }
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.laporan.btnExcel}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  toCsvFromObjects(
+                    `saldo_stok_cropyear_${activeMonth}.csv`,
+                    Object.keys(saldoReportRows[0] ?? {}),
+                    saldoReportRows
+                  )
+                }
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.laporan.btnCsv}</span>
+              </button>
+            </div>
+          </article>
+
+          <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-sm">
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-gutter-xs">
+                  <ArrowLeftRight className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
+                  <h4 className="font-label text-label-lg text-light-on-surface">
+                    {t.laporan.repMutasiTitle}
+                  </h4>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap">
+                  {t.laporan.rowsBadge(mutasiReportRows.length)}
+                </span>
+              </div>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.laporan.repMutasiDesc}
+              </p>
+            </div>
+            <div className="flex items-center gap-gutter-xs pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadWorkbook(`mutasi_stok_wms.xlsx`, [
+                    { name: 'Mutasi_Stok', rows: mutasiReportRows },
+                  ])
+                }
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.laporan.btnExcel}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportTxCsv}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.laporan.btnCsv}</span>
+              </button>
+            </div>
+          </article>
+
+          <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-sm">
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-gutter-xs">
+                  <PackagePlus className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
+                  <h4 className="font-label text-label-lg text-light-on-surface">
+                    {t.laporan.repInboundTitle}
+                  </h4>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap">
+                  {t.laporan.rowsKgBadge(
+                    inboundReportRows.length,
+                    totalInboundKg.toLocaleString('id-ID')
+                  )}
+                </span>
+              </div>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.laporan.repInboundDesc}
+              </p>
+            </div>
+            <div className="flex items-center gap-gutter-xs pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadWorkbook(`inbound_po_aju_${activeMonth}.xlsx`, [
+                    { name: `Inbound_${activeMonth}`, rows: inboundReportRows },
+                  ])
+                }
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.laporan.btnExcel}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  toCsvFromObjects(
+                    `inbound_po_aju_${activeMonth}.csv`,
+                    Object.keys(
+                      inboundReportRows[0] ?? {
+                        ID: '',
+                        Timestamp: '',
+                        Item_Code: '',
+                        Item_Name: '',
+                        Batch_No: '',
+                        Lot_ID: '',
+                        Qty_In_Kg: '',
+                        PO_No: '',
+                        AJU_Reg_No: '',
+                      }
+                    ),
+                    inboundReportRows
+                  )
+                }
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.laporan.btnCsv}</span>
+              </button>
+            </div>
+          </article>
+
+          <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-sm">
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-gutter-xs">
+                  <Factory className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
+                  <h4 className="font-label text-label-lg text-light-on-surface">
+                    {t.laporan.repProdTitle}
+                  </h4>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap">
+                  {t.laporan.rowsKgBadge(
+                    prodReportRows.length,
+                    totalProdKg.toLocaleString('id-ID')
+                  )}
+                </span>
+              </div>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.laporan.repProdDesc}
+              </p>
+            </div>
+            <div className="flex items-center gap-gutter-xs pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadWorkbook(`move_produksi_${activeMonth}.xlsx`, [
+                    { name: `Move_Prod_${activeMonth}`, rows: prodReportRows },
+                  ])
+                }
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.laporan.btnExcel}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  toCsvFromObjects(
+                    `move_produksi_${activeMonth}.csv`,
+                    Object.keys(
+                      prodReportRows[0] ?? {
+                        ID: '',
+                        Timestamp: '',
+                        Item_Code: '',
+                        Item_Name: '',
+                        Batch_No: '',
+                        Lot_ID: '',
+                        Carton_No: '',
+                        Barcode: '',
+                        Qty_Moved_Kg: '',
+                      }
+                    ),
+                    prodReportRows
+                  )
+                }
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.laporan.btnCsv}</span>
+              </button>
+            </div>
+          </article>
+
+          {canTrace && (
+            <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-sm">
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-gutter-xs">
+                    <GitBranch className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
+                    <h4 className="font-label text-label-lg text-light-on-surface">
+                      {t.laporan.repTraceTitle}
+                    </h4>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap">
+                    {t.laporan.rowsKgBadge(
+                      fifoResult.traceRows.length,
+                      fifoResult.totalWaste.toLocaleString('id-ID')
+                    )}
+                  </span>
+                </div>
+                <p className="font-body text-body-md text-light-on-surface-variant">
+                  {t.laporan.repTraceDesc}
+                </p>
+              </div>
+              <div className="flex items-center gap-gutter-xs pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadWorkbook(`waste_fifo_trace_${activeMonth}.xlsx`, [
+                      { name: `Waste_FIFO_${activeMonth}`, rows: traceReportRows },
+                      { name: `FIFO_Lots_${activeMonth}`, rows: fifoLotRows },
+                    ])
+                  }
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t.laporan.btnExcel}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    toCsvFromObjects(
+                      `waste_fifo_trace_${activeMonth}.csv`,
+                      Object.keys(
+                        traceReportRows[0] ?? {
+                          Month: '',
+                          Waste_Date: '',
+                          Waste_Code: '',
+                          Waste_Name: '',
+                          Total_Waste_Kg: '',
+                          Status: '',
+                        }
+                      ),
+                      traceReportRows
+                    )
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t.laporan.btnCsv}</span>
+                </button>
+              </div>
+            </article>
+          )}
+
+          <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-sm">
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-gutter-xs">
+                  <ShieldCheck className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
+                  <h4 className="font-label text-label-lg text-light-on-surface">
+                    {t.laporan.repAuditTitle}
+                  </h4>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap">
+                  {t.laporan.rowsBadge(auditReportRows.length)}
+                </span>
+              </div>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.laporan.repAuditDesc}
+              </p>
+            </div>
+            <div className="flex items-center gap-gutter-xs pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadWorkbook(`audit_trail_wms.xlsx`, [
+                    { name: 'Audit_Trail', rows: auditReportRows },
+                  ])
+                }
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.laporan.btnExcel}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportAuditCsv}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.laporan.btnCsv}</span>
+              </button>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      {/* Filter Bar + Mutation Table Card */}
+      <section
+        aria-label={t.laporan.title}
+        className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-gutter-sm items-end">
+          <label className="lg:col-span-3 flex flex-col gap-gutter-xs">
+            <span className="font-label text-label-sm text-light-on-surface-variant">
+              {t.laporan.filterType}
+            </span>
+            <select
+              value={filterType}
+              onChange={(e) => setFilterType(e.target.value)}
+              className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+            >
+              <option value="">{t.common.allTypes}</option>
+              <option value="STOCK_IN">STOCK_IN</option>
+              <option value="TRANSFER_WAREHOUSE">TRANSFER_WAREHOUSE</option>
+              <option value="STOCK_OUT">STOCK_OUT</option>
+              <option value="MOVE_TO_PRODUCTION">MOVE_TO_PRODUCTION</option>
+              <option value="ADJUST_ADD">ADJUST_ADD</option>
+              <option value="ADJUST_SUB">ADJUST_SUB</option>
+            </select>
+          </label>
+
+          <label className="lg:col-span-2 flex flex-col gap-gutter-xs">
+            <span className="font-label text-label-sm text-light-on-surface-variant">
+              {t.laporan.fromDate}
+            </span>
+            <input
+              type="date"
+              value={filterFrom}
+              onChange={(e) => setFilterFrom(e.target.value)}
+              className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+            />
+          </label>
+
+          <label className="lg:col-span-2 flex flex-col gap-gutter-xs">
+            <span className="font-label text-label-sm text-light-on-surface-variant">
+              {t.laporan.toDate}
+            </span>
+            <input
+              type="date"
+              value={filterTo}
+              onChange={(e) => setFilterTo(e.target.value)}
+              className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+            />
+          </label>
+
+          <label className="lg:col-span-3 flex flex-col gap-gutter-xs">
+            <span className="font-label text-label-sm text-light-on-surface-variant">
+              {t.laporan.searchLabel}
+            </span>
+            <input
+              type="text"
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              placeholder={t.laporan.searchPlaceholder}
+              className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md placeholder:text-light-outline focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+            />
+          </label>
+
+          <div className="lg:col-span-2 flex items-center gap-gutter-xs">
+            <button
+              type="button"
+              onClick={handleReset}
+              className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant text-light-on-surface font-label text-label-lg hover:bg-light-surface-container transition-colors duration-state-change"
+            >
+              {t.common.reset}
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left">
+            <thead>
+              <tr className="bg-light-surface-container-low border-y border-light-outline-variant">
+                <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                  {t.laporan.colTime}
+                </th>
+                <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                  {t.laporan.colType}
+                </th>
+                <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                  {t.laporan.colItem}
+                </th>
+                <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                  {t.laporan.colQty}
+                </th>
+                <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                  {t.laporan.colBefore}
+                </th>
+                <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                  {t.laporan.colAfter}
+                </th>
+                <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                  {t.laporan.colBarcodeGrade}
+                </th>
+                <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                  {t.laporan.colOperator}
+                </th>
+                <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                  {t.laporan.colNote}
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+              {filteredTransactions.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={9}
+                    className="px-3 py-8 text-center text-light-on-surface-variant"
+                  >
+                    {t.laporan.emptyTx}
+                  </td>
+                </tr>
+              ) : (
+                filteredTransactions.map((tx) => {
+                  const txCy = resolveTxCropYear(tx, references);
+                  return (
+                    <tr
+                      key={tx.id}
+                      className="hover:bg-light-surface-container-low transition-colors duration-state-change"
+                    >
+                      <td className="px-3 py-2.5 font-mono text-mono-sm tabular-nums whitespace-nowrap">
+                        {tx.time}
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        <TransactionTypeBadge type={tx.type} />
+                      </td>
+                      <td className="px-3 py-2.5">
+                        {tx.itemName} ({tx.itemCode})
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-mono-sm tabular-nums text-right">
+                        {tx.type === 'TRANSFER_WAREHOUSE' && tx.transferQty
+                          ? `⇄ ${tx.transferQty.toLocaleString('id-ID')}`
+                          : tx.qtyDelta > 0
+                          ? `+${tx.qtyDelta.toLocaleString('id-ID')}`
+                          : tx.qtyDelta.toLocaleString('id-ID')}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-mono-sm tabular-nums text-right text-light-on-surface-variant">
+                        {tx.beforeStock.toLocaleString('id-ID')}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-mono-sm tabular-nums text-right">
+                        {tx.afterStock.toLocaleString('id-ID')}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-mono-sm text-light-on-surface-variant">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(tx.fromLocation || tx.toLocation) && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-DEFAULT bg-light-primary/10 border border-light-primary/20 font-mono text-label-sm text-light-primary">
+                              {tx.fromLocation && tx.toLocation
+                                ? `${formatSlocLabel(tx.fromLocation)} → ${formatSlocLabel(tx.toLocation)}`
+                                : formatSlocLabel(tx.toLocation || tx.fromLocation)}
+                            </span>
+                          )}
+                          <span>
+                            {tx.barcode !== '-'
+                              ? `${tx.barcode} (${tx.gradeCode ?? '-'})`
+                              : '-'}
+                          </span>
+                          {tx.batchNo && tx.batchNo !== '-' && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-mono text-label-sm text-light-on-surface">
+                              Batch {tx.batchNo}
+                            </span>
+                          )}
+                          {tx.lotId && tx.lotId !== '-' && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-mono text-label-sm text-light-primary">
+                              {tx.lotId}
+                            </span>
+                          )}
+                          {txCy && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-mono text-label-sm text-light-primary">
+                              CY {txCy}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5">{tx.operator}</td>
+                      <td className="px-3 py-2.5 text-light-on-surface-variant">
+                        <div>
+                          {tx.note}
+                          {tx.reversed ? ` [${t.laporan.reversedTag}]` : ''}
+                        </div>
+                        {(tx.poNo || tx.ajuNo) && (
+                          <div className="font-mono text-label-sm text-light-primary mt-0.5">
+                            {[tx.poNo, tx.ajuNo].filter(Boolean).join(' · ')}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Audit Trail Summary Card */}
+      <section
+        aria-label={t.laporan.auditTitle}
+        className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
+          <div>
+            <h3 className="font-headline text-headline-md text-light-on-surface">
+              {t.laporan.auditTitle}
+            </h3>
+            <p className="font-body text-body-md text-light-on-surface-variant">
+              {t.laporan.auditSubtitle}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleExportAuditCsv}
+            className="inline-flex items-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant text-light-on-surface font-label text-label-lg hover:bg-light-surface-container transition-colors duration-state-change"
+          >
+            <Download className="w-4 h-4" aria-hidden="true" />
+            <span>{t.laporan.exportAuditCsv}</span>
+          </button>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left">
+            <thead>
+              <tr className="bg-light-surface-container-low border-y border-light-outline-variant">
+                <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                  {t.laporan.colTime}
+                </th>
+                <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                  {t.laporan.colUser}
+                </th>
+                <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                  {t.laporan.colAction}
+                </th>
+                <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                  {t.laporan.colTarget}
+                </th>
+                <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                  {t.laporan.colDetail}
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+              {auditLogs.map((log) => (
+                <tr key={log.id}>
+                  <td className="px-3 py-2 font-mono text-mono-sm tabular-nums whitespace-nowrap">
+                    {log.time}
+                  </td>
+                  <td className="px-3 py-2">{log.user}</td>
+                  <td className="px-3 py-2 font-label text-label-sm">{log.action}</td>
+                  <td className="px-3 py-2 font-mono text-mono-sm">{log.target}</td>
+                  <td className="px-3 py-2 text-light-on-surface-variant">
+                    {log.detail}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </>
+  );
+}

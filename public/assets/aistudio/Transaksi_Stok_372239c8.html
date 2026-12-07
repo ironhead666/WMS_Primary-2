@@ -1,0 +1,546 @@
+<!DOCTYPE html><html lang="id"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Transaksi Stok — WMS Primary</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="de806c9cda95f45f===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCFCE7',
+        'on-success-container': '#166534',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#92400E',
+        'light-primary': '#0037B0',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#1D4ED8',
+        'light-on-primary-container': '#CAD3FF',
+        'light-secondary': '#A73A00',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#FD651E',
+        'light-on-secondary-container': '#571A00',
+        'light-tertiary': '#7F2500',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#A73400',
+        'light-on-tertiary-container': '#FFC9B7',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#FAF8FF',
+        'light-on-background': '#1A1B23',
+        'light-surface': '#FAF8FF',
+        'light-surface-dim': '#D9D9E5',
+        'light-surface-bright': '#FAF8FF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F3F2FE',
+        'light-surface-container': '#EDEDF9',
+        'light-surface-container-high': '#E8E7F3',
+        'light-surface-container-highest': '#E2E1ED',
+        'light-on-surface': '#1A1B23',
+        'light-surface-variant': '#E0E1F4',
+        'light-on-surface-variant': '#434655',
+        'light-outline': '#747686',
+        'light-outline-variant': '#C4C5D7',
+        'light-inverse-surface': '#2E3039',
+        'light-inverse-on-surface': '#F0F0FB',
+        'light-inverse-primary': '#B7C4FF',
+        'dark-primary': '#B7C4FF',
+        'dark-on-primary': '#002682',
+        'dark-primary-container': '#1D4ED8',
+        'dark-on-primary-container': '#CAD3FF',
+        'dark-secondary': '#FFB599',
+        'dark-on-secondary': '#5A1C00',
+        'dark-secondary-container': '#F66018',
+        'dark-on-secondary-container': '#320C00',
+        'dark-tertiary': '#FFB59C',
+        'dark-on-tertiary': '#5C1900',
+        'dark-tertiary-container': '#A73400',
+        'dark-on-tertiary-container': '#FFC9B7',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#11131B',
+        'dark-on-background': '#E2E1ED',
+        'dark-surface': '#11131B',
+        'dark-surface-dim': '#11131B',
+        'dark-surface-bright': '#373942',
+        'dark-surface-container-lowest': '#0C0E16',
+        'dark-surface-container-low': '#1A1B23',
+        'dark-surface-container': '#1E1F27',
+        'dark-surface-container-high': '#282932',
+        'dark-surface-container-highest': '#33343D',
+        'dark-on-surface': '#E2E1ED',
+        'dark-surface-variant': '#434655',
+        'dark-on-surface-variant': '#C4C5D7',
+        'dark-outline': '#8E90A0',
+        'dark-outline-variant': '#434655',
+        'dark-inverse-surface': '#E2E1ED',
+        'dark-inverse-on-surface': '#2E3039',
+        'dark-inverse-primary': '#2151DA',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'headline': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'title': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'body': ['"Lato"', 'sans-serif'],
+        'label': ['"Lato"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['18px', { lineHeight: '26px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '700' }],
+        'label-sm': ['11px', { lineHeight: '16px', letterSpacing: '0.3px', fontWeight: '700' }],
+        'mono-lg': ['16px', { lineHeight: '24px', letterSpacing: '0.5px', fontWeight: '600' }],
+        'mono-sm': ['13px', { lineHeight: '18px', letterSpacing: '0.25px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '200ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Lato:wght@400;700&amp;family=Plus+Jakarta+Sans:wght@600;700&amp;family=Spline+Sans+Mono:wght@500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-light-surface text-light-on-surface font-body antialiased">
+  <div class="min-h-screen flex flex-col">
+
+    <!-- App Header -->
+    <header class="bg-light-inverse-surface text-light-inverse-on-surface border-b border-light-outline-variant">
+      <div class="max-w-7xl mx-auto px-page-margin py-gutter-md flex flex-wrap items-center justify-between gap-gutter-md">
+        <div class="flex items-center gap-gutter-sm">
+          <div class="w-9 h-9 rounded-DEFAULT bg-light-primary-container text-light-on-primary flex items-center justify-center">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">inventory_2</span>
+          </div>
+          <div class="flex flex-col">
+            <h1 data-design-text-token="title-md" class="font-headline text-title-md text-light-inverse-on-surface">WMS Primary</h1>
+            <p data-design-text-token="label-sm" class="font-label text-label-sm text-light-outline-variant">Pencatatan Stok &amp; Barcode Master</p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-gutter-sm">
+          <div class="flex items-center gap-gutter-xs px-3 py-1.5 rounded-full bg-light-surface-container-highest/15 border border-light-outline/30">
+            <span class="material-symbols-outlined text-[16px] text-light-inverse-primary" aria-hidden="true">person</span>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-inverse-on-surface">admin</span>
+            <span data-component-id="badge-numeric" data-component-type="badge" data-component-variant="numeric" role="status" class="ml-1 inline-flex items-center px-2 py-0.5 rounded-full bg-light-primary text-light-on-primary font-label text-label-sm">
+              <span data-design-text-token="label-sm">ADMIN</span>
+            </span>
+          </div>
+          <button data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="inline-flex items-center justify-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-error text-light-on-error font-label text-label-lg hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-error transition-opacity duration-state-change ease-state-change">
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">logout</span>
+            <span data-design-text-token="label-lg">Logout</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Primary Navigation -->
+    <nav aria-label="Menu utama" class="bg-light-surface-container-lowest border-b border-light-outline-variant">
+      <div class="max-w-7xl mx-auto px-page-margin flex items-center gap-gutter-xs overflow-x-auto">
+        <a href="#transaksi" aria-current="page" class="inline-flex items-center gap-gutter-xs px-4 py-3 border-b-2 border-light-primary text-light-primary font-label text-label-lg whitespace-nowrap">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">qr_code_scanner</span>
+          <span data-design-text-token="label-lg">1. Transaksi Stok</span>
+        </a>
+        <a href="#saldo" class="inline-flex items-center gap-gutter-xs px-4 py-3 border-b-2 border-transparent text-light-on-surface-variant hover:text-light-on-surface font-label text-label-lg whitespace-nowrap transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">warehouse</span>
+          <span data-design-text-token="label-lg">2. Saldo Stok</span>
+        </a>
+        <a href="#riwayat" class="inline-flex items-center gap-gutter-xs px-4 py-3 border-b-2 border-transparent text-light-on-surface-variant hover:text-light-on-surface font-label text-label-lg whitespace-nowrap transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">history</span>
+          <span data-design-text-token="label-lg">3. Riwayat &amp; Audit Trail</span>
+        </a>
+        <a href="#setting" class="inline-flex items-center gap-gutter-xs px-4 py-3 border-b-2 border-transparent text-light-on-surface-variant hover:text-light-on-surface font-label text-label-lg whitespace-nowrap transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">tune</span>
+          <span data-design-text-token="label-lg">4. Master Setting</span>
+        </a>
+      </div>
+    </nav>
+
+    <!-- Main Content -->
+    <main class="flex-1 max-w-7xl w-full mx-auto px-page-margin py-gutter-lg flex flex-col gap-gutter-lg">
+
+      <!-- Page Title & Quick Scanner Readiness -->
+      <div class="flex flex-wrap items-end justify-between gap-gutter-md">
+        <div class="flex flex-col gap-gutter-xs">
+          <h2 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface text-balance">Transaksi Stok &amp; Pemindahan Produksi</h2>
+          <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant text-pretty">Pindai barcode karton untuk pemindahan ke produksi atau catat stok masuk/keluar secara manual.</p>
+        </div>
+        <div class="flex items-center gap-gutter-xs px-3 py-1.5 rounded-full bg-success-container text-on-success-container border border-success/20">
+          <span data-component-id="badge-dot" data-component-type="badge" data-component-variant="dot" role="status" aria-label="Scanner siap" class="inline-block w-2 h-2 rounded-full bg-success"></span>
+          <span data-design-text-token="label-sm" class="font-label text-label-sm">Scanner Siap (21 / 16 / 18 Digit)</span>
+        </div>
+      </div>
+
+      <!-- Hero Barcode Scanner & Live Decode Workbench -->
+      <section aria-label="Pemindai Barcode Produksi" class="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+        <div class="flex flex-wrap items-center justify-between gap-gutter-sm">
+          <div class="flex items-center gap-gutter-sm">
+            <span class="material-symbols-outlined text-[22px] text-light-secondary" aria-hidden="true">barcode_scanner</span>
+            <h3 data-design-text-token="headline-md" class="font-headline text-headline-md text-light-on-surface">Pemindai Barcode Cepat</h3>
+          </div>
+          <div class="flex flex-wrap items-center gap-gutter-xs">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Contoh cepat:</span>
+            <button type="button" data-sample-barcode="040501J01250004120180" class="px-2.5 py-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-mono text-mono-sm text-light-primary hover:bg-light-surface-container transition-colors duration-state-change">21D Raw</button>
+            <button type="button" data-sample-barcode="141250814S240089" class="px-2.5 py-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-mono text-mono-sm text-light-primary hover:bg-light-surface-container transition-colors duration-state-change">16D Stem</button>
+            <button type="button" data-sample-barcode="3N8125081501420250" class="px-2.5 py-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-mono text-mono-sm text-light-primary hover:bg-light-surface-container transition-colors duration-state-change">18D Slurry</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-gutter-md items-start">
+          <!-- Barcode Input -->
+          <div class="lg:col-span-5 flex flex-col gap-gutter-sm">
+            <label data-component-id="input-field-icon" data-component-type="input-field" data-component-variant="with-icon" class="flex flex-col gap-gutter-xs">
+              <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface">Scan / Input Barcode</span>
+              <div class="relative flex items-center">
+                <span aria-hidden="true" class="material-symbols-outlined absolute left-3 text-light-secondary text-[20px]">qr_code_2</span>
+                <input id="heroBarcodeInput" type="text" value="040501J01250004120180" placeholder="Arahkan scanner atau ketik barcode..." autocomplete="off" class="w-full pl-10 pr-10 py-3 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-lg placeholder:text-light-outline focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none transition-colors duration-state-change">
+                <button id="clearBarcodeBtn" data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Bersihkan barcode" class="absolute right-2 inline-flex items-center justify-center w-7 h-7 rounded-sm text-light-on-surface-variant hover:bg-light-surface-container transition-colors duration-state-change">
+                  <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+                </button>
+              </div>
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Otomatis mendeteksi 21 digit (Raw), 16 digit (Expanded Stem), atau 18 digit (Slurry).</span>
+            </label>
+          </div>
+
+          <!-- Live Decoded Metadata Card -->
+          <div id="decodePreviewCard" class="lg:col-span-7 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col gap-gutter-sm">
+            <div class="flex flex-wrap items-center justify-between gap-gutter-sm pb-gutter-xs border-b border-light-outline-variant">
+              <div class="flex items-center gap-gutter-sm">
+                <span id="decodeFormatBadge" data-component-id="badge-numeric" data-component-type="badge" data-component-variant="numeric" role="status" class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-light-primary text-light-on-primary font-label text-label-sm">
+                  <span data-design-text-token="label-sm">Raw Materials (21 Digit)</span>
+                </span>
+                <span id="decodeGradeTag" class="font-mono text-mono-sm text-light-on-surface">Grade J01 (RAJANGAN)</span>
+              </div>
+              <span id="decodeStockBadge" data-component-id="badge-success" data-component-type="badge" data-component-variant="success" role="status" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm tabular-nums">
+                <span class="material-symbols-outlined text-[14px]" aria-hidden="true">check_circle</span>
+                <span data-design-text-token="label-sm">Saldo Cukup (1.450 kg)</span>
+              </span>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-gutter-md">
+              <div class="flex flex-col">
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Item Material</span>
+                <span id="decodeItemName" data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface">RIFPTBCT (1000026302)</span>
+              </div>
+              <div class="flex flex-col">
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Origin / Supplier</span>
+                <span id="decodeOriginSupplier" data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface">BRAZIL / Universal</span>
+              </div>
+              <div class="flex flex-col">
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Crop / Carton No.</span>
+                <span id="decodeCropCarton" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface tabular-nums">2025 / #000412</span>
+              </div>
+              <div class="flex flex-col">
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Qty Otomatis</span>
+                <span id="decodeQty" data-design-text-token="mono-lg" class="font-mono text-mono-lg text-light-primary tabular-nums">180 kg</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Lower Split: Transaction Form (7 cols) + Barcode Format Rules (5 cols) -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
+
+        <!-- Left: Input Transaksi Card -->
+        <article data-component-id="card-action" data-component-type="card" data-component-variant="action" class="lg:col-span-7 rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+          <header class="flex items-center justify-between gap-gutter-sm">
+            <div>
+              <h3 data-design-text-token="headline-md" class="font-headline text-headline-md text-light-on-surface">Input Transaksi</h3>
+              <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant">Pilih jenis pergerakan stok lalu simpan ke buku besar gudang.</p>
+            </div>
+          </header>
+
+          <form id="txForm" class="flex flex-col gap-gutter-md">
+            <!-- Jenis Transaksi -->
+            <label data-component-id="select-native" data-component-type="select" data-component-variant="native" class="flex flex-col gap-gutter-xs">
+              <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface">Jenis Transaksi</span>
+              <select id="transType" class="w-full px-3 py-2.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none transition-colors duration-state-change">
+                <option value="MOVE_TO_PRODUCTION" selected>Pemindahan ke Produksi (Scan Barcode)</option>
+                <option value="STOCK_IN">Stok Masuk (Tanpa Barcode)</option>
+                <option value="STOCK_OUT">Stok Keluar (Tanpa Barcode)</option>
+                <option value="ADJUST_ADD">Koreksi Tambah Stok (+ Adj, Admin)</option>
+                <option value="ADJUST_SUB">Koreksi Kurang Stok (- Adj, Admin)</option>
+              </select>
+            </label>
+
+            <!-- Manual Fields (shown for STOCK_IN, STOCK_OUT, ADJUST) -->
+            <div id="manualFields" class="hidden grid grid-cols-1 sm:grid-cols-3 gap-gutter-md">
+              <label data-component-id="select-native" data-component-type="select" data-component-variant="native" class="sm:col-span-2 flex flex-col gap-gutter-xs">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface">Pilih Item / Material</span>
+                <select id="manualItem" class="w-full px-3 py-2.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none">
+                  <option value="1000026302">RIFPTBCT (1000026302) — Saldo: 1.450 kg</option>
+                  <option value="1000026270">Expanded Stem;A (1000026270) — Saldo: 2.800 kg</option>
+                  <option value="1000026320">SLURRY TYPE;A (1000026320) — Saldo: 950 kg</option>
+                  <option value="1000026266">CIDMD (1000026266) — Saldo: 620 kg</option>
+                  <option value="1000026271">RIFSTB (1000026271) — Saldo: 410 kg</option>
+                </select>
+              </label>
+
+              <label data-component-id="input-field-text" data-component-type="input-field" data-component-variant="text" class="flex flex-col gap-gutter-xs">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface">Jumlah (kg)</span>
+                <input id="manualQty" type="number" step="0.01" min="0.01" placeholder="Contoh: 150" class="w-full px-3 py-2.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm tabular-nums placeholder:text-light-outline focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none">
+              </label>
+            </div>
+
+            <!-- Barcode Summary Pill (shown for MOVE_TO_PRODUCTION) -->
+            <div id="barcodeModeNote" class="flex items-center justify-between gap-gutter-sm px-3 py-2.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant">
+              <div class="flex items-center gap-gutter-xs">
+                <span class="material-symbols-outlined text-[18px] text-light-primary" aria-hidden="true">info</span>
+                <span data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface">Item &amp; Qty diambil otomatis dari pemindai barcode di atas.</span>
+              </div>
+              <span id="formSyncBarcode" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-primary tabular-nums">180 kg</span>
+            </div>
+
+            <!-- Catatan -->
+            <label data-component-id="input-field-text" data-component-type="input-field" data-component-variant="text" class="flex flex-col gap-gutter-xs">
+              <span id="noteLabel" data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface">Catatan (Opsional)</span>
+              <input id="txNote" type="text" placeholder="No. PO / Surat Jalan / Line Produksi (misal: Line Primary 2)" class="w-full px-3 py-2.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md placeholder:text-light-outline focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none">
+            </label>
+
+            <!-- Status Feedback -->
+            <div id="txStatus" class="hidden"></div>
+
+            <footer class="pt-gutter-sm border-t border-light-outline-variant flex items-center justify-end gap-gutter-sm">
+              <button id="resetFormBtn" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" class="inline-flex items-center justify-center px-4 py-2.5 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg hover:bg-light-surface-container-low transition-colors duration-state-change">
+                <span data-design-text-token="label-lg">Reset Form</span>
+              </button>
+              <button id="submitTxBtn" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="submit" class="inline-flex items-center justify-center gap-gutter-sm px-5 py-2.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 transition-colors duration-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">check</span>
+                <span data-design-text-token="label-lg">Simpan Transaksi</span>
+              </button>
+            </footer>
+          </form>
+        </article>
+
+        <!-- Right: Ringkasan Aturan Barcode Card -->
+        <article data-component-id="card-elevated" data-component-type="card" data-component-variant="elevated" class="lg:col-span-5 rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+          <header class="flex flex-col gap-gutter-xs">
+            <h3 data-design-text-token="headline-md" class="font-headline text-headline-md text-light-on-surface">Ringkasan Aturan Barcode</h3>
+            <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant text-pretty">Sistem memvalidasi saldo tersedia dan mencocokkan Grade ke Master Item secara otomatis.</p>
+          </header>
+
+          <div class="flex flex-col gap-gutter-sm">
+            <div class="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-sm flex flex-col gap-gutter-xs">
+              <div class="flex items-center justify-between">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface">21 Digit — Raw Materials</span>
+                <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-primary">Weight Barcode</span>
+              </div>
+              <p data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant">Origin(2) + Supplier(2) + Type(2) + Grade(3) + CropYr(2) + Carton(6) + Weight(4)</p>
+            </div>
+
+            <div class="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-sm flex flex-col gap-gutter-xs">
+              <div class="flex items-center justify-between">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface">16 Digit — Expanded Stem</span>
+                <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-secondary">Default 200 kg</span>
+              </div>
+              <p data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant">Type(1) + Supplier(2) + YYMMDD(6) + Grade(3) + Carton(4)</p>
+            </div>
+
+            <div class="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-sm flex flex-col gap-gutter-xs">
+              <div class="flex items-center justify-between">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface">18 Digit — Slurry / Recon</span>
+                <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-primary">Weight Barcode</span>
+              </div>
+              <p data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant">Batch(1) + Grade(3) + YYMMDD(6) + Carton(4) + Weight(4)</p>
+            </div>
+          </div>
+
+          <div class="pt-gutter-xs border-t border-light-outline-variant flex items-start gap-gutter-xs">
+            <span class="material-symbols-outlined text-[18px] text-warning shrink-0 mt-0.5" aria-hidden="true">warning</span>
+            <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant text-pretty">Carton No. yang pernah dipindah ke produksi akan memicu peringatan duplikat secara otomatis.</p>
+          </div>
+        </article>
+
+      </div>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const ORIGINS = { "01": "Korea", "02": "USA", "03": "CHINA", "04": "BRAZIL", "05": "INDIA", "22": "INDONESIA" };
+      const SUPPLIERS = { "02": "H&C", "04": "U.T.C", "05": "Universal", "28": "Alliance one", "41": "Bommidala", "66": "SADHANA" };
+      const TYPES = { "01": "FCV", "02": "BURLEY", "1": "FCV", "3": "RECON", "57": "CLOVE" };
+      const GRADES = {
+        "J01": { type: "RAJANGAN", code: "1000026302", name: "RIFPTBCT (1000026302)", stock: 1450, defQty: 0 },
+        "S24": { type: "Expanded Stem", code: "1000026270", name: "Expanded Stem;A (1000026270)", stock: 2800, defQty: 200 },
+        "N81": { type: "Slurry", code: "1000026320", name: "SLURRY TYPE;A (1000026320)", stock: 950, defQty: 0 }
+      };
+
+      const heroInput = document.getElementById("heroBarcodeInput");
+      const transType = document.getElementById("transType");
+      const manualFields = document.getElementById("manualFields");
+      const barcodeModeNote = document.getElementById("barcodeModeNote");
+      const noteLabel = document.getElementById("noteLabel");
+      const txStatus = document.getElementById("txStatus");
+
+      function updateDecodePreview() {
+        const code = (heroInput.value || "").trim();
+        const len = code.length;
+        const formatBadge = document.getElementById("decodeFormatBadge");
+        const gradeTag = document.getElementById("decodeGradeTag");
+        const stockBadge = document.getElementById("decodeStockBadge");
+        const itemEl = document.getElementById("decodeItemName");
+        const originEl = document.getElementById("decodeOriginSupplier");
+        const cropEl = document.getElementById("decodeCropCarton");
+        const qtyEl = document.getElementById("decodeQty");
+        const syncQtyEl = document.getElementById("formSyncBarcode");
+
+        let parsed = null;
+        if (len === 21) {
+          parsed = {
+            format: "Raw Materials (21 Digit)",
+            origin: ORIGINS[code.slice(0, 2)] || code.slice(0, 2),
+            supplier: SUPPLIERS[code.slice(2, 4)] || code.slice(2, 4),
+            grade: code.slice(6, 9),
+            crop: "20" + code.slice(9, 11),
+            carton: code.slice(11, 17),
+            qty: Number(code.slice(17, 21))
+          };
+        } else if (len === 16) {
+          parsed = {
+            format: "Expanded Stem (16 Digit)",
+            origin: "-",
+            supplier: SUPPLIERS[code.slice(1, 3)] || code.slice(1, 3),
+            grade: code.slice(9, 12),
+            crop: code.slice(3, 9),
+            carton: code.slice(12, 16),
+            qty: null
+          };
+        } else if (len === 18) {
+          parsed = {
+            format: "Slurry / Recon (18 Digit)",
+            origin: "-",
+            supplier: "-",
+            grade: code.slice(1, 4),
+            crop: code.slice(4, 10),
+            carton: code.slice(10, 14),
+            qty: Number(code.slice(14, 18))
+          };
+        }
+
+        if (!parsed) {
+          formatBadge.innerHTML = '<span data-design-text-token="label-sm">Format Tidak Valid</span>';
+          gradeTag.textContent = "Masukkan 21, 16, atau 18 digit";
+          stockBadge.className = "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-sm";
+          stockBadge.innerHTML = '<span class="material-symbols-outlined text-[14px]" aria-hidden="true">error</span><span data-design-text-token="label-sm">Panjang ' + len + ' Digit</span>';
+          itemEl.textContent = "-";
+          originEl.textContent = "-";
+          cropEl.textContent = "-";
+          qtyEl.textContent = "0 kg";
+          syncQtyEl.textContent = "0 kg";
+          return;
+        }
+
+        const g = GRADES[parsed.grade] || { type: "General", name: "Grade " + parsed.grade, stock: 500, defQty: 200 };
+        const finalQty = parsed.qty !== null ? parsed.qty : g.defQty;
+        const ok = g.stock >= finalQty;
+
+        formatBadge.innerHTML = '<span data-design-text-token="label-sm">' + parsed.format + '</span>';
+        gradeTag.textContent = "Grade " + parsed.grade + " (" + g.type + ")";
+        stockBadge.className = ok
+          ? "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm tabular-nums"
+          : "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-sm tabular-nums";
+        stockBadge.innerHTML = ok
+          ? '<span class="material-symbols-outlined text-[14px]" aria-hidden="true">check_circle</span><span data-design-text-token="label-sm">Saldo Cukup (' + g.stock.toLocaleString("id-ID") + ' kg)</span>'
+          : '<span class="material-symbols-outlined text-[14px]" aria-hidden="true">error</span><span data-design-text-token="label-sm">Saldo Kurang (' + g.stock.toLocaleString("id-ID") + ' kg)</span>';
+
+        itemEl.textContent = g.name;
+        originEl.textContent = parsed.origin + " / " + parsed.supplier;
+        cropEl.textContent = parsed.crop + " / #" + parsed.carton;
+        qtyEl.textContent = finalQty + " kg";
+        syncQtyEl.textContent = finalQty + " kg";
+      }
+
+      function syncMode() {
+        const val = transType.value;
+        const isProd = val === "MOVE_TO_PRODUCTION";
+        const isAdj = val === "ADJUST_ADD" || val === "ADJUST_SUB";
+        manualFields.classList.toggle("hidden", isProd);
+        barcodeModeNote.classList.toggle("hidden", !isProd);
+        noteLabel.textContent = isAdj ? "Alasan / Catatan Koreksi (Wajib)" : "Catatan (Opsional)";
+      }
+
+      document.querySelectorAll("[data-sample-barcode]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          heroInput.value = btn.getAttribute("data-sample-barcode") || "";
+          transType.value = "MOVE_TO_PRODUCTION";
+          syncMode();
+          updateDecodePreview();
+        });
+      });
+
+      document.getElementById("clearBarcodeBtn").addEventListener("click", function () {
+        heroInput.value = "";
+        updateDecodePreview();
+        heroInput.focus();
+      });
+
+      heroInput.addEventListener("input", updateDecodePreview);
+      transType.addEventListener("change", syncMode);
+
+      document.getElementById("resetFormBtn").addEventListener("click", function () {
+        document.getElementById("manualQty").value = "";
+        document.getElementById("txNote").value = "";
+        txStatus.classList.add("hidden");
+      });
+
+      document.getElementById("txForm").addEventListener("submit", function (e) {
+        e.preventDefault();
+        txStatus.className = "rounded-DEFAULT bg-success-container text-on-success-container border border-success/20 px-3 py-2.5 font-body text-body-md flex items-center gap-gutter-xs";
+        txStatus.innerHTML = '<span class="material-symbols-outlined text-[18px]" aria-hidden="true">check_circle</span><span>Transaksi berhasil dicatat ke buku besar stok gudang.</span>';
+      });
+
+      syncMode();
+      updateDecodePreview();
+    })();
+  </script>
+
+
+</body></html>

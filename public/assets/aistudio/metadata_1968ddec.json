@@ -1,0 +1,6 @@
+{
+  "name": "WMS Primary",
+  "description": "Pencatatan Stok & Barcode Master Gudang — transaksi pemindahan produksi, saldo stok, laporan mutasi, pembatalan transaksi, dan pengaturan master.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

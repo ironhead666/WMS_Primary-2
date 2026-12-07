@@ -1,0 +1,190 @@
+export type UserRole = 'ADMIN' | 'OPERATOR';
+
+export interface User {
+  username: string;
+  password: string;
+  role: UserRole;
+}
+
+export type PageId =
+  | 'dashboard'
+  | 'transaksi'
+  | 'tambah-stok'
+  | 'saldo'
+  | 'detail'
+  | 'laporan'
+  | 'pembatalan'
+  | 'setting'
+  | 'peringatan'
+  | 'traceability';
+
+export type ViewPermissionKey =
+  | 'dashboard'
+  | 'transaksi'
+  | 'tambah-stok'
+  | 'saldo'
+  | 'laporan'
+  | 'pembatalan'
+  | 'traceability'
+  | 'setting';
+
+export type RoleViewPermissions = Record<UserRole, Record<ViewPermissionKey, boolean>>;
+
+export type ChamberCode =
+  | 'CHAMBER_1'
+  | 'CHAMBER_2'
+  | 'CHAMBER_3'
+  | 'CHAMBER_4'
+  | 'CHAMBER_5';
+
+export type StorageLocationCode = ChamberCode | '8000' | '7100';
+
+export type SlocFilterKey = 'ALL' | 'CHAMBERS_ALL' | ChamberCode | '8000';
+
+export type SaldoViewMode = 'summary' | 'matrix';
+
+export type TransactionType =
+  | 'MOVE_TO_PRODUCTION'
+  | 'TRANSFER_WAREHOUSE'
+  | 'STOCK_IN'
+  | 'STOCK_OUT'
+  | 'ADJUST_ADD'
+  | 'ADJUST_SUB';
+
+export type StockStatus = 'Aman' | 'Menipis' | 'Kritis';
+
+export interface StockItem {
+  code: string;
+  name: string;
+  category: string;
+  grade: string;
+  stock: number;
+  minThreshold: number;
+  qtyRule: string;
+}
+
+export interface MasterGrade {
+  code: string;
+  defaultQty: number;
+  targetItemCode: string;
+  gradeType: string;
+}
+
+export type ReferenceType = 'origin' | 'supplier' | 'type' | 'crop_year';
+
+export type ReferenceMaps = Record<ReferenceType, Record<string, string>>;
+
+export interface StockTransaction {
+  id: number;
+  time: string;
+  type: TransactionType;
+  itemCode: string;
+  itemName: string;
+  qtyDelta: number;
+  transferQty?: number;
+  beforeStock: number;
+  afterStock: number;
+  fromLocation?: string;
+  toLocation?: string;
+  barcode: string;
+  batchNo?: string;
+  lotId?: string;
+  cartonNo?: string;
+  gradeCode?: string;
+  cropYear?: string;
+  poNo?: string;
+  ajuNo?: string;
+  operator: string;
+  note: string;
+  reversed?: boolean;
+  reversedById?: number;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  time: string;
+  user: string;
+  action: string;
+  target: string;
+  detail: string;
+}
+
+export interface AlertSettings {
+  bannerOnTransaction: boolean;
+  warnDuplicateCarton: boolean;
+  blockCriticalStockOut: boolean;
+}
+
+export type SemiProductCategory = 'CUTRAG PRODUKSI' | 'DIET' | 'TOAST';
+
+export interface BulkProductionStockInRow {
+  sapCode: string;
+  itemName: string;
+  batchNo: string;
+  lotId: string;
+  qty: number;
+  category: SemiProductCategory;
+  workOrder?: string;
+  workDate?: string;
+  worker?: string;
+  operationId?: string;
+}
+
+export interface WasteRecord {
+  id: string;
+  wasteDate: string;
+  itemCode: string;
+  itemName: string;
+  wasteQty: number;
+  lineOrReason: string;
+  batchRef: string;
+  lotIdRef?: string;
+  cropYearRef?: string;
+  poRef?: string;
+  ajuRef?: string;
+  uploadedAt: string;
+  sourceFile: string;
+}
+
+export type BomNodeType =
+  | 'HEADER'
+  | 'SEMI_PRODUCT'
+  | 'RAW_MATERIAL'
+  | 'PACKAGING'
+  | 'WASTE';
+
+export interface CutragBomNode {
+  id: string;
+  fgCode: string;
+  fgName: string;
+  level: number;
+  componentCode: string;
+  description: string;
+  compQtyPer100Kg: number;
+  uom: string;
+  ratioPer100KgPct: number;
+  shareInParentPct: number;
+  parentCode: string;
+  parentDesc: string;
+  isGroupHeader: boolean;
+  isWaste: boolean;
+  nodeType: BomNodeType;
+}
+
+export interface WasteBomEntry {
+  id: string;
+  finishedGoodCode: string;
+  finishedGoodName: string;
+  wasteCode: string;
+  wasteName: string;
+  processName: string;
+  sourceItemCode: string;
+  sourceItemName: string;
+  bomQty: number;
+  shareRatio: number;
+  level?: number;
+  parentCode?: string;
+  uom?: string;
+  bomBaseKg?: number;
+  ratioPer100KgPct?: number;
+}
