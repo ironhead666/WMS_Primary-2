@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Download,
   Info,
+  PackageMinus,
   QrCode,
   RefreshCw,
   ScanBarcode,
@@ -17,10 +18,15 @@ import {
 import { useWms } from '../context/WmsContext';
 import {
   ChamberCode,
+  DustMetadata,
+  DustStockOutCarton,
   PageId,
   ReclaimDispatchCarton,
   ReclaimMetadata,
+  SalesDisposeGroup,
+  StockOutPurpose,
   StockTransaction,
+  StorageLocationCode,
   TransactionType,
 } from '../types/wms';
 import {
@@ -36,13 +42,15 @@ import {
   parseBarcode,
 } from '../utils/barcode';
 import { extractCartonFromReclaimBarcode } from '../utils/reclaimParser';
+import { extractBoxSeqFromDustBarcode } from '../utils/dustParser';
 
 interface TransaksiStokPageProps {
   onNavigate?: (page: PageId) => void;
 }
 
-type TransaksiPageTab = 'general' | 'reclaim';
+type TransaksiPageTab = 'general' | 'reclaim' | 'sales-dispose';
 type ReclaimBoxStatusFilter = 'AVAILABLE_8000' | 'MOVED_7100' | 'ALL';
+type DustBoxStatusFilter = 'AVAILABLE_8000' | 'EXPORTED' | 'ALL';
 
 interface ReclaimBoxRow {
   txId: number;
@@ -59,6 +67,45 @@ interface ReclaimBoxRow {
   movedTx?: StockTransaction;
 }
 
+interface DustBoxRow {
+  txId: number;
+  barcodeId: string;
+  materialId: string;
+  materialName: string;
+  qty: number;
+  unit: string;
+  materialType: string;
+  packingDate: string;
+  bestBeforeDate: string;
+  dustMeta?: DustMetadata;
+  status: 'AVAILABLE_8000' | 'EXPORTED';
+  outTx?: StockTransaction;
+}
+
+function classifySalesDisposeGroup(category: string, name: string): SalesDisposeGroup | null {
+  const cat = category.toUpperCase();
+  const nm = name.toUpperCase();
+  if (
+    cat.includes('DUST') ||
+    cat.includes('SCRAP') ||
+    nm.includes('MIDSRC') ||
+    nm.includes('MIDSCE') ||
+    nm.includes('MIDP2')
+  ) {
+    return 'DUST';
+  }
+  if (cat.includes('CUTRAG') || nm.includes('CUTRAG') || nm.includes('CUT RAG')) {
+    return 'CUTRAG';
+  }
+  if (cat.includes('DIET') || nm.includes('DIET')) {
+    return 'DIET';
+  }
+  if (cat.includes('TOAST') || nm.includes('TOAST')) {
+    return 'TOAST';
+  }
+  return null;
+}
+
 export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
   const {
     currentUser,
@@ -71,6 +118,7 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
     isDuplicateCarton,
     recordTransaction,
     bulkDispatchReclaimTo7100,
+    bulkStockOutDustCartons,
     t,
   } = useWms();
 
@@ -97,6 +145,9 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
   const [batchNo, setBatchNo] = useState('');
   const [lotId, setLotId] = useState('');
   const [chamberCode, setChamberCode] = useState<ChamberCode>('CHAMBER_1');
+  const [stockOutLoc, setStockOutLoc] = useState<StorageLocationCode>('8000');
+  const [outflowPurpose, setOutflowPurpose] = useState<StockOutPurpose>('SALES');
+  const [docRef, setDocRef] = useState('');
   const [note, setNote] = useState('');
   const [allowDuplicate, setAllowDuplicate] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -109,6 +160,7 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
   const isProdMode = transType === 'MOVE_TO_PRODUCTION';
   const isTransferMode = transType === 'TRANSFER_WAREHOUSE';
   const isManualStockIn = transType === 'STOCK_IN';
+  const isManualStockOut = transType === 'STOCK_OUT';
   const isAdjustMode = transType === 'ADJUST_ADD' || transType === 'ADJUST_SUB';
 
   const activeItem = isProdMode
@@ -185,6 +237,8 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
       ? t.transaksi.format18
       : parsed.formatKey === 'reclaim'
       ? t.transaksi.formatReclaim
+      : parsed.formatKey === 'dust'
+      ? t.transaksi.formatDust
       : t.transaksi.invalidFormat;
 
   const handleSampleClick = (sample: string) => {
@@ -200,6 +254,7 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
     setAjuNo('');
     setBatchNo('');
     setLotId('');
+    setDocRef('');
     setNote('');
     setAllowDuplicate(false);
     setFeedback(null);
@@ -292,6 +347,11 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
       }
     }
 
+    if (isManualStockOut && (outflowPurpose === 'SALES' || outflowPurpose === 'DISPOSE') && !docRef.trim()) {
+      setFeedback({ ok: false, text: t.messages.outflowDocRequired });
+      return;
+    }
+
     const qtyNum = Number(manualQty);
     const res = recordTransaction({
       type: transType,
@@ -299,7 +359,9 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
       qty: qtyNum,
       fromLocation: isTransferMode
         ? chamberCode
-        : transType === 'STOCK_OUT' || transType === 'ADJUST_SUB'
+        : isManualStockOut
+        ? stockOutLoc
+        : transType === 'ADJUST_SUB'
         ? '8000'
         : undefined,
       toLocation: isManualStockIn
@@ -313,6 +375,8 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
       cropYear: manualCropYear || undefined,
       poNo: poNo.trim() || undefined,
       ajuNo: ajuNo.trim() || undefined,
+      outflowPurpose: isManualStockOut ? outflowPurpose : undefined,
+      docRef: isManualStockOut ? docRef.trim() || undefined : undefined,
       note,
     });
     setFeedback({ ok: res.ok, text: res.message });
@@ -322,6 +386,7 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
       setAjuNo('');
       setBatchNo('');
       setLotId('');
+      setDocRef('');
       setNote('');
     }
   };
@@ -349,6 +414,17 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
     return set;
   }, [items]);
 
+  const dustItemCodes = useMemo(() => {
+    const set = new Set<string>();
+    items.forEach((item) => {
+      const cat = item.category.toUpperCase();
+      if (cat === 'DUST' || cat === 'SCRAP') {
+        set.add(item.code);
+      }
+    });
+    return set;
+  }, [items]);
+
   const { reclaimBoxes, reclaimHistoryTxs, activeSkuOptions } = useMemo(() => {
     const movedMap = new Map<string, StockTransaction>();
     const history: StockTransaction[] = [];
@@ -356,6 +432,11 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
     for (const tx of transactions) {
       if (tx.reversed) continue;
       const bKey = tx.barcode.trim().toUpperCase();
+      const isDustTx =
+        dustItemCodes.has(tx.itemCode) ||
+        (bKey.startsWith('1ID') && bKey.slice(10, 12) === '45');
+      if (isDustTx) continue;
+
       const isReclaimTx =
         reclaimItemCodes.has(tx.itemCode) || (bKey.startsWith('1ID') && bKey !== '-');
       if (!isReclaimTx) continue;
@@ -375,6 +456,11 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
       if (tx.reversed || tx.type !== 'STOCK_IN') continue;
       const bKey = tx.barcode.trim().toUpperCase();
       if (!bKey || bKey === '-') continue;
+      const isDustTx =
+        dustItemCodes.has(tx.itemCode) ||
+        (bKey.startsWith('1ID') && bKey.slice(10, 12) === '45');
+      if (isDustTx) continue;
+
       const isReclaimTx = reclaimItemCodes.has(tx.itemCode) || bKey.startsWith('1ID');
       if (!isReclaimTx) continue;
 
@@ -413,7 +499,7 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
       reclaimHistoryTxs: history,
       activeSkuOptions: skus,
     };
-  }, [transactions, reclaimItemCodes]);
+  }, [transactions, reclaimItemCodes, dustItemCodes]);
 
   const available8000Boxes = useMemo(
     () => reclaimBoxes.filter((b) => b.status === 'AVAILABLE_8000'),
@@ -605,6 +691,352 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
     );
   };
 
+  // --- Tab 3: Stock Out Sales & Dispose (Cut Rag, DIET, Toast, Dust) ---
+  const [sdGroup, setSdGroup] = useState<SalesDisposeGroup>('CUTRAG');
+  const [sdPurpose, setSdPurpose] = useState<StockOutPurpose>('SALES');
+  const [sdSelectedCodeByGroup, setSdSelectedCodeByGroup] = useState<Record<SalesDisposeGroup, string>>({
+    CUTRAG: '',
+    DIET: '',
+    TOAST: '',
+    DUST: '',
+  });
+  const [sdSourceLoc, setSdSourceLoc] = useState<StorageLocationCode>('8000');
+  const [sdQty, setSdQty] = useState('');
+  const [sdDocRef, setSdDocRef] = useState('');
+  const [sdBatchNo, setSdBatchNo] = useState('');
+  const [sdNote, setSdNote] = useState('');
+  const [sdFeedback, setSdFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Dust box-level state
+  const [dustFromDate, setDustFromDate] = useState('2025-12-01');
+  const [dustToDate, setDustToDate] = useState('2027-12-31');
+  const [dustMaterialFilter, setDustMaterialFilter] = useState('ALL');
+  const [dustStatusFilter, setDustStatusFilter] = useState<DustBoxStatusFilter>('AVAILABLE_8000');
+  const [dustQuickScan, setDustQuickScan] = useState('');
+  const [selectedDustBarcodes, setSelectedDustBarcodes] = useState<string[]>([]);
+
+  const itemsBySdGroup = useMemo(() => {
+    const grouped: Record<SalesDisposeGroup, typeof items> = {
+      CUTRAG: [],
+      DIET: [],
+      TOAST: [],
+      DUST: [],
+    };
+    for (const item of items) {
+      const grp = classifySalesDisposeGroup(item.category, item.name);
+      if (grp) grouped[grp].push(item);
+    }
+    return grouped;
+  }, [items]);
+
+  const sdGroupStats = useMemo(() => {
+    const stats: Record<SalesDisposeGroup, { totalKg: number; skuCount: number }> = {
+      CUTRAG: { totalKg: 0, skuCount: itemsBySdGroup.CUTRAG.length },
+      DIET: { totalKg: 0, skuCount: itemsBySdGroup.DIET.length },
+      TOAST: { totalKg: 0, skuCount: itemsBySdGroup.TOAST.length },
+      DUST: { totalKg: 0, skuCount: itemsBySdGroup.DUST.length },
+    };
+    (['CUTRAG', 'DIET', 'TOAST', 'DUST'] as SalesDisposeGroup[]).forEach((g) => {
+      stats[g].totalKg = Number(
+        itemsBySdGroup[g].reduce((sum, item) => sum + item.stock, 0).toFixed(2)
+      );
+    });
+    return stats;
+  }, [itemsBySdGroup]);
+
+  const activeSdItems = itemsBySdGroup[sdGroup];
+  const resolvedSdItemCode = useMemo(() => {
+    const picked = sdSelectedCodeByGroup[sdGroup];
+    if (picked && activeSdItems.some((i) => i.code === picked)) {
+      return picked;
+    }
+    return activeSdItems[0]?.code ?? '';
+  }, [sdSelectedCodeByGroup, sdGroup, activeSdItems]);
+
+  const activeSdItem = useMemo(
+    () => activeSdItems.find((i) => i.code === resolvedSdItemCode) ?? null,
+    [activeSdItems, resolvedSdItemCode]
+  );
+
+  const activeSdSloc = useMemo(
+    () =>
+      activeSdItem
+        ? computeSlocBalances(transactions, activeSdItem.code, activeSdItem.stock)
+        : null,
+    [activeSdItem, transactions]
+  );
+
+  const { dustBoxes, dustSkuOptions } = useMemo(() => {
+    const outMap = new Map<string, StockTransaction>();
+    for (const tx of transactions) {
+      if (tx.reversed) continue;
+      if (tx.type !== 'STOCK_OUT' && tx.type !== 'MOVE_TO_PRODUCTION') continue;
+      const bKey = tx.barcode.trim().toUpperCase();
+      if (!bKey || bKey === '-') continue;
+      const isDustTx =
+        dustItemCodes.has(tx.itemCode) ||
+        (bKey.startsWith('1ID') && bKey.slice(10, 12) === '45');
+      if (!isDustTx) continue;
+      if (!outMap.has(bKey)) {
+        outMap.set(bKey, tx);
+      }
+    }
+
+    const boxMap = new Map<string, DustBoxRow>();
+    const skuMap = new Map<string, string>();
+    for (const tx of transactions) {
+      if (tx.reversed || tx.type !== 'STOCK_IN') continue;
+      const bKey = tx.barcode.trim().toUpperCase();
+      if (!bKey || bKey === '-' || !bKey.startsWith('1ID')) continue;
+      const isDustTx = dustItemCodes.has(tx.itemCode) || bKey.slice(10, 12) === '45';
+      if (!isDustTx) continue;
+
+      skuMap.set(tx.itemCode, tx.itemName);
+      if (boxMap.has(bKey)) continue;
+
+      const packDate =
+        tx.dustMeta?.packingDate || tx.batchNo || tx.time.slice(0, 10);
+      const bbDate = tx.dustMeta?.bestBeforeDate || '-';
+      const outTx = outMap.get(bKey);
+      boxMap.set(bKey, {
+        txId: tx.id,
+        barcodeId: bKey,
+        materialId: tx.itemCode,
+        materialName: tx.itemName,
+        qty: Math.abs(tx.qtyDelta),
+        unit: tx.dustMeta?.unit || 'kg',
+        materialType: tx.dustMeta?.materialType || 'SCRAP',
+        packingDate: packDate,
+        bestBeforeDate: bbDate,
+        dustMeta: tx.dustMeta,
+        status: outTx ? 'EXPORTED' : 'AVAILABLE_8000',
+        outTx,
+      });
+    }
+
+    const boxes = Array.from(boxMap.values()).sort((a, b) => {
+      if (a.status !== b.status) {
+        return a.status === 'AVAILABLE_8000' ? -1 : 1;
+      }
+      const pCmp = b.packingDate.localeCompare(a.packingDate);
+      return pCmp !== 0 ? pCmp : b.txId - a.txId;
+    });
+
+    return {
+      dustBoxes: boxes,
+      dustSkuOptions: Array.from(skuMap.entries()).map(([code, name]) => ({
+        code,
+        name,
+      })),
+    };
+  }, [transactions, dustItemCodes]);
+
+  const availableDustBoxes = useMemo(
+    () => dustBoxes.filter((b) => b.status === 'AVAILABLE_8000'),
+    [dustBoxes]
+  );
+
+  const filteredDustBoxes = useMemo(() => {
+    return dustBoxes.filter((b) => {
+      if (dustStatusFilter !== 'ALL' && b.status !== dustStatusFilter) {
+        return false;
+      }
+      if (dustMaterialFilter !== 'ALL' && b.materialId !== dustMaterialFilter) {
+        return false;
+      }
+      if (dustFromDate && b.packingDate && b.packingDate < dustFromDate) {
+        return false;
+      }
+      if (dustToDate && b.packingDate && b.packingDate > dustToDate) {
+        return false;
+      }
+      return true;
+    });
+  }, [dustBoxes, dustStatusFilter, dustMaterialFilter, dustFromDate, dustToDate]);
+
+  const filteredAvailableDustBarcodes = useMemo(
+    () =>
+      filteredDustBoxes
+        .filter((b) => b.status === 'AVAILABLE_8000')
+        .map((b) => b.barcodeId),
+    [filteredDustBoxes]
+  );
+
+  const selectedDustSet = useMemo(
+    () => new Set(selectedDustBarcodes),
+    [selectedDustBarcodes]
+  );
+
+  const selectedDustCartons = useMemo(
+    () => availableDustBoxes.filter((b) => selectedDustSet.has(b.barcodeId)),
+    [availableDustBoxes, selectedDustSet]
+  );
+
+  const selectedDustKg = useMemo(
+    () =>
+      Number(
+        selectedDustCartons.reduce((sum, b) => sum + b.qty, 0).toFixed(2)
+      ),
+    [selectedDustCartons]
+  );
+
+  const allFilteredDustSelected =
+    filteredAvailableDustBarcodes.length > 0 &&
+    filteredAvailableDustBarcodes.every((b) => selectedDustSet.has(b));
+
+  const toggleSelectDustBarcode = (barcodeId: string) => {
+    setSdFeedback(null);
+    setSelectedDustBarcodes((prev) =>
+      prev.includes(barcodeId)
+        ? prev.filter((b) => b !== barcodeId)
+        : [...prev, barcodeId]
+    );
+  };
+
+  const handleToggleSelectAllDust = () => {
+    setSdFeedback(null);
+    if (allFilteredDustSelected) {
+      const rem = new Set(filteredAvailableDustBarcodes);
+      setSelectedDustBarcodes((prev) => prev.filter((b) => !rem.has(b)));
+    } else {
+      const merged = new Set([
+        ...selectedDustBarcodes,
+        ...filteredAvailableDustBarcodes,
+      ]);
+      setSelectedDustBarcodes(Array.from(merged));
+    }
+  };
+
+  const handleDustQuickScan = (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = dustQuickScan.trim().toUpperCase();
+    if (!q) return;
+    const match = availableDustBoxes.find(
+      (b) =>
+        b.barcodeId === q ||
+        extractBoxSeqFromDustBarcode(b.barcodeId).toUpperCase() === q
+    );
+    if (!match) {
+      setSdFeedback({ ok: false, text: t.transaksi.sdQuickScanNotFound });
+      return;
+    }
+    setSelectedDustBarcodes((prev) =>
+      prev.includes(match.barcodeId) ? prev : [...prev, match.barcodeId]
+    );
+    setDustStatusFilter('AVAILABLE_8000');
+    setDustQuickScan('');
+    setSdFeedback({
+      ok: true,
+      text: `${match.barcodeId} (${match.materialName} · ${match.qty} kg)`,
+    });
+  };
+
+  const handleDispatchDustOut = (
+    boxesToOut: DustBoxRow[],
+    purposeOverride?: StockOutPurpose
+  ) => {
+    if (boxesToOut.length === 0) return;
+    const targetPurpose = purposeOverride ?? sdPurpose;
+    if (!sdDocRef.trim()) {
+      setSdFeedback({ ok: false, text: t.messages.outflowDocRequired });
+      return;
+    }
+
+    const payload: DustStockOutCarton[] = boxesToOut.map((b) => ({
+      barcodeId: b.barcodeId,
+      materialId: b.materialId,
+      materialName: b.materialName,
+      qty: b.qty,
+      packingDate: b.packingDate,
+      dustMeta: b.dustMeta,
+    }));
+
+    const res = bulkStockOutDustCartons(payload, targetPurpose, sdDocRef, sdNote);
+    setSdFeedback({ ok: res.ok, text: res.message });
+    if (res.ok) {
+      const movedSet = new Set(boxesToOut.map((b) => b.barcodeId));
+      setSelectedDustBarcodes((prev) => prev.filter((b) => !movedSet.has(b)));
+      setSdNote('');
+    }
+  };
+
+  const handleManualSalesDisposeSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setSdFeedback(null);
+    if (!activeSdItem) {
+      setSdFeedback({ ok: false, text: t.messages.itemNotFound });
+      return;
+    }
+    if (!sdDocRef.trim()) {
+      setSdFeedback({ ok: false, text: t.messages.outflowDocRequired });
+      return;
+    }
+    const qtyNum = Number(sdQty);
+    const defaultNote = `${
+      sdPurpose === 'SALES' ? 'Sales Out' : sdPurpose === 'DISPOSE' ? 'Dispose Out' : 'Outflow'
+    } ${activeSdItem.name}${sdDocRef.trim() ? ` (${sdDocRef.trim()})` : ''}`;
+
+    const res = recordTransaction({
+      type: 'STOCK_OUT',
+      itemCode: activeSdItem.code,
+      qty: qtyNum,
+      fromLocation: sdSourceLoc,
+      barcode: '-',
+      batchNo: sdBatchNo.trim() || undefined,
+      outflowPurpose: sdPurpose,
+      docRef: sdDocRef.trim(),
+      note: sdNote.trim() || defaultNote,
+    });
+    setSdFeedback({ ok: res.ok, text: res.message });
+    if (res.ok) {
+      setSdQty('');
+      setSdBatchNo('');
+      setSdNote('');
+    }
+  };
+
+  const salesDisposeHistoryTxs = useMemo(
+    () =>
+      transactions.filter(
+        (tx) => !tx.reversed && tx.type === 'STOCK_OUT'
+      ),
+    [transactions]
+  );
+
+  const handleExportSalesDisposeCsv = () => {
+    exportToCsv(
+      'stock_out_sales_dispose.csv',
+      [
+        'ID',
+        'Time',
+        'Purpose',
+        'Doc_Ref',
+        'Item_Code',
+        'Item_Name',
+        'From_SLOC',
+        'Qty_Out_Kg',
+        'Barcode',
+        'Batch_No',
+        'Operator',
+        'Note',
+      ],
+      salesDisposeHistoryTxs.map((tx) => [
+        tx.id,
+        tx.time,
+        tx.outflowPurpose ?? 'STOCK_OUT',
+        tx.docRef ?? '-',
+        tx.itemCode,
+        tx.itemName,
+        tx.fromLocation ? formatSlocLabel(tx.fromLocation) : '8000',
+        Math.abs(tx.qtyDelta),
+        tx.barcode,
+        tx.batchNo ?? '-',
+        tx.operator,
+        tx.note,
+      ])
+    );
+  };
+
   return (
     <>
       {/* Page Title & Quick Scanner Readiness */}
@@ -663,6 +1095,24 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
           <span>{t.transaksi.tabReclaim}</span>
           <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
             · {available8000Boxes.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={pageTab === 'sales-dispose'}
+          onClick={() => setPageTab('sales-dispose')}
+          className={`inline-flex items-center gap-gutter-xs px-4 py-2 rounded-sm font-label text-label-lg transition-colors duration-state-change whitespace-nowrap shrink-0 ${
+            pageTab === 'sales-dispose'
+              ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+              : 'text-light-on-surface-variant hover:text-light-on-surface'
+          }`}
+        >
+          <PackageMinus className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{t.transaksi.tabSalesDispose}</span>
+          <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+            · {availableDustBoxes.length}
           </span>
         </button>
       </div>
@@ -733,6 +1183,13 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
                   className="px-2.5 py-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-mono text-mono-sm text-light-primary hover:bg-light-surface-container transition-colors duration-state-change whitespace-nowrap"
                 >
                   29D Reclaim
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSampleClick('1ID4260302451000053817200A002')}
+                  className="px-2.5 py-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-mono text-mono-sm text-light-primary hover:bg-light-surface-container transition-colors duration-state-change whitespace-nowrap"
+                >
+                  29D Dust
                 </button>
               </div>
             </div>
@@ -1113,13 +1570,82 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
                       </label>
                     )}
 
+                    {isManualStockOut && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-md">
+                        <label className="flex flex-col gap-gutter-xs">
+                          <span className="font-label text-label-lg text-light-on-surface">
+                            {t.transaksi.sdSourceLocLabel}
+                          </span>
+                          <select
+                            value={stockOutLoc}
+                            onChange={(e) =>
+                              setStockOutLoc(e.target.value as StorageLocationCode)
+                            }
+                            className="w-full px-3 py-2.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                          >
+                            <option value="8000">{formatSlocLabel('8000')}</option>
+                            {CHAMBER_CODES.map((ch) => (
+                              <option key={ch} value={ch}>
+                                {formatSlocLabel(ch)}
+                                {slocBalances
+                                  ? ` (${slocBalances.chambers[ch].toLocaleString('id-ID')} kg)`
+                                  : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="flex flex-col gap-gutter-xs">
+                          <span className="font-label text-label-lg text-light-on-surface">
+                            {t.transaksi.outflowPurposeLabel}
+                          </span>
+                          <select
+                            value={outflowPurpose}
+                            onChange={(e) =>
+                              setOutflowPurpose(e.target.value as StockOutPurpose)
+                            }
+                            className="w-full px-3 py-2.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                          >
+                            <option value="SALES">{t.transaksi.outflowPurposes.SALES}</option>
+                            <option value="DISPOSE">{t.transaksi.outflowPurposes.DISPOSE}</option>
+                            <option value="SAMPLE_OTHER">
+                              {t.transaksi.outflowPurposes.SAMPLE_OTHER}
+                            </option>
+                          </select>
+                        </label>
+
+                        <label className="flex flex-col gap-gutter-xs">
+                          <span className="font-label text-label-lg text-light-on-surface">
+                            {t.transaksi.outflowDocLabel}
+                          </span>
+                          <input
+                            type="text"
+                            value={docRef}
+                            onChange={(e) => setDocRef(e.target.value)}
+                            placeholder={t.transaksi.outflowDocPlaceholder}
+                            className="w-full px-3 py-2.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm placeholder:text-light-outline focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                          />
+                        </label>
+                      </div>
+                    )}
+
                     {slocBalances && (
                       <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 py-2 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant">
                         <span className="font-mono text-label-sm text-light-primary tabular-nums">
                           {t.transaksi.slocAvailLabel(
-                            formatSlocLabel(isTransferMode || isManualStockIn ? chamberCode : '8000'),
+                            formatSlocLabel(
+                              isTransferMode || isManualStockIn
+                                ? chamberCode
+                                : isManualStockOut
+                                ? stockOutLoc
+                                : '8000'
+                            ),
                             (isTransferMode || isManualStockIn
                               ? slocBalances.chambers[chamberCode]
+                              : isManualStockOut
+                              ? stockOutLoc === '8000'
+                                ? slocBalances.warehouse8000
+                                : slocBalances.chambers[stockOutLoc as ChamberCode] ?? 0
                               : slocBalances.warehouse8000
                             ).toLocaleString('id-ID')
                           )}
@@ -1350,6 +1876,20 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
                     {t.transaksi.ruleReclaimDesc}
                   </p>
                 </div>
+
+                <div className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-sm flex flex-col gap-gutter-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-label text-label-lg text-light-on-surface">
+                      {t.transaksi.ruleDustTitle}
+                    </span>
+                    <span className="font-mono text-mono-sm text-light-secondary">
+                      {t.transaksi.ruleDustTag}
+                    </span>
+                  </div>
+                  <p className="font-mono text-mono-sm text-light-on-surface-variant">
+                    {t.transaksi.ruleDustDesc}
+                  </p>
+                </div>
               </div>
 
               <div className="pt-gutter-xs border-t border-light-outline-variant flex items-start gap-gutter-xs">
@@ -1364,7 +1904,7 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
             </article>
           </div>
         </>
-      ) : (
+      ) : pageTab === 'reclaim' ? (
         /* Tab 2: Kelola Reclaim (8000 -> 7100) */
         <div className="flex flex-col gap-gutter-lg">
           {/* 3-Column KPI Strip */}
@@ -1811,6 +2351,705 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono text-mono-sm tabular-nums whitespace-nowrap text-light-primary">
                           {Math.abs(tx.qtyDelta).toLocaleString('id-ID')} kg
+                        </td>
+                        <td className="px-3 py-2.5 font-label text-label-sm whitespace-nowrap">
+                          {tx.operator}
+                        </td>
+                        <td className="px-3 py-2.5 font-body text-label-sm text-light-on-surface-variant">
+                          {tx.note}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      ) : (
+        /* Tab 3: Stock Out: Sales & Dispose (Cut Rag Sales, DIET Sales, Toast Sales, Dust/Scrap) */
+        <div className="flex flex-col gap-gutter-lg">
+          {/* 4-Card KPI Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-gutter-md">
+            {(
+              [
+                ['CUTRAG', t.transaksi.sdKpiCutrag],
+                ['DIET', t.transaksi.sdKpiDiet],
+                ['TOAST', t.transaksi.sdKpiToast],
+                ['DUST', t.transaksi.sdKpiDust],
+              ] as [SalesDisposeGroup, string][]
+            ).map(([grp, label]) => {
+              const stat = sdGroupStats[grp];
+              const isSelected = sdGroup === grp;
+              return (
+                <button
+                  key={grp}
+                  type="button"
+                  onClick={() => {
+                    setSdGroup(grp);
+                    setSdFeedback(null);
+                  }}
+                  className={`text-left rounded-md border p-gutter-md shadow-sm transition-colors duration-state-change flex flex-col gap-1 ${
+                    isSelected
+                      ? 'bg-light-surface-container-lowest border-light-primary ring-1 ring-light-primary/30'
+                      : 'bg-light-surface-container-lowest border-light-outline-variant hover:border-light-primary/50'
+                  }`}
+                >
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    {label}
+                  </span>
+                  <span className="font-headline text-headline-lg text-light-primary tabular-nums">
+                    {stat.totalKg.toLocaleString('id-ID')} kg
+                  </span>
+                  <span className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
+                    {stat.skuCount} SKU
+                    {grp === 'DUST' ? ` · ${availableDustBoxes.length} box 8000` : ''}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <section className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+            <header className="flex flex-wrap items-start justify-between gap-gutter-md">
+              <div className="flex flex-col gap-gutter-xs max-w-2xl">
+                <h3 className="font-headline text-headline-md text-light-on-surface">
+                  {t.transaksi.salesDisposeBoardTitle}
+                </h3>
+                <p className="font-body text-body-md text-light-on-surface-variant">
+                  {t.transaksi.salesDisposeBoardSubtitle}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1 p-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant">
+                  <button
+                    type="button"
+                    onClick={() => setSdPurpose('SALES')}
+                    className={`px-3 py-1.5 rounded-sm font-label text-label-sm transition-colors duration-state-change whitespace-nowrap ${
+                      sdPurpose === 'SALES'
+                        ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+                        : 'text-light-on-surface-variant hover:text-light-on-surface'
+                    }`}
+                  >
+                    {t.transaksi.sdModeSales}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSdPurpose('DISPOSE')}
+                    className={`px-3 py-1.5 rounded-sm font-label text-label-sm transition-colors duration-state-change whitespace-nowrap ${
+                      sdPurpose === 'DISPOSE'
+                        ? 'bg-light-surface-container-lowest text-light-error shadow-sm'
+                        : 'text-light-on-surface-variant hover:text-light-on-surface'
+                    }`}
+                  >
+                    {t.transaksi.sdModeDispose}
+                  </button>
+                </div>
+
+                {onNavigate && canViewPage('tambah-stok') && sdGroup === 'DUST' && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('tambah-stok')}
+                    className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-low text-light-primary border border-light-primary/30 font-label text-label-sm hover:bg-light-primary/10 transition-colors duration-state-change whitespace-nowrap"
+                  >
+                    <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>{t.tambahStok.tabExcelDust}</span>
+                  </button>
+                )}
+              </div>
+            </header>
+
+            {/* Category Sub-Tabs */}
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant w-fit">
+              {(
+                [
+                  ['CUTRAG', t.transaksi.sdGroupCutrag],
+                  ['DIET', t.transaksi.sdGroupDiet],
+                  ['TOAST', t.transaksi.sdGroupToast],
+                  ['DUST', t.transaksi.sdGroupDust],
+                ] as [SalesDisposeGroup, string][]
+              ).map(([grp, label]) => (
+                <button
+                  key={grp}
+                  type="button"
+                  onClick={() => {
+                    setSdGroup(grp);
+                    setSdFeedback(null);
+                  }}
+                  className={`px-4 py-2 rounded-sm font-label text-label-lg transition-colors duration-state-change whitespace-nowrap ${
+                    sdGroup === grp
+                      ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+                      : 'text-light-on-surface-variant hover:text-light-on-surface'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {sdFeedback && (
+              <div
+                role="status"
+                className={`rounded-DEFAULT border px-3 py-2.5 font-body text-body-md flex items-center gap-gutter-xs ${
+                  sdFeedback.ok
+                    ? 'bg-success-container text-on-success-container border-success/20'
+                    : 'bg-light-error-container text-light-on-error-container border-light-error/20'
+                }`}
+              >
+                {sdFeedback.ok ? (
+                  <CheckCircle2 className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertCircle className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+                )}
+                <span>{sdFeedback.text}</span>
+              </div>
+            )}
+
+            {/* Dust Box-by-Box Label Print Workbench */}
+            {sdGroup === 'DUST' && (
+              <div className="flex flex-col gap-gutter-md pt-gutter-sm border-t border-light-outline-variant">
+                {/* Basic Condition Filters matching Dust Label Print */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-gutter-sm items-end">
+                  <label className="flex flex-col gap-1">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.transaksi.sdFromDate}
+                    </span>
+                    <input
+                      type="date"
+                      value={dustFromDate}
+                      onChange={(e) => setDustFromDate(e.target.value)}
+                      className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm focus:border-light-primary focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.transaksi.sdToDate}
+                    </span>
+                    <input
+                      type="date"
+                      value={dustToDate}
+                      onChange={(e) => setDustToDate(e.target.value)}
+                      className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm focus:border-light-primary focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.transaksi.sdMaterialFilter}
+                    </span>
+                    <select
+                      value={dustMaterialFilter}
+                      onChange={(e) => setDustMaterialFilter(e.target.value)}
+                      className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:outline-none"
+                    >
+                      <option value="ALL">{t.transaksi.sdAllMaterials}</option>
+                      {dustSkuOptions.map((sku) => (
+                        <option key={sku.code} value={sku.code}>
+                          {sku.code} — {sku.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <div className="lg:col-span-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex items-center gap-1 p-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant">
+                      {(
+                        [
+                          ['AVAILABLE_8000', t.transaksi.sdFilterAvailable],
+                          ['EXPORTED', t.transaksi.sdFilterExported],
+                          ['ALL', t.transaksi.sdFilterAll],
+                        ] as [DustBoxStatusFilter, string][]
+                      ).map(([k, lbl]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() => setDustStatusFilter(k)}
+                          className={`px-2.5 py-1 rounded-sm font-label text-label-sm transition-colors duration-state-change whitespace-nowrap ${
+                            dustStatusFilter === k
+                              ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+                              : 'text-light-on-surface-variant hover:text-light-on-surface'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+
+                    {filteredAvailableDustBarcodes.length > 0 && (
+                      <label className="inline-flex items-center gap-2 font-label text-label-sm text-light-on-surface cursor-pointer whitespace-nowrap">
+                        <input
+                          type="checkbox"
+                          checked={allFilteredDustSelected}
+                          onChange={handleToggleSelectAllDust}
+                          className="w-4 h-4 rounded-sm border-light-outline text-light-primary focus:ring-light-primary"
+                        />
+                        <span>{t.transaksi.sdSelectAllAvailable}</span>
+                      </label>
+                    )}
+                  </div>
+                </div>
+
+                {/* Quick Scan 1ID4...45 + Doc Ref / Batch Action */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-sm items-end rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md">
+                  <form
+                    onSubmit={handleDustQuickScan}
+                    className="lg:col-span-5 flex items-end gap-gutter-xs"
+                  >
+                    <label className="flex-1 flex flex-col gap-1">
+                      <span className="font-label text-label-sm text-light-on-surface">
+                        {t.transaksi.sdQuickScanLabel}
+                      </span>
+                      <input
+                        type="text"
+                        value={dustQuickScan}
+                        onChange={(e) => setDustQuickScan(e.target.value)}
+                        placeholder={t.transaksi.sdQuickScanPlaceholder}
+                        className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm placeholder:text-light-outline focus:border-light-primary focus:outline-none"
+                      />
+                    </label>
+                    <button
+                      type="submit"
+                      className="px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest text-light-primary border border-light-primary/40 font-label text-label-sm hover:bg-light-primary/10 whitespace-nowrap"
+                    >
+                      {t.transaksi.sdQuickScanBtn}
+                    </button>
+                  </form>
+
+                  <label className="lg:col-span-3 flex flex-col gap-1">
+                    <span className="font-label text-label-sm text-light-on-surface">
+                      {t.transaksi.outflowDocLabel}
+                    </span>
+                    <input
+                      type="text"
+                      value={sdDocRef}
+                      onChange={(e) => setSdDocRef(e.target.value)}
+                      placeholder={t.transaksi.outflowDocPlaceholder}
+                      className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm placeholder:text-light-outline focus:border-light-primary focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="lg:col-span-2 flex flex-col gap-1">
+                    <span className="font-label text-label-sm text-light-on-surface">
+                      {t.transaksi.noteLabelOptional}
+                    </span>
+                    <input
+                      type="text"
+                      value={sdNote}
+                      onChange={(e) => setSdNote(e.target.value)}
+                      placeholder={t.transaksi.notePlaceholder}
+                      className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md placeholder:text-light-outline focus:border-light-primary focus:outline-none"
+                    />
+                  </label>
+
+                  <div className="lg:col-span-2 flex justify-end">
+                    <button
+                      type="button"
+                      disabled={selectedDustCartons.length === 0}
+                      onClick={() => handleDispatchDustOut(selectedDustCartons)}
+                      className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-DEFAULT font-label text-label-sm whitespace-nowrap tabular-nums disabled:opacity-45 disabled:cursor-not-allowed transition-colors duration-state-change ${
+                        sdPurpose === 'DISPOSE'
+                          ? 'bg-light-error text-light-on-error hover:opacity-90'
+                          : 'bg-light-primary text-light-on-primary hover:bg-light-primary-container'
+                      }`}
+                    >
+                      <PackageMinus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        {t.transaksi.sdDustDispatchBtn(
+                          selectedDustCartons.length,
+                          selectedDustKg.toLocaleString('id-ID'),
+                          sdPurpose === 'DISPOSE'
+                            ? t.transaksi.sdSingleDisposeBtn
+                            : t.transaksi.sdSingleSalesBtn
+                        )}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Dust Label Print Stock Information Table */}
+                <div className="overflow-x-auto max-h-96 overflow-y-auto">
+                  <table className="w-full border-collapse text-left">
+                    <thead className="sticky top-0 bg-light-surface-container-low z-10">
+                      <tr className="border-y border-light-outline-variant">
+                        <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant w-10">
+                          {t.transaksi.reclaimColSelect}
+                        </th>
+                        <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                          Barcode ID
+                        </th>
+                        <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                          Weight
+                        </th>
+                        <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                          Unit
+                        </th>
+                        <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                          Material ID & Name
+                        </th>
+                        <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                          Type
+                        </th>
+                        <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                          Packing / Best Before
+                        </th>
+                        <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                          {t.transaksi.reclaimColStatus}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                      {filteredDustBoxes.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={8}
+                            className="px-4 py-8 text-center text-light-on-surface-variant"
+                          >
+                            {t.transaksi.sdEmptyHistory}
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredDustBoxes.map((box) => {
+                          const isAvail = box.status === 'AVAILABLE_8000';
+                          const isChecked = isAvail && selectedDustSet.has(box.barcodeId);
+                          return (
+                            <tr
+                              key={box.barcodeId}
+                              className={`hover:bg-light-surface-container-low/60 ${
+                                isChecked ? 'bg-light-primary/5' : ''
+                              }`}
+                            >
+                              <td className="px-3 py-2 align-top">
+                                {isAvail ? (
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => toggleSelectDustBarcode(box.barcodeId)}
+                                    aria-label={box.barcodeId}
+                                    className="w-4 h-4 mt-0.5 rounded-sm border-light-outline text-light-primary focus:ring-light-primary"
+                                  />
+                                ) : (
+                                  <CheckCircle2
+                                    className="w-4 h-4 mt-0.5 text-light-on-surface-variant"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </td>
+                              <td className="px-3 py-2 font-mono text-mono-sm text-light-primary whitespace-nowrap">
+                                {box.barcodeId}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono text-mono-sm tabular-nums whitespace-nowrap">
+                                {box.qty.toLocaleString('id-ID')}
+                              </td>
+                              <td className="px-3 py-2 font-mono text-label-sm text-light-on-surface-variant">
+                                {box.unit}
+                              </td>
+                              <td className="px-3 py-2">
+                                <span className="font-mono text-mono-sm">{box.materialId}</span>
+                                <span className="ml-2 font-body text-body-md text-light-on-surface-variant">
+                                  {box.materialName}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2 font-mono text-label-sm">
+                                {box.materialType}
+                              </td>
+                              <td className="px-3 py-2 font-mono text-label-sm text-light-on-surface-variant tabular-nums whitespace-nowrap">
+                                {box.packingDate || '-'} → {box.bestBeforeDate || '-'}
+                              </td>
+                              <td className="px-3 py-2 text-right whitespace-nowrap">
+                                {isAvail ? (
+                                  <div className="inline-flex items-center gap-2">
+                                    <span className="font-label text-label-sm text-success">
+                                      {t.transaksi.sdStatusConfirmed}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDispatchDustOut([box], sdPurpose)}
+                                      className={`px-2.5 py-1 rounded-DEFAULT font-label text-label-sm whitespace-nowrap ${
+                                        sdPurpose === 'DISPOSE'
+                                          ? 'bg-light-error text-light-on-error hover:opacity-90'
+                                          : 'bg-light-primary text-light-on-primary hover:bg-light-primary-container'
+                                      }`}
+                                    >
+                                      {sdPurpose === 'DISPOSE'
+                                        ? t.transaksi.sdSingleDisposeBtn
+                                        : t.transaksi.sdSingleSalesBtn}
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="flex flex-col items-end">
+                                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                                      {t.transaksi.sdStatusExported}
+                                      {box.outTx?.outflowPurpose ? ` (${box.outTx.outflowPurpose})` : ''}
+                                    </span>
+                                    {box.outTx && (
+                                      <span className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
+                                        {box.outTx.docRef || box.outTx.time}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* Manual Kg Deduction Form (Primary for Cut Rag Sales, DIET Sales, Toast Sales; fallback for Dust) */}
+            <form
+              onSubmit={handleManualSalesDisposeSubmit}
+              className="pt-gutter-md border-t border-light-outline-variant flex flex-col gap-gutter-md"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="font-headline text-title-md text-light-on-surface">
+                    {t.transaksi.sdManualFormTitle}
+                  </h4>
+                  <p className="font-body text-body-md text-light-on-surface-variant">
+                    {t.transaksi.sdManualFormSubtitle}
+                  </p>
+                </div>
+                {activeSdItem && activeSdSloc && (
+                  <div className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-mono text-mono-sm text-light-primary tabular-nums">
+                    {formatSlocLabel(sdSourceLoc)}:{' '}
+                    {(sdSourceLoc === '8000'
+                      ? activeSdSloc.warehouse8000
+                      : activeSdSloc.chambers[sdSourceLoc as ChamberCode] ?? 0
+                    ).toLocaleString('id-ID')}{' '}
+                    kg · Total: {activeSdItem.stock.toLocaleString('id-ID')} kg
+                  </div>
+                )}
+              </div>
+
+              {activeSdItems.length === 0 ? (
+                <p className="font-body text-body-md text-light-on-surface-variant">
+                  {t.transaksi.sdNoItemsInGroup}
+                </p>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-gutter-sm">
+                    <label className="lg:col-span-2 flex flex-col gap-1">
+                      <span className="font-label text-label-sm text-light-on-surface">
+                        {t.transaksi.sdSelectSkuLabel}
+                      </span>
+                      <select
+                        value={resolvedSdItemCode}
+                        onChange={(e) =>
+                          setSdSelectedCodeByGroup((prev) => ({
+                            ...prev,
+                            [sdGroup]: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:outline-none"
+                      >
+                        {activeSdItems.map((it) => (
+                          <option key={it.code} value={it.code}>
+                            {it.name} ({it.code}) — {it.stock.toLocaleString('id-ID')} kg
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="flex flex-col gap-1">
+                      <span className="font-label text-label-sm text-light-on-surface">
+                        {t.transaksi.sdSourceLocLabel}
+                      </span>
+                      <select
+                        value={sdSourceLoc}
+                        onChange={(e) =>
+                          setSdSourceLoc(e.target.value as StorageLocationCode)
+                        }
+                        className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:outline-none"
+                      >
+                        <option value="8000">{formatSlocLabel('8000')}</option>
+                        {CHAMBER_CODES.map((ch) => (
+                          <option key={ch} value={ch}>
+                            {formatSlocLabel(ch)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="flex flex-col gap-1">
+                      <span className="font-label text-label-sm text-light-on-surface">
+                        {t.transaksi.sdQtyLabel}
+                      </span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        value={sdQty}
+                        onChange={(e) => setSdQty(e.target.value)}
+                        placeholder={t.transaksi.qtyPlaceholder}
+                        className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm tabular-nums placeholder:text-light-outline focus:border-light-primary focus:outline-none"
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-1">
+                      <span className="font-label text-label-sm text-light-on-surface">
+                        {t.transaksi.outflowDocLabel}
+                      </span>
+                      <input
+                        type="text"
+                        value={sdDocRef}
+                        onChange={(e) => setSdDocRef(e.target.value)}
+                        placeholder={t.transaksi.outflowDocPlaceholder}
+                        className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm placeholder:text-light-outline focus:border-light-primary focus:outline-none"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-sm items-end">
+                    <label className="flex flex-col gap-1">
+                      <span className="font-label text-label-sm text-light-on-surface">
+                        {t.transaksi.batchNoLabel}
+                      </span>
+                      <input
+                        type="text"
+                        value={sdBatchNo}
+                        onChange={(e) => setSdBatchNo(e.target.value)}
+                        placeholder={t.transaksi.batchNoPlaceholder}
+                        className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm placeholder:text-light-outline focus:border-light-primary focus:outline-none"
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-1">
+                      <span className="font-label text-label-sm text-light-on-surface">
+                        {t.transaksi.noteLabelOptional}
+                      </span>
+                      <input
+                        type="text"
+                        value={sdNote}
+                        onChange={(e) => setSdNote(e.target.value)}
+                        placeholder={t.transaksi.notePlaceholder}
+                        className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md placeholder:text-light-outline focus:border-light-primary focus:outline-none"
+                      />
+                    </label>
+
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        className={`w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-DEFAULT font-label text-label-lg whitespace-nowrap transition-colors duration-state-change ${
+                          sdPurpose === 'DISPOSE'
+                            ? 'bg-light-error text-light-on-error hover:opacity-90'
+                            : 'bg-light-primary text-light-on-primary hover:bg-light-primary-container'
+                        }`}
+                      >
+                        <PackageMinus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span>
+                          {sdPurpose === 'DISPOSE'
+                            ? t.transaksi.sdSubmitDisposeBtn
+                            : t.transaksi.sdSubmitSalesBtn}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+            </form>
+          </section>
+
+          {/* Sales & Dispose Outflow History Card */}
+          <section className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+            <header className="flex flex-wrap items-center justify-between gap-gutter-sm">
+              <div className="flex flex-col gap-gutter-xs">
+                <h3 className="font-headline text-headline-md text-light-on-surface">
+                  {t.transaksi.sdHistoryTitle}
+                </h3>
+                <p className="font-body text-body-md text-light-on-surface-variant">
+                  {t.transaksi.sdHistorySubtitle}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleExportSalesDisposeCsv}
+                className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg hover:bg-light-surface-container-low transition-colors duration-state-change whitespace-nowrap shrink-0"
+              >
+                <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{t.transaksi.sdExportCsv}</span>
+              </button>
+            </header>
+
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left">
+                <thead>
+                  <tr className="border-y border-light-outline-variant bg-light-surface-container-low">
+                    <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                      {t.laporan.colTime}
+                    </th>
+                    <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                      {t.laporan.colOutflowPurpose}
+                    </th>
+                    <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                      {t.laporan.colItem}
+                    </th>
+                    <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                      Barcode / Batch
+                    </th>
+                    <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                      {t.laporan.colQty}
+                    </th>
+                    <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                      {t.laporan.colOperator}
+                    </th>
+                    <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                      {t.laporan.colNote}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                  {salesDisposeHistoryTxs.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={7}
+                        className="px-4 py-8 text-center text-light-on-surface-variant"
+                      >
+                        {t.transaksi.sdEmptyHistory}
+                      </td>
+                    </tr>
+                  ) : (
+                    salesDisposeHistoryTxs.map((tx) => (
+                      <tr key={tx.id} className="hover:bg-light-surface-container-low/60">
+                        <td className="px-3 py-2.5 font-mono text-mono-sm tabular-nums whitespace-nowrap">
+                          {tx.time}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span
+                            className={`font-label text-label-sm ${
+                              tx.outflowPurpose === 'DISPOSE'
+                                ? 'text-light-error'
+                                : 'text-light-primary'
+                            }`}
+                          >
+                            {tx.outflowPurpose ?? 'STOCK_OUT'}
+                          </span>
+                          {tx.docRef && (
+                            <span className="block font-mono text-label-sm text-light-on-surface-variant">
+                              {tx.docRef}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="font-mono text-mono-sm">{tx.itemCode}</div>
+                          <div className="font-body text-label-sm text-light-on-surface-variant">
+                            {tx.itemName}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-label-sm text-light-on-surface-variant">
+                          <div>{tx.barcode}</div>
+                          <div>
+                            {tx.batchNo ? `Batch ${tx.batchNo}` : '-'}{' '}
+                            {tx.fromLocation ? `· ${formatSlocLabel(tx.fromLocation)}` : ''}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono text-mono-sm tabular-nums whitespace-nowrap text-light-error">
+                          -{Math.abs(tx.qtyDelta).toLocaleString('id-ID')} kg
                         </td>
                         <td className="px-3 py-2.5 font-label text-label-sm whitespace-nowrap">
                           {tx.operator}

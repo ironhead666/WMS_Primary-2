@@ -4,6 +4,7 @@ import {
   CutragBomNode,
   MasterGrade,
   ReferenceMaps,
+  RevisionRequest,
   RoleViewPermissions,
   StockItem,
   StockTransaction,
@@ -20,6 +21,8 @@ import {
 export const INITIAL_USERS: User[] = [
   { username: 'admin', password: 'admin123', role: 'ADMIN' },
   { username: 'operator1', password: 'op123', role: 'OPERATOR' },
+  { username: 'manager1', password: 'mgr123', role: 'MANAGER' },
+  { username: 'viewer1', password: 'view123', role: 'VIEWER' },
 ];
 
 export const INITIAL_ROLE_PERMISSIONS: RoleViewPermissions = {
@@ -40,9 +43,31 @@ export const INITIAL_ROLE_PERMISSIONS: RoleViewPermissions = {
     'tambah-stok': true,
     saldo: true,
     laporan: true,
-    pembatalan: false,
+    pembatalan: true,
     traceability: true,
     manual: true,
+    setting: false,
+  },
+  MANAGER: {
+    dashboard: true,
+    transaksi: false,
+    'tambah-stok': false,
+    saldo: true,
+    laporan: true,
+    pembatalan: true,
+    traceability: true,
+    manual: true,
+    setting: false,
+  },
+  VIEWER: {
+    dashboard: false,
+    transaksi: false,
+    'tambah-stok': false,
+    saldo: false,
+    laporan: true,
+    pembatalan: false,
+    traceability: false,
+    manual: false,
     setting: false,
   },
 };
@@ -872,14 +897,297 @@ function buildSeedDataset(): {
     });
   }
 
-  const allTransactions = [...reclaimTransactions.reverse(), ...transactions].sort((a, b) => {
+  const dustSeedSpecs: {
+    code: string;
+    name: string;
+    grade: string;
+    packingDate: string;
+    bestBeforeDate: string;
+    boxesIn8000: string[];
+    boxesDisposed: { boxSeq: string; packingDate: string; bestBeforeDate: string; docRef: string; time: string }[];
+  }[] = [
+    {
+      code: '1000053817',
+      name: 'MIDSRC(SW)',
+      grade: 'DST',
+      packingDate: '2026-03-02',
+      bestBeforeDate: '2026-09-02',
+      boxesIn8000: ['A002', 'A003', 'A004', 'A005', 'A001'],
+      boxesDisposed: [
+        {
+          boxSeq: 'A001',
+          packingDate: '2026-03-01',
+          bestBeforeDate: '2026-09-01',
+          docRef: 'BA-DSP-2603-01',
+          time: '2026-03-04 14:30',
+        },
+      ],
+    },
+    {
+      code: '1000058337',
+      name: 'MIDSCE',
+      grade: 'DSC',
+      packingDate: '2026-03-05',
+      bestBeforeDate: '2026-09-05',
+      boxesIn8000: ['A001', 'A002', 'A003'],
+      boxesDisposed: [],
+    },
+    {
+      code: '1000056426',
+      name: 'MIDP2',
+      grade: 'DSP',
+      packingDate: '2026-03-06',
+      bestBeforeDate: '2026-09-06',
+      boxesIn8000: ['A001', 'A002', 'A003'],
+      boxesDisposed: [],
+    },
+  ];
+
+  const dustTransactions: StockTransaction[] = [];
+  const dustItems: StockItem[] = [];
+  const dustGrades: MasterGrade[] = [];
+  let dustTxId = 560;
+
+  for (const spec of dustSeedSpecs) {
+    let running = 0;
+    const allInBoxes = [
+      ...spec.boxesDisposed.map((d) => ({
+        boxSeq: d.boxSeq,
+        packingDate: d.packingDate,
+        bestBeforeDate: d.bestBeforeDate,
+      })),
+      ...spec.boxesIn8000.map((boxSeq) => ({
+        boxSeq,
+        packingDate: spec.packingDate,
+        bestBeforeDate: spec.bestBeforeDate,
+      })),
+    ];
+
+    allInBoxes.forEach((b, bIdx) => {
+      const yy = b.packingDate.slice(2, 4);
+      const mm = b.packingDate.slice(5, 7);
+      const dd = b.packingDate.slice(8, 10);
+      const yymmdd = `${yy}${mm}${dd}`;
+      const barcodeId = `1ID4${yymmdd}45${spec.code}200${b.boxSeq}`;
+      const lotId = `DST-${yymmdd}-${b.boxSeq}`;
+      const before = running;
+      const after = before + 200;
+      running = after;
+
+      dustTransactions.push({
+        id: dustTxId++,
+        time: `${b.packingDate} 08:${String(10 + bIdx * 5).padStart(2, '0')}`,
+        type: 'STOCK_IN',
+        itemCode: spec.code,
+        itemName: spec.name,
+        qtyDelta: 200,
+        beforeStock: before,
+        afterStock: after,
+        toLocation: '8000',
+        barcode: barcodeId,
+        batchNo: b.packingDate,
+        lotId,
+        cartonNo: b.boxSeq,
+        gradeCode: spec.grade,
+        operator: 'admin',
+        note: `Dust Label Print In (8000) · SCRAP ${spec.code}`,
+        dustMeta: {
+          unit: 'kg',
+          materialType: 'SCRAP',
+          packingDate: b.packingDate,
+          bestBeforeDate: b.bestBeforeDate,
+        },
+      });
+    });
+
+    spec.boxesDisposed.forEach((d) => {
+      const yy = d.packingDate.slice(2, 4);
+      const mm = d.packingDate.slice(5, 7);
+      const dd = d.packingDate.slice(8, 10);
+      const yymmdd = `${yy}${mm}${dd}`;
+      const barcodeId = `1ID4${yymmdd}45${spec.code}200${d.boxSeq}`;
+      const lotId = `DST-${yymmdd}-${d.boxSeq}`;
+      const before = running;
+      const after = before - 200;
+      running = after;
+
+      dustTransactions.push({
+        id: dustTxId++,
+        time: d.time,
+        type: 'STOCK_OUT',
+        itemCode: spec.code,
+        itemName: spec.name,
+        qtyDelta: -200,
+        beforeStock: before,
+        afterStock: after,
+        fromLocation: '8000',
+        barcode: barcodeId,
+        batchNo: d.packingDate,
+        lotId,
+        cartonNo: d.boxSeq,
+        gradeCode: spec.grade,
+        operator: 'admin',
+        outflowPurpose: 'DISPOSE',
+        docRef: d.docRef,
+        note: `Dispose Dust (${d.docRef}) · ${spec.name}`,
+        dustMeta: {
+          unit: 'kg',
+          materialType: 'SCRAP',
+          packingDate: d.packingDate,
+          bestBeforeDate: d.bestBeforeDate,
+        },
+      });
+    });
+
+    dustItems.push({
+      code: spec.code,
+      name: spec.name,
+      category: 'DUST',
+      grade: spec.grade,
+      stock: running,
+      minThreshold: 200,
+      qtyRule: 'Barcode Dust 29-Digit (SCRAP 200 kg)',
+    });
+
+    dustGrades.push({
+      code: spec.grade,
+      defaultQty: 200,
+      targetItemCode: spec.code,
+      gradeType: 'DUST',
+    });
+  }
+
+  const semiSalesSpecs: {
+    code: string;
+    name: string;
+    category: string;
+    grade: string;
+    inQty: number;
+    outQty: number;
+    outPurpose: 'SALES' | 'DISPOSE';
+    outDocRef: string;
+    inTime: string;
+    outTime: string;
+    lotIdIn: string;
+  }[] = [
+    {
+      code: '1000051968',
+      name: 'CUTRAG BLEND PRIMARY A',
+      category: 'CUTRAG PRODUKSI',
+      grade: 'CTR',
+      inQty: 2000,
+      outQty: 400,
+      outPurpose: 'SALES',
+      outDocRef: 'SO-CT-2612-01',
+      inTime: '2026-12-05 09:00',
+      outTime: '2026-12-07 11:20',
+      lotIdIn: 'LOT-CT2612-001',
+    },
+    {
+      code: '1000052067',
+      name: 'DIET EXPANDED TOBACCO',
+      category: 'DIET',
+      grade: 'DIET',
+      inQty: 1000,
+      outQty: 200,
+      outPurpose: 'SALES',
+      outDocRef: 'SO-DT-2612-01',
+      inTime: '2026-12-05 10:15',
+      outTime: '2026-12-07 13:10',
+      lotIdIn: 'LOT-DT2612-001',
+    },
+    {
+      code: '1000052180',
+      name: 'TOAST BURLEY BLEND',
+      category: 'TOAST',
+      grade: 'TOAST',
+      inQty: 800,
+      outQty: 200,
+      outPurpose: 'DISPOSE',
+      outDocRef: 'BA-TS-2612-01',
+      inTime: '2026-12-05 11:30',
+      outTime: '2026-12-07 15:05',
+      lotIdIn: 'LOT-TS2612-001',
+    },
+  ];
+
+  const semiSalesTransactions: StockTransaction[] = [];
+  const semiSalesItems: StockItem[] = [];
+  const semiSalesGrades: MasterGrade[] = [];
+  let semiTxId = 580;
+
+  for (const spec of semiSalesSpecs) {
+    semiSalesTransactions.push({
+      id: semiTxId++,
+      time: spec.inTime,
+      type: 'STOCK_IN',
+      itemCode: spec.code,
+      itemName: spec.name,
+      qtyDelta: spec.inQty,
+      beforeStock: 0,
+      afterStock: spec.inQty,
+      toLocation: '8000',
+      barcode: spec.lotIdIn,
+      batchNo: 'B-261205',
+      lotId: spec.lotIdIn,
+      cartonNo: spec.lotIdIn,
+      gradeCode: spec.grade,
+      operator: 'admin',
+      note: `MES Semi-Product Output (${spec.category}) → Gudang Besar (8000)`,
+    });
+
+    const finalBal = Number((spec.inQty - spec.outQty).toFixed(2));
+    semiSalesTransactions.push({
+      id: semiTxId++,
+      time: spec.outTime,
+      type: 'STOCK_OUT',
+      itemCode: spec.code,
+      itemName: spec.name,
+      qtyDelta: -spec.outQty,
+      beforeStock: spec.inQty,
+      afterStock: finalBal,
+      fromLocation: '8000',
+      barcode: '-',
+      batchNo: 'B-261205',
+      lotId: spec.lotIdIn,
+      gradeCode: spec.grade,
+      operator: 'admin',
+      outflowPurpose: spec.outPurpose,
+      docRef: spec.outDocRef,
+      note: `${spec.outPurpose === 'SALES' ? 'Sales Dispatch' : 'Dispose Outflow'} (${spec.outDocRef}) · ${spec.name}`,
+    });
+
+    semiSalesItems.push({
+      code: spec.code,
+      name: spec.name,
+      category: spec.category,
+      grade: spec.grade,
+      stock: finalBal,
+      minThreshold: 300,
+      qtyRule: 'MES Semi Packing Lot / Sales & Dispose',
+    });
+
+    semiSalesGrades.push({
+      code: spec.grade,
+      defaultQty: 0,
+      targetItemCode: spec.code,
+      gradeType: spec.category,
+    });
+  }
+
+  const allTransactions = [
+    ...semiSalesTransactions.reverse(),
+    ...dustTransactions.reverse(),
+    ...reclaimTransactions.reverse(),
+    ...transactions,
+  ].sort((a, b) => {
     const cmp = b.time.localeCompare(a.time);
     return cmp !== 0 ? cmp : b.id - a.id;
   });
 
   return {
-    items: [...bomItems, ...auxStockItems, ...reclaimItems],
-    grades: [...bomGrades, ...auxGrades, ...reclaimGrades],
+    items: [...bomItems, ...auxStockItems, ...reclaimItems, ...dustItems, ...semiSalesItems],
+    grades: [...bomGrades, ...auxGrades, ...reclaimGrades, ...dustGrades, ...semiSalesGrades],
     transactions: allTransactions,
   };
 }
@@ -1117,5 +1425,48 @@ export const INITIAL_WASTE_RECORDS: WasteRecord[] = [
     lotIdRef: 'WST-2612-56426',
     uploadedAt: '2026-12-07 06:30',
     sourceFile: 'sap_bom_waste_oct_dec_2026.xlsx',
+  },
+];
+
+export const INITIAL_REVISION_REQUESTS: RevisionRequest[] = [
+  {
+    id: 1,
+    code: 'REV-001',
+    txId: 581,
+    kind: 'QTY_REVISION',
+    status: 'PENDING_MANAGER',
+    requestedBy: 'operator1',
+    requestedAt: '2026-12-08 09:15',
+    reason: 'Timbang ulang dispatch Cut Rag Sales SO-CT-2612-01 ternyata 380 kg (selisih 20 kg)',
+    originalQty: 400,
+    originalQtyDelta: -400,
+    originalBatchNo: 'B-261205',
+    originalLotId: 'LOT-CT2612-001',
+    originalDocRef: 'SO-CT-2612-01',
+    originalNote: 'Sales Dispatch (SO-CT-2612-01) · CUTRAG BLEND PRIMARY A',
+    proposedQty: 380,
+    proposedBatchNo: 'B-261205',
+    proposedLotId: 'LOT-CT2612-001',
+    proposedDocRef: 'SO-CT-2612-01',
+    proposedNote: 'Koreksi timbangan aktual Cut Rag Sales SO-CT-2612-01 menjadi 380 kg',
+  },
+  {
+    id: 2,
+    code: 'REV-002',
+    txId: 585,
+    kind: 'VOID_REVERSAL',
+    status: 'APPROVED_FOR_ADMIN',
+    requestedBy: 'operator1',
+    requestedAt: '2026-12-08 08:30',
+    reason: 'Salah input nomor BA Dispose TOAST BURLEY BLEND, perlu dibatalkan untuk input ulang',
+    originalQty: 200,
+    originalQtyDelta: -200,
+    originalBatchNo: 'B-261205',
+    originalLotId: 'LOT-TS2612-001',
+    originalDocRef: 'BA-TS-2612-01',
+    originalNote: 'Dispose Outflow (BA-TS-2612-01) · TOAST BURLEY BLEND',
+    checkedByManager: 'manager1',
+    checkedAt: '2026-12-08 09:05',
+    managerNote: 'Sudah dicek Berita Acara fisik gudang & timbangan, disetujui untuk dieksekusi ADMIN.',
   },
 ];

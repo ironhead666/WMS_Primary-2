@@ -3,11 +3,22 @@ import {
   ArrowRight,
   Calendar,
   CheckCircle2,
+  Download,
   FileSpreadsheet,
   GitBranch,
   PlusSquare,
   QrCode,
 } from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { StockStatusBadge, TransactionTypeBadge } from '../components/StatusBadge';
 import { useWms } from '../context/WmsContext';
 import { ChamberCode, PageId, SaldoViewMode, SlocFilterKey } from '../types/wms';
@@ -15,6 +26,7 @@ import {
   C48_BOX_WEIGHT_KG,
   CHAMBER_CAPACITIES,
   CHAMBER_CODES,
+  computeAllChamberOccupancy,
   computeCropYearBalances,
   computeSlocBalances,
   computeStockStatus,
@@ -22,6 +34,10 @@ import {
   resolveTxCropYear,
 } from '../utils/barcode';
 import { computeFifoTraceability } from '../utils/fifoTraceability';
+import {
+  downloadChamberCapacityCsv,
+  downloadChamberCapacityExcel,
+} from '../utils/chamberReport';
 
 interface DashboardPageProps {
   onNavigate: (page: PageId) => void;
@@ -75,6 +91,7 @@ export function DashboardPage({
 
   const [selectedPeriod, setSelectedPeriod] = useState<string>(() => defaultWasteMonth);
   const [txFilter, setTxFilter] = useState<TxQuickFilter>('ALL');
+  const [chamberChartUnit, setChamberChartUnit] = useState<'kg' | 'boxes'>('kg');
 
   const activePeriod = useMemo(() => {
     if (selectedPeriod === 'ALL') return 'ALL';
@@ -221,6 +238,53 @@ export function DashboardPage({
       warehouse8000Pct,
     };
   }, [items, transactions]);
+
+  const chamberCapacityChart = useMemo(() => {
+    const occMap = computeAllChamberOccupancy(items, transactions);
+    let totalUsedKg = 0;
+    let totalMaxKg = 0;
+    let totalUsedBoxes = 0;
+    let totalMaxBoxes = 0;
+
+    const data = CHAMBER_CODES.map((ch) => {
+      const occ = occMap[ch];
+      const cap = CHAMBER_CAPACITIES[ch];
+      const remainingBoxesEq = Number(
+        Math.max(0, cap.maxBoxes - occ.usedBoxesEq).toFixed(1)
+      );
+      totalUsedKg += occ.usedKg;
+      totalMaxKg += cap.maxKg;
+      totalUsedBoxes += occ.usedBoxesEq;
+      totalMaxBoxes += cap.maxBoxes;
+
+      return {
+        key: ch,
+        name: cap.label,
+        usedKg: occ.usedKg,
+        remainingKg: occ.remainingKg,
+        maxKg: cap.maxKg,
+        usedBoxesEq: occ.usedBoxesEq,
+        remainingBoxesEq,
+        maxBoxes: cap.maxBoxes,
+        occupancyPct: occ.occupancyPct,
+        usedValue: chamberChartUnit === 'kg' ? occ.usedKg : occ.usedBoxesEq,
+        remainingValue:
+          chamberChartUnit === 'kg' ? occ.remainingKg : remainingBoxesEq,
+      };
+    });
+
+    const totalPct =
+      totalMaxKg > 0 ? ((totalUsedKg / totalMaxKg) * 100).toFixed(1) : '0.0';
+
+    return {
+      data,
+      totalUsedKg: Number(totalUsedKg.toFixed(2)),
+      totalMaxKg,
+      totalUsedBoxes: Math.round(totalUsedBoxes * 10) / 10,
+      totalMaxBoxes,
+      totalPct,
+    };
+  }, [items, transactions, chamberChartUnit]);
 
   const movementSummary = useMemo(() => {
     let inboundKg = 0;
@@ -667,6 +731,254 @@ export function DashboardPage({
               </button>
             );
           })}
+        </div>
+      </section>
+
+      {/* Section 1C: Real-Time Recharts Chamber 1-6 Capacity Bar Chart */}
+      <section
+        aria-label={t.dashboard.chamberChartTitle}
+        className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg flex flex-col gap-gutter-md"
+      >
+        <header className="flex flex-wrap items-start justify-between gap-gutter-md">
+          <div className="flex flex-col gap-gutter-xs">
+            <h3 className="font-headline text-headline-md text-light-on-surface">
+              {t.dashboard.chamberChartTitle}
+            </h3>
+            <p className="font-body text-body-md text-light-on-surface-variant">
+              {t.dashboard.chamberChartSubtitle}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-gutter-sm">
+            <span className="font-mono text-mono-sm text-light-primary tabular-nums whitespace-nowrap">
+              {t.dashboard.chamberChartTotalSummary(
+                chamberCapacityChart.totalUsedKg.toLocaleString('id-ID'),
+                chamberCapacityChart.totalMaxKg.toLocaleString('id-ID'),
+                chamberCapacityChart.totalUsedBoxes.toLocaleString('id-ID'),
+                chamberCapacityChart.totalMaxBoxes.toLocaleString('id-ID'),
+                chamberCapacityChart.totalPct
+              )}
+            </span>
+
+            <div
+              role="tablist"
+              aria-label={t.dashboard.chamberChartTitle}
+              className="inline-flex items-center gap-1 p-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={chamberChartUnit === 'kg'}
+                onClick={() => setChamberChartUnit('kg')}
+                className={`px-3 py-1 rounded-sm font-label text-label-sm transition-colors duration-state-change whitespace-nowrap ${
+                  chamberChartUnit === 'kg'
+                    ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+                    : 'text-light-on-surface-variant hover:text-light-on-surface'
+                }`}
+              >
+                {t.dashboard.chamberChartUnitKg}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={chamberChartUnit === 'boxes'}
+                onClick={() => setChamberChartUnit('boxes')}
+                className={`px-3 py-1 rounded-sm font-label text-label-sm transition-colors duration-state-change whitespace-nowrap ${
+                  chamberChartUnit === 'boxes'
+                    ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+                    : 'text-light-on-surface-variant hover:text-light-on-surface'
+                }`}
+              >
+                {t.dashboard.chamberChartUnitBoxes}
+              </button>
+            </div>
+
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => downloadChamberCapacityExcel(items, transactions)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container transition-colors duration-state-change whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{t.dashboard.chamberDownloadExcel}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadChamberCapacityCsv(items, transactions)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container transition-colors duration-state-change whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{t.dashboard.chamberDownloadCsv}</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <div className="flex flex-wrap items-center gap-gutter-md font-label text-label-sm text-light-on-surface-variant">
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+            <span className="w-2.5 h-2.5 rounded-sm bg-light-primary" aria-hidden="true" />
+            <span>{t.dashboard.chamberChartUsed} (&lt;75%)</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+            <span className="w-2.5 h-2.5 rounded-sm bg-warning" aria-hidden="true" />
+            <span>75%–89%</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+            <span className="w-2.5 h-2.5 rounded-sm bg-light-error" aria-hidden="true" />
+            <span>≥90%</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+            <span
+              className="w-2.5 h-2.5 rounded-sm bg-light-surface-container-high border border-light-outline-variant"
+              aria-hidden="true"
+            />
+            <span>{t.dashboard.chamberChartRemaining}</span>
+          </span>
+        </div>
+
+        <div className="w-full h-72">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart
+              data={chamberCapacityChart.data}
+              margin={{ top: 10, right: 16, left: 8, bottom: 4 }}
+              barCategoryGap="24%"
+            >
+              <CartesianGrid
+                strokeDasharray="3 3"
+                vertical={false}
+                stroke="var(--color-light-outline-variant)"
+                opacity={0.6}
+              />
+              <XAxis
+                dataKey="name"
+                tick={{
+                  fill: 'var(--color-light-on-surface-variant)',
+                  fontSize: 12,
+                  fontFamily: 'var(--font-label)',
+                }}
+                axisLine={{ stroke: 'var(--color-light-outline-variant)' }}
+                tickLine={false}
+              />
+              <YAxis
+                tickFormatter={(v: number) =>
+                  chamberChartUnit === 'kg'
+                    ? `${Math.round(v / 1000).toLocaleString('id-ID')}t`
+                    : v.toLocaleString('id-ID')
+                }
+                tick={{
+                  fill: 'var(--color-light-on-surface-variant)',
+                  fontSize: 12,
+                  fontFamily: 'var(--font-mono)',
+                }}
+                axisLine={false}
+                tickLine={false}
+                width={58}
+              />
+              <Tooltip
+                cursor={{ fill: 'var(--color-light-surface-container-low)', opacity: 0.7 }}
+                content={({ active, payload }) => {
+                  if (!active || !payload || payload.length === 0) return null;
+                  const row = payload[0]?.payload as
+                    | (typeof chamberCapacityChart.data)[number]
+                    | undefined;
+                  if (!row) return null;
+
+                  return (
+                    <div className="rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant px-3.5 py-2.5 shadow-md flex flex-col gap-1.5 min-w-[230px]">
+                      <div className="flex items-center justify-between gap-3 pb-1 border-b border-light-outline-variant">
+                        <span className="font-headline text-title-md text-light-on-surface">
+                          {row.name}
+                        </span>
+                        <span
+                          className={`font-mono text-label-sm tabular-nums ${
+                            row.occupancyPct >= 90
+                              ? 'text-light-error'
+                              : row.occupancyPct >= 75
+                              ? 'text-warning'
+                              : 'text-light-primary'
+                          }`}
+                        >
+                          {row.occupancyPct}%
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-4 font-body text-body-md">
+                        <span className="text-light-on-surface-variant">
+                          {t.dashboard.chamberChartUsed}:
+                        </span>
+                        <span className="font-mono text-mono-sm text-light-on-surface tabular-nums">
+                          {row.usedKg.toLocaleString('id-ID')} kg ({row.usedBoxesEq.toLocaleString('id-ID')} C48)
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-4 font-body text-body-md">
+                        <span className="text-light-on-surface-variant">
+                          {t.dashboard.chamberChartRemaining}:
+                        </span>
+                        <span className="font-mono text-mono-sm text-light-on-surface tabular-nums">
+                          {row.remainingKg.toLocaleString('id-ID')} kg ({row.remainingBoxesEq.toLocaleString('id-ID')} C48)
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-4 pt-1 border-t border-light-outline-variant/60 font-label text-label-sm">
+                        <span className="text-light-on-surface-variant">
+                          {t.dashboard.chamberChartMax}:
+                        </span>
+                        <span className="font-mono text-light-primary tabular-nums">
+                          {row.maxKg.toLocaleString('id-ID')} kg ({row.maxBoxes.toLocaleString('id-ID')} C48)
+                        </span>
+                      </div>
+                    </div>
+                  );
+                }}
+              />
+              <Bar
+                dataKey="usedValue"
+                stackId="chamberCap"
+                name={t.dashboard.chamberChartUsed}
+                radius={[0, 0, 4, 4]}
+                className={canBalance ? 'cursor-pointer' : undefined}
+                onClick={(barData) => {
+                  const payload = barData?.payload as
+                    | (typeof chamberCapacityChart.data)[number]
+                    | undefined;
+                  if (canBalance && payload) {
+                    if (onOpenSloc) onOpenSloc(payload.key, 'matrix');
+                    else onNavigate('saldo');
+                  }
+                }}
+              >
+                {chamberCapacityChart.data.map((entry) => (
+                  <Cell
+                    key={entry.key}
+                    fill={
+                      entry.occupancyPct >= 90
+                        ? 'var(--color-light-error)'
+                        : entry.occupancyPct >= 75
+                        ? 'var(--color-warning)'
+                        : 'var(--color-light-primary)'
+                    }
+                  />
+                ))}
+              </Bar>
+              <Bar
+                dataKey="remainingValue"
+                stackId="chamberCap"
+                name={t.dashboard.chamberChartRemaining}
+                fill="var(--color-light-surface-container-high)"
+                stroke="var(--color-light-outline-variant)"
+                strokeWidth={1}
+                radius={[4, 4, 0, 0]}
+                className={canBalance ? 'cursor-pointer' : undefined}
+                onClick={(barData) => {
+                  const payload = barData?.payload as
+                    | (typeof chamberCapacityChart.data)[number]
+                    | undefined;
+                  if (canBalance && payload) {
+                    if (onOpenSloc) onOpenSloc(payload.key, 'matrix');
+                    else onNavigate('saldo');
+                  }
+                }}
+              />
+            </BarChart>
+          </ResponsiveContainer>
         </div>
       </section>
 

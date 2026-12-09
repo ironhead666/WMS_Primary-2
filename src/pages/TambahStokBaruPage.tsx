@@ -40,11 +40,18 @@ import {
   SAMPLE_RECLAIM_UPLOAD_ROWS,
 } from '../utils/reclaimParser';
 
+import {
+  downloadDustTemplate,
+  ParsedDustUploadRow,
+  parseDustWorkbook,
+  SAMPLE_DUST_UPLOAD_ROWS,
+} from '../utils/dustParser';
+
 interface TambahStokBaruPageProps {
   onNavigate: (page: PageId) => void;
 }
 
-type TambahStokMode = 'manual' | 'excel-prod' | 'excel-reclaim';
+type TambahStokMode = 'manual' | 'excel-prod' | 'excel-reclaim' | 'excel-dust';
 
 export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
   const {
@@ -54,6 +61,7 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
     recordStockIn,
     bulkRecordProductionStockIn,
     bulkRecordReclaimStockIn,
+    bulkRecordDustStockIn,
     canViewPage,
     t,
   } = useWms();
@@ -465,6 +473,132 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
     }
   };
 
+  // --- Mode 4: Excel Upload Dust / Scrap (Dust Label Print -> 8000) ---
+  const dustFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [dustDestLoc, setDustDestLoc] = useState<StorageLocationCode>('8000');
+  const [dustDefaultWeight, setDustDefaultWeight] = useState('200');
+  const [dustSkipDup, setDustSkipDup] = useState(true);
+  const [dustFileName, setDustFileName] = useState('');
+  const [dustRows, setDustRows] = useState<ParsedDustUploadRow[]>([]);
+  const [dustFeedback, setDustFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+
+  const dustEvaluation = useMemo(() => {
+    const seen = new Set<string>();
+    const fallbackW = Number(dustDefaultWeight);
+    const validFallback = !Number.isNaN(fallbackW) && fallbackW > 0 ? fallbackW : 200;
+
+    let readyCount = 0;
+    let dupOrInvalidCount = 0;
+    let totalAddKg = 0;
+
+    const evaluated = dustRows.map((row) => {
+      const effectiveWeight = row.usedFallbackWeight ? validFallback : row.weight;
+      const dupKey = `${row.materialId}::${row.barcodeId.trim().toUpperCase()}`;
+      const isDup =
+        dustSkipDup &&
+        row.valid &&
+        (existingReclaimBarcodes.has(dupKey) || seen.has(dupKey));
+
+      if (row.valid && !isDup) {
+        seen.add(dupKey);
+        readyCount += 1;
+        totalAddKg = Number((totalAddKg + effectiveWeight).toFixed(2));
+      } else {
+        dupOrInvalidCount += 1;
+      }
+
+      const isNewItem = !registeredItemCodes.has(row.materialId);
+
+      return {
+        ...row,
+        weight: effectiveWeight,
+        isDup,
+        isNewItem,
+        willImport: row.valid && !isDup,
+      };
+    });
+
+    return {
+      rows: evaluated,
+      readyCount,
+      dupOrInvalidCount,
+      totalAddKg,
+    };
+  }, [
+    dustRows,
+    dustDefaultWeight,
+    dustSkipDup,
+    existingReclaimBarcodes,
+    registeredItemCodes,
+  ]);
+
+  const handleDustFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setDustFeedback(null);
+    try {
+      const buffer = await file.arrayBuffer();
+      const parsed = parseDustWorkbook(buffer, {
+        defaultWeight: Number(dustDefaultWeight) || 200,
+      });
+      if (parsed.length === 0) {
+        setDustRows([]);
+        setDustFileName('');
+        setDustFeedback({ ok: false, text: t.tambahStok.excelEmptyFileError });
+        return;
+      }
+      setDustRows(parsed);
+      setDustFileName(file.name);
+    } catch {
+      setDustFeedback({ ok: false, text: t.tambahStok.excelParseError });
+    }
+  };
+
+  const handleLoadDustSample = () => {
+    setDustFeedback(null);
+    setDustRows(SAMPLE_DUST_UPLOAD_ROWS);
+    setDustFileName('dust_label_print_sample_2026_03.xlsx');
+  };
+
+  const handleClearDustPreview = () => {
+    setDustRows([]);
+    setDustFileName('');
+    setDustFeedback(null);
+  };
+
+  const handleCommitDustStockIn = () => {
+    const importRows = dustEvaluation.rows
+      .filter((r) => r.willImport)
+      .map((r) => ({
+        barcodeId: r.barcodeId,
+        weight: r.weight,
+        unit: r.unit,
+        materialId: r.materialId,
+        materialName: r.materialName,
+        materialType: r.materialType,
+        packingDate: r.packingDate,
+        bestBeforeDate: r.bestBeforeDate,
+        location: dustDestLoc,
+      }));
+
+    const res = bulkRecordDustStockIn(
+      importRows,
+      dustFileName || 'dust_upload.xlsx',
+      dustDestLoc,
+      dustSkipDup
+    );
+    setDustFeedback({ ok: res.ok, text: res.message });
+    if (res.ok) {
+      setDustRows([]);
+      setDustFileName('');
+    }
+  };
+
   return (
     <>
       {/* Contextual Back Link + Page Header */}
@@ -545,6 +679,20 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
           >
             <RefreshCw className="w-4 h-4" aria-hidden="true" />
             <span>{t.tambahStok.tabExcelReclaim}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'excel-dust'}
+            onClick={() => setMode('excel-dust')}
+            className={`inline-flex items-center gap-gutter-xs px-4 py-2 rounded-sm font-label text-label-lg transition-colors duration-state-change whitespace-nowrap ${
+              mode === 'excel-dust'
+                ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+                : 'text-light-on-surface-variant hover:text-light-on-surface'
+            }`}
+          >
+            <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
+            <span>{t.tambahStok.tabExcelDust}</span>
           </button>
         </div>
       </div>
@@ -1236,7 +1384,7 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
             </>
           )}
         </section>
-      ) : (
+      ) : mode === 'excel-reclaim' ? (
         /* Mode 3: Excel Upload Reclaim Tobacco (WIP Template -> 8000) */
         <section className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-lg">
           <header className="flex flex-wrap items-start justify-between gap-gutter-md">
@@ -1550,6 +1698,297 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                       {t.tambahStok.reclaimCommitBtn(
                         reclaimEvaluation.readyCount,
                         reclaimEvaluation.totalAddKg.toLocaleString('id-ID')
+                      )}
+                    </span>
+                  </button>
+                </div>
+              </footer>
+            </>
+          )}
+        </section>
+      ) : (
+        /* Mode 4: Excel Upload Dust / Scrap (Dust Label Print -> 8000) */
+        <section className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-lg">
+          <header className="flex flex-wrap items-start justify-between gap-gutter-md">
+            <div className="flex flex-col gap-gutter-xs max-w-2xl">
+              <h3 className="font-headline text-headline-md text-light-on-surface">
+                {t.tambahStok.dustTitle}
+              </h3>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.tambahStok.dustSubtitle}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-gutter-sm">
+              <button
+                type="button"
+                onClick={downloadDustTemplate}
+                className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg hover:bg-light-surface-container-low transition-colors duration-state-change whitespace-nowrap"
+              >
+                <Download className="w-4 h-4" aria-hidden="true" />
+                <span>{t.tambahStok.dustDownloadTemplate}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleLoadDustSample}
+                className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-low text-light-primary border border-light-primary/25 font-label text-label-lg hover:bg-light-primary/10 transition-colors duration-state-change whitespace-nowrap"
+              >
+                <FlaskConical className="w-4 h-4" aria-hidden="true" />
+                <span>{t.tambahStok.dustLoadSample}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => dustFileInputRef.current?.click()}
+                className="inline-flex items-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors duration-state-change whitespace-nowrap"
+              >
+                <Upload className="w-4 h-4" aria-hidden="true" />
+                <span>{t.tambahStok.excelChooseFile}</span>
+              </button>
+              <input
+                ref={dustFileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={handleDustFileUpload}
+                className="hidden"
+              />
+            </div>
+          </header>
+
+          <div className="pt-gutter-md border-t border-light-outline-variant flex flex-col gap-gutter-md">
+            <p className="font-mono text-mono-sm text-light-on-surface-variant">
+              {t.tambahStok.dustDropHint}
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-md items-end">
+              <label className="flex flex-col gap-gutter-xs">
+                <span className="font-label text-label-lg text-light-on-surface">
+                  {t.tambahStok.reclaimDestLabel}
+                </span>
+                <select
+                  value={dustDestLoc}
+                  onChange={(e) =>
+                    setDustDestLoc(e.target.value as StorageLocationCode)
+                  }
+                  className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                >
+                  <option value="8000">{formatSlocLabel('8000')}</option>
+                  {CHAMBER_CODES.map((ch) => (
+                    <option key={ch} value={ch}>
+                      {formatSlocLabel(ch)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-gutter-xs">
+                <span className="font-label text-label-lg text-light-on-surface">
+                  {t.tambahStok.reclaimDefaultWeightLabel}
+                </span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={dustDefaultWeight}
+                  onChange={(e) => setDustDefaultWeight(e.target.value)}
+                  className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm tabular-nums focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                />
+              </label>
+
+              <label className="flex items-center gap-gutter-sm py-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={dustSkipDup}
+                  onChange={(e) => setDustSkipDup(e.target.checked)}
+                  className="w-4 h-4 rounded-sm border-light-outline text-light-primary focus:ring-light-primary"
+                />
+                <span className="font-body text-body-md text-light-on-surface">
+                  {t.tambahStok.reclaimSkipDuplicateLabel}
+                </span>
+              </label>
+            </div>
+          </div>
+
+          {dustFeedback && (
+            <div
+              role="status"
+              className={`rounded-DEFAULT border px-3 py-2.5 font-body text-body-md flex items-center gap-gutter-xs ${
+                dustFeedback.ok
+                  ? 'bg-success-container text-on-success-container border-success/20'
+                  : 'bg-light-error-container text-light-on-error-container border-light-error/20'
+              }`}
+            >
+              {dustFeedback.ok ? (
+                <CheckCircle2 className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+              ) : (
+                <AlertCircle className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+              )}
+              <span>{dustFeedback.text}</span>
+            </div>
+          )}
+
+          {dustRows.length === 0 ? (
+            <div className="py-12 px-4 text-center border-t border-light-outline-variant flex flex-col items-center gap-gutter-sm">
+              <FileSpreadsheet
+                className="w-8 h-8 text-light-on-surface-variant"
+                aria-hidden="true"
+              />
+              <p className="font-body text-body-md text-light-on-surface-variant max-w-xl">
+                {t.tambahStok.dustEmptyPreview}
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-gutter-md py-gutter-md border-y border-light-outline-variant">
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    {t.tambahStok.excelMetricTotal}
+                  </span>
+                  <span className="font-headline text-headline-md text-light-on-surface tabular-nums">
+                    {dustEvaluation.rows.length}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    {t.tambahStok.excelMetricReady}
+                  </span>
+                  <span className="font-headline text-headline-md text-success tabular-nums">
+                    {dustEvaluation.readyCount}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    {t.tambahStok.excelMetricDupSkipped}
+                  </span>
+                  <span className="font-headline text-headline-md text-warning tabular-nums">
+                    {dustEvaluation.dupOrInvalidCount}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    {t.tambahStok.excelMetricAddedKg}
+                  </span>
+                  <span className="font-headline text-headline-md text-light-primary tabular-nums">
+                    +{dustEvaluation.totalAddKg.toLocaleString('id-ID')} kg
+                  </span>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto max-h-96 overflow-y-auto">
+                <table className="w-full border-collapse text-left">
+                  <thead className="sticky top-0 bg-light-surface-container-low z-10">
+                    <tr className="border-y border-light-outline-variant">
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.excelColRow}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.dustColBarcode}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.dustColMaterial}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.dustColType}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.dustColDates}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                        {t.tambahStok.dustColWeight}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.excelColStatus}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                    {dustEvaluation.rows.map((row, idx) => {
+                      const statusText = !row.valid
+                        ? `${t.tambahStok.excelStatusInvalid}${
+                            row.errorReason ? ` (${row.errorReason})` : ''
+                          }`
+                        : row.isDup
+                        ? t.tambahStok.dustDupStatus
+                        : row.isNewItem
+                        ? t.tambahStok.excelStatusNewItem
+                        : t.tambahStok.excelStatusReady;
+
+                      const statusClass = !row.valid
+                        ? 'text-light-error'
+                        : row.isDup
+                        ? 'text-warning'
+                        : row.isNewItem
+                        ? 'text-light-primary'
+                        : 'text-success';
+
+                      return (
+                        <tr
+                          key={`${row.rowNumber}-${row.barcodeId}-${idx}`}
+                          className={`hover:bg-light-surface-container-low/50 ${
+                            !row.willImport ? 'opacity-60' : ''
+                          }`}
+                        >
+                          <td className="px-3 py-2 font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                            {idx + 1}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-mono-sm text-light-primary whitespace-nowrap">
+                            {row.barcodeId || '-'}
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="font-mono text-mono-sm text-light-on-surface">
+                              {row.materialId || '-'}
+                            </div>
+                            <div className="text-label-sm text-light-on-surface-variant">
+                              {row.materialName || '-'}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 font-mono text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                            {row.materialType || 'SCRAP'} · {row.unit || 'kg'}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-label-sm text-light-on-surface-variant whitespace-nowrap tabular-nums">
+                            <div>{row.packingDate || '-'}</div>
+                            <div>{row.bestBeforeDate || '-'}</div>
+                          </td>
+                          <td className="px-3 py-2 font-mono text-mono-sm tabular-nums text-right whitespace-nowrap">
+                            {row.weight.toLocaleString('id-ID')} kg
+                          </td>
+                          <td className={`px-3 py-2 font-label text-label-sm whitespace-nowrap ${statusClass}`}>
+                            {statusText}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <footer className="pt-gutter-sm border-t border-light-outline-variant flex flex-wrap items-center justify-between gap-gutter-sm">
+                <span className="font-mono text-mono-sm text-light-on-surface-variant">
+                  {dustFileName}
+                </span>
+
+                <div className="flex flex-wrap items-center gap-gutter-sm">
+                  <button
+                    type="button"
+                    onClick={handleClearDustPreview}
+                    className="inline-flex items-center gap-gutter-xs px-4 py-2.5 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg hover:bg-light-surface-container-low transition-colors duration-state-change whitespace-nowrap"
+                  >
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
+                    <span>{t.tambahStok.excelClearRows}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={dustEvaluation.readyCount === 0}
+                    onClick={handleCommitDustStockIn}
+                    className="inline-flex items-center gap-gutter-sm px-5 py-2.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container disabled:opacity-45 disabled:cursor-not-allowed transition-colors duration-state-change whitespace-nowrap"
+                  >
+                    <PlusSquare className="w-[18px] h-[18px]" aria-hidden="true" />
+                    <span>
+                      {t.tambahStok.dustCommitBtn(
+                        dustEvaluation.readyCount,
+                        dustEvaluation.totalAddKg.toLocaleString('id-ID')
                       )}
                     </span>
                   </button>

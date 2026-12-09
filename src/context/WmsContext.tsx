@@ -6,6 +6,7 @@ import {
   INITIAL_GRADES,
   INITIAL_ITEMS,
   INITIAL_REFERENCES,
+  INITIAL_REVISION_REQUESTS,
   INITIAL_ROLE_PERMISSIONS,
   INITIAL_TRANSACTIONS,
   INITIAL_USERS,
@@ -16,9 +17,12 @@ import { Language, TRANSLATIONS, Translations } from '../i18n/translations';
 import {
   AlertSettings,
   AuditLogEntry,
+  BulkDustStockInRow,
   BulkProductionStockInRow,
   BulkReclaimStockInRow,
   CutragBomNode,
+  DustMetadata,
+  DustStockOutCarton,
   GuiTheme,
   MasterGrade,
   PageId,
@@ -26,8 +30,11 @@ import {
   ReclaimMetadata,
   ReferenceMaps,
   ReferenceType,
+  RevisionKind,
+  RevisionRequest,
   RoleViewPermissions,
   StockItem,
+  StockOutPurpose,
   StockTransaction,
   StorageLocationCode,
   TransactionType,
@@ -38,6 +45,7 @@ import {
   WasteRecord,
 } from '../types/wms';
 import { extractCartonFromReclaimBarcode } from '../utils/reclaimParser';
+import { addMonthsIso, extractBoxSeqFromDustBarcode } from '../utils/dustParser';
 import {
   CHAMBER_CAPACITIES,
   computeAllChamberOccupancy,
@@ -64,6 +72,18 @@ interface WmsState {
   wasteRecords: WasteRecord[];
   wasteBoms: WasteBomEntry[];
   bomHierarchy: CutragBomNode[];
+  revisionRequests: RevisionRequest[];
+}
+
+interface SubmitRevisionInput {
+  txId: number;
+  kind: RevisionKind;
+  reason: string;
+  proposedQty?: number;
+  proposedBatchNo?: string;
+  proposedLotId?: string;
+  proposedDocRef?: string;
+  proposedNote?: string;
 }
 
 interface ActionResult {
@@ -87,7 +107,10 @@ interface RecordTransactionInput {
   ajuNo?: string;
   note?: string;
   allowDuplicateCarton?: boolean;
+  outflowPurpose?: StockOutPurpose;
+  docRef?: string;
   reclaimMeta?: ReclaimMetadata;
+  dustMeta?: DustMetadata;
 }
 
 interface RecordStockInInput {
@@ -148,7 +171,30 @@ interface WmsContextValue extends WmsState {
     cartons: ReclaimDispatchCarton[],
     lineNote: string
   ) => ActionResult;
+  bulkRecordDustStockIn: (
+    rows: BulkDustStockInRow[],
+    sourceFile: string,
+    toLocation?: StorageLocationCode,
+    skipDuplicates?: boolean
+  ) => ActionResult;
+  bulkStockOutDustCartons: (
+    cartons: DustStockOutCarton[],
+    purpose: StockOutPurpose,
+    docRef: string,
+    note: string
+  ) => ActionResult;
   reverseTransaction: (txId: number, reason: string) => ActionResult;
+  submitRevisionRequest: (input: SubmitRevisionInput) => ActionResult;
+  reviewRevisionRequest: (
+    revId: number,
+    approve: boolean,
+    managerNote: string
+  ) => ActionResult;
+  executeRevisionRequest: (
+    revId: number,
+    approve: boolean,
+    adminNote: string
+  ) => ActionResult;
   upsertItem: (code: string, name: string, category: string) => ActionResult;
   bulkUpsertItems: (rows: BulkItemRow[]) => ActionResult;
   upsertGrade: (
@@ -195,7 +241,25 @@ function normalizeRolePermissions(
       manual: raw?.OPERATOR?.manual ?? true,
       setting: false,
     },
+    MANAGER: {
+      ...INITIAL_ROLE_PERMISSIONS.MANAGER,
+      ...(raw?.MANAGER ?? {}),
+      manual: raw?.MANAGER?.manual ?? true,
+      setting: false,
+    },
+    VIEWER: {
+      ...INITIAL_ROLE_PERMISSIONS.VIEWER,
+      ...(raw?.VIEWER ?? {}),
+      setting: false,
+    },
   };
+}
+
+function mergeSeedUsers(stored?: User[]): User[] {
+  if (!Array.isArray(stored) || stored.length === 0) return INITIAL_USERS;
+  const existingNames = new Set(stored.map((u) => u.username.toLowerCase()));
+  const missing = INITIAL_USERS.filter((u) => !existingNames.has(u.username.toLowerCase()));
+  return [...stored, ...missing];
 }
 
 function mapPageToPermissionKey(page: PageId): ViewPermissionKey {
@@ -256,6 +320,10 @@ function mergeInitialDocMetadata(txs: StockTransaction[]): StockTransaction[] {
       transferQty: tx.transferQty ?? seed.transferQty,
       poNo: tx.poNo ?? seed.poNo,
       ajuNo: tx.ajuNo ?? seed.ajuNo,
+      outflowPurpose: tx.outflowPurpose ?? seed.outflowPurpose,
+      docRef: tx.docRef ?? seed.docRef,
+      reclaimMeta: tx.reclaimMeta ?? seed.reclaimMeta,
+      dustMeta: tx.dustMeta ?? seed.dustMeta,
       cropYear: derivedCropYear,
     };
   });
@@ -308,6 +376,9 @@ function loadInitialState(): WmsState {
         const hasChamber6Seed = parsed.transactions.some(
           (tx) => tx.toLocation === 'CHAMBER_6'
         );
+        const hasDustAndSalesSeed =
+          parsed.items.some((i) => i.code === '1000053817') &&
+          parsed.items.some((i) => i.code === '1000051968');
         const storedWaste = parsed.wasteRecords ?? [];
         const isOldAutoSeed =
           storedWaste.length === 0 ||
@@ -341,7 +412,7 @@ function loadInitialState(): WmsState {
           const customTxs = parsed.transactions.filter((tx) => tx.id > 600);
           return {
             currentUser: parsed.currentUser ?? null,
-            users: parsed.users ?? INITIAL_USERS,
+            users: mergeSeedUsers(parsed.users),
             items: INITIAL_ITEMS,
             grades: INITIAL_GRADES,
             references: mergeInitialReferences(parsed.references),
@@ -352,22 +423,48 @@ function loadInitialState(): WmsState {
             wasteRecords: isOldAutoSeed ? INITIAL_WASTE_RECORDS : storedWaste,
             wasteBoms: resolvedWasteBoms,
             bomHierarchy: resolvedHierarchy,
+            revisionRequests: Array.isArray(parsed.revisionRequests)
+              ? parsed.revisionRequests
+              : INITIAL_REVISION_REQUESTS,
           };
+        }
+
+        const mergedItems = mergeSeedItems(parsed.items);
+        const mergedGrades = mergeSeedGrades(parsed.grades ?? INITIAL_GRADES);
+        const mergedTransactions = mergeSeedTransactions(parsed.transactions);
+        if (!hasDustAndSalesSeed) {
+          // Ensure newly seeded Dust & Semi-Product Sales items stay in sync with their seed stock
+          const existingItems = parsed.items ?? [];
+          const newSeedMap = new Map(
+            INITIAL_ITEMS.filter((i) => !existingItems.some((p) => p.code === i.code)).map((i) => [
+              i.code,
+              i,
+            ])
+          );
+          for (let idx = 0; idx < mergedItems.length; idx += 1) {
+            const seedItem = newSeedMap.get(mergedItems[idx].code);
+            if (seedItem) {
+              mergedItems[idx] = seedItem;
+            }
+          }
         }
 
         return {
           currentUser: parsed.currentUser ?? null,
-          users: parsed.users ?? INITIAL_USERS,
-          items: mergeSeedItems(parsed.items),
-          grades: mergeSeedGrades(parsed.grades ?? INITIAL_GRADES),
+          users: mergeSeedUsers(parsed.users),
+          items: mergedItems,
+          grades: mergedGrades,
           references: mergeInitialReferences(parsed.references),
-          transactions: mergeSeedTransactions(parsed.transactions),
+          transactions: mergedTransactions,
           auditLogs: parsed.auditLogs ?? INITIAL_AUDIT_LOGS,
           alertSettings: parsed.alertSettings ?? INITIAL_ALERT_SETTINGS,
           rolePermissions: normalizeRolePermissions(parsed.rolePermissions),
           wasteRecords: isOldAutoSeed ? INITIAL_WASTE_RECORDS : storedWaste,
           wasteBoms: resolvedWasteBoms,
           bomHierarchy: resolvedHierarchy,
+          revisionRequests: Array.isArray(parsed.revisionRequests)
+            ? parsed.revisionRequests
+            : INITIAL_REVISION_REQUESTS,
         };
       }
     }
@@ -387,6 +484,7 @@ function loadInitialState(): WmsState {
     wasteRecords: INITIAL_WASTE_RECORDS,
     wasteBoms: INITIAL_WASTE_BOM,
     bomHierarchy: INITIAL_BOM_HIERARCHY,
+    revisionRequests: INITIAL_REVISION_REQUESTS,
   };
 }
 
@@ -495,6 +593,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const user = state.currentUser;
     if (!user) {
       return { ok: false, message: t.messages.sessionExpired };
+    }
+    if (user.role === 'VIEWER') {
+      return { ok: false, message: t.messages.readOnlyBlocked };
     }
 
     const isAdjust = input.type === 'ADJUST_ADD' || input.type === 'ADJUST_SUB';
@@ -611,18 +712,37 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       };
     }
 
-    if (input.type === 'MOVE_TO_PRODUCTION' && resolvedFromLoc === '8000') {
-      const avail8000 = slocBalances.warehouse8000;
-      if (avail8000 < input.qty) {
-        return {
-          ok: false,
-          message: t.messages.insufficientSlocStock(
-            formatSlocLabel('8000'),
-            item.name,
-            avail8000.toLocaleString('id-ID'),
-            input.qty.toLocaleString('id-ID')
-          ),
-        };
+    if (
+      input.type === 'MOVE_TO_PRODUCTION' ||
+      input.type === 'STOCK_OUT' ||
+      input.type === 'ADJUST_SUB'
+    ) {
+      if (resolvedFromLoc === '8000') {
+        const avail8000 = slocBalances.warehouse8000;
+        if (avail8000 < input.qty) {
+          return {
+            ok: false,
+            message: t.messages.insufficientSlocStock(
+              formatSlocLabel('8000'),
+              item.name,
+              avail8000.toLocaleString('id-ID'),
+              input.qty.toLocaleString('id-ID')
+            ),
+          };
+        }
+      } else if (isChamberCode(resolvedFromLoc)) {
+        const availChamber = slocBalances.chambers[resolvedFromLoc] ?? 0;
+        if (availChamber < input.qty) {
+          return {
+            ok: false,
+            message: t.messages.insufficientSlocStock(
+              formatSlocLabel(resolvedFromLoc),
+              item.name,
+              availChamber.toLocaleString('id-ID'),
+              input.qty.toLocaleString('id-ID')
+            ),
+          };
+        }
       }
     }
 
@@ -720,7 +840,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         (isTransfer && resolvedFromLoc
           ? `${formatSlocLabel(resolvedFromLoc)} → ${formatSlocLabel('8000')}`
           : '-'),
+      outflowPurpose: input.type === 'STOCK_OUT' ? input.outflowPurpose : undefined,
+      docRef: input.docRef?.trim() || undefined,
       reclaimMeta: input.reclaimMeta,
+      dustMeta: input.dustMeta,
     };
 
     const slocDetail =
@@ -728,6 +851,13 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         ? ` | ${formatSlocLabel(resolvedFromLoc)} -> ${formatSlocLabel(resolvedToLoc)}`
         : resolvedToLoc
         ? ` | SLOC: ${formatSlocLabel(resolvedToLoc)}`
+        : resolvedFromLoc
+        ? ` | SLOC: ${formatSlocLabel(resolvedFromLoc)}`
+        : '';
+
+    const purposeDetail =
+      input.type === 'STOCK_OUT' && input.outflowPurpose
+        ? ` | Purpose: ${input.outflowPurpose}${input.docRef?.trim() ? ` (${input.docRef.trim()})` : ''}`
         : '';
 
     const newAudit: AuditLogEntry = {
@@ -736,7 +866,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       user: user.username,
       action: 'CREATE_TXN',
       target: `stock_transactions (#${nextTxId})`,
-      detail: `${input.type} | Item: ${item.code}${slocDetail}${cleanCropYear ? ` | CY: ${cleanCropYear}` : ''}${resolvedBatchNo ? ` | Batch: ${resolvedBatchNo}` : ''}${resolvedLotId ? ` | Lot: ${resolvedLotId}` : ''} | Qty: ${input.qty} | Saldo: ${beforeStock} -> ${afterStock}`,
+      detail: `${input.type}${purposeDetail} | Item: ${item.code}${slocDetail}${cleanCropYear ? ` | CY: ${cleanCropYear}` : ''}${resolvedBatchNo ? ` | Batch: ${resolvedBatchNo}` : ''}${resolvedLotId ? ` | Lot: ${resolvedLotId}` : ''} | Qty: ${input.qty} | Saldo: ${beforeStock} -> ${afterStock}`,
     };
 
     setState((prev) => ({
@@ -793,6 +923,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const user = state.currentUser;
     if (!user) {
       return { ok: false, message: t.messages.sessionExpired };
+    }
+    if (user.role === 'VIEWER') {
+      return { ok: false, message: t.messages.readOnlyBlocked };
     }
 
     const existingLotSet = new Set<string>();
@@ -944,6 +1077,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const user = state.currentUser;
     if (!user) {
       return { ok: false, message: t.messages.sessionExpired };
+    }
+    if (user.role === 'VIEWER') {
+      return { ok: false, message: t.messages.readOnlyBlocked };
     }
 
     const existingBarcodeSet = new Set<string>();
@@ -1110,6 +1246,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     if (!user) {
       return { ok: false, message: t.messages.sessionExpired };
     }
+    if (user.role === 'VIEWER') {
+      return { ok: false, message: t.messages.readOnlyBlocked };
+    }
     if (cartons.length === 0) {
       return { ok: false, message: t.messages.qtyPositiveRequired };
     }
@@ -1237,6 +1376,317 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       message: t.messages.reclaimDispatchSaved(
         cartons.length,
         totalMovedKg.toLocaleString('id-ID')
+      ),
+    };
+  };
+
+  const bulkRecordDustStockIn = (
+    rows: BulkDustStockInRow[],
+    sourceFile: string,
+    toLocation: StorageLocationCode = '8000',
+    skipDuplicates = true
+  ): ActionResult => {
+    const user = state.currentUser;
+    if (!user) {
+      return { ok: false, message: t.messages.sessionExpired };
+    }
+    if (user.role === 'VIEWER') {
+      return { ok: false, message: t.messages.readOnlyBlocked };
+    }
+
+    const existingBarcodeSet = new Set<string>();
+    for (const tx of state.transactions) {
+      if (tx.reversed || tx.type !== 'STOCK_IN') continue;
+      const b = tx.barcode.trim().toUpperCase();
+      if (b && b !== '-') {
+        existingBarcodeSet.add(`${tx.itemCode}::${b}`);
+      }
+    }
+
+    const nextItems = [...state.items];
+    const itemMap = new Map<string, StockItem>();
+    nextItems.forEach((item) => itemMap.set(item.code, { ...item }));
+
+    let nextTxId = Math.max(600, state.transactions[0]?.id ?? 600) + 1;
+    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+
+    const newTxs: StockTransaction[] = [];
+    let addedCount = 0;
+    let skippedCount = 0;
+    let newItemsCount = 0;
+    let totalAddedKg = 0;
+    const seenInUpload = new Set<string>();
+    const destLoc = toLocation === '7100' ? '8000' : toLocation;
+
+    for (const row of rows) {
+      const barcodeId = row.barcodeId.trim().toUpperCase();
+      const materialId = row.materialId.trim();
+      const materialName = row.materialName.trim();
+      const qty = Number(row.weight);
+
+      if (!barcodeId || !materialId || !materialName || !qty || Number.isNaN(qty) || qty <= 0) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const dupKey = `${materialId}::${barcodeId}`;
+      if (skipDuplicates && (existingBarcodeSet.has(dupKey) || seenInUpload.has(dupKey))) {
+        skippedCount += 1;
+        continue;
+      }
+      seenInUpload.add(dupKey);
+
+      let item = itemMap.get(materialId);
+      if (!item) {
+        newItemsCount += 1;
+        item = {
+          code: materialId,
+          name: materialName,
+          category: 'DUST',
+          grade: 'DST',
+          stock: 0,
+          minThreshold: 200,
+          qtyRule: 'Barcode Dust 29-Digit (SCRAP 200 kg)',
+        };
+        itemMap.set(materialId, item);
+      }
+
+      const beforeStock = item.stock;
+      const afterStock = Number((beforeStock + qty).toFixed(2));
+      item.stock = afterStock;
+
+      const boxSeq = extractBoxSeqFromDustBarcode(barcodeId);
+      const packCompact = (row.packingDate || '').replace(/-/g, '').slice(2, 8) || '260302';
+      const lotId = `DST-${packCompact}-${boxSeq}`;
+      const txTime =
+        row.packingDate && /^\d{4}-\d{2}-\d{2}$/.test(row.packingDate.trim())
+          ? `${row.packingDate.trim()} 08:00`
+          : formatNowTimestamp();
+
+      newTxs.push({
+        id: nextTxId++,
+        time: txTime,
+        type: 'STOCK_IN',
+        itemCode: materialId,
+        itemName: item.name,
+        qtyDelta: Number(qty.toFixed(2)),
+        beforeStock,
+        afterStock,
+        toLocation: destLoc,
+        barcode: barcodeId,
+        batchNo: row.packingDate || undefined,
+        lotId,
+        cartonNo: boxSeq,
+        gradeCode: item.grade,
+        operator: user.username,
+        note: `Dust Label Print In (${destLoc}) · ${row.materialType || 'SCRAP'} ${materialId}`,
+        dustMeta: {
+          unit: row.unit || 'kg',
+          materialType: row.materialType || 'SCRAP',
+          packingDate: row.packingDate || undefined,
+          bestBeforeDate: row.bestBeforeDate || addMonthsIso(row.packingDate, 6) || undefined,
+        },
+      });
+
+      addedCount += 1;
+      totalAddedKg = Number((totalAddedKg + qty).toFixed(2));
+    }
+
+    if (addedCount === 0) {
+      return {
+        ok: false,
+        message: t.messages.bulkDustStockSaved(0, skippedCount, '0', 0),
+      };
+    }
+
+    const updatedItems = Array.from(itemMap.values());
+    const timestamp = formatNowTimestamp();
+    const auditEntry: AuditLogEntry = {
+      id: nextAuditId,
+      time: timestamp,
+      user: user.username,
+      action: 'BULK_DUST_STOCK_IN',
+      target: `stock_transactions (${sourceFile})`,
+      detail: `Excel Dust Stock In (${formatSlocLabel(destLoc)}): +${addedCount} box (${totalAddedKg.toLocaleString(
+        'id-ID'
+      )} kg), ${newItemsCount} new SAP items, ${skippedCount} skipped`,
+    };
+
+    const mergedTxs = [...newTxs.reverse(), ...state.transactions].sort((a, b) => {
+      const cmp = b.time.localeCompare(a.time);
+      return cmp !== 0 ? cmp : b.id - a.id;
+    });
+
+    setState((prev) => ({
+      ...prev,
+      items: updatedItems,
+      transactions: mergedTxs,
+      auditLogs: [auditEntry, ...prev.auditLogs],
+    }));
+
+    return {
+      ok: true,
+      message: t.messages.bulkDustStockSaved(
+        addedCount,
+        skippedCount,
+        totalAddedKg.toLocaleString('id-ID'),
+        newItemsCount
+      ),
+    };
+  };
+
+  const bulkStockOutDustCartons = (
+    cartons: DustStockOutCarton[],
+    purpose: StockOutPurpose,
+    docRef: string,
+    note: string
+  ): ActionResult => {
+    const user = state.currentUser;
+    if (!user) {
+      return { ok: false, message: t.messages.sessionExpired };
+    }
+    if (user.role === 'VIEWER') {
+      return { ok: false, message: t.messages.readOnlyBlocked };
+    }
+    if (cartons.length === 0) {
+      return { ok: false, message: t.messages.qtyPositiveRequired };
+    }
+
+    const alreadyOut = new Set<string>();
+    for (const tx of state.transactions) {
+      if (tx.reversed) continue;
+      if (tx.type === 'STOCK_OUT' || tx.type === 'MOVE_TO_PRODUCTION') {
+        const b = tx.barcode.trim().toUpperCase();
+        if (b && b !== '-') alreadyOut.add(b);
+      }
+    }
+
+    const itemMap = new Map<string, StockItem>();
+    state.items.forEach((item) => itemMap.set(item.code, { ...item }));
+
+    const requestedByCode = new Map<string, number>();
+    for (const c of cartons) {
+      const bKey = c.barcodeId.trim().toUpperCase();
+      if (alreadyOut.has(bKey)) {
+        return {
+          ok: false,
+          message: t.messages.dustAlreadyOut(c.barcodeId),
+        };
+      }
+      requestedByCode.set(
+        c.materialId,
+        Number(((requestedByCode.get(c.materialId) ?? 0) + c.qty).toFixed(2))
+      );
+    }
+
+    for (const [code, reqQty] of requestedByCode.entries()) {
+      const item = itemMap.get(code);
+      if (!item) {
+        return { ok: false, message: t.messages.itemNotFound };
+      }
+      const sloc = computeSlocBalances(state.transactions, code, item.stock);
+      if (sloc.warehouse8000 < reqQty) {
+        return {
+          ok: false,
+          message: t.messages.insufficientSlocStock(
+            formatSlocLabel('8000'),
+            item.name,
+            sloc.warehouse8000.toLocaleString('id-ID'),
+            reqQty.toLocaleString('id-ID')
+          ),
+        };
+      }
+      const afterStock = Number((item.stock - reqQty).toFixed(2));
+      if (
+        state.alertSettings.blockCriticalStockOut &&
+        user.role !== 'ADMIN' &&
+        computeStockStatus(afterStock, item.minThreshold) === 'Kritis'
+      ) {
+        return {
+          ok: false,
+          message: t.messages.blockedCritical(
+            afterStock.toLocaleString('id-ID'),
+            item.minThreshold.toLocaleString('id-ID')
+          ),
+        };
+      }
+    }
+
+    const timestamp = formatNowTimestamp();
+    let nextTxId = Math.max(600, state.transactions[0]?.id ?? 600) + 1;
+    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const cleanDoc = docRef.trim();
+    const cleanNote =
+      note.trim() ||
+      `${purpose === 'SALES' ? 'Sales Dust' : purpose === 'DISPOSE' ? 'Dispose Dust' : 'Outflow Dust'}${
+        cleanDoc ? ` (${cleanDoc})` : ''
+      }`;
+    const newTxs: StockTransaction[] = [];
+    let totalOutKg = 0;
+
+    for (const c of cartons) {
+      const item = itemMap.get(c.materialId)!;
+      const beforeStock = item.stock;
+      const afterStock = Number((beforeStock - c.qty).toFixed(2));
+      item.stock = afterStock;
+      totalOutKg = Number((totalOutKg + c.qty).toFixed(2));
+
+      const bKey = c.barcodeId.trim().toUpperCase();
+      const boxSeq = extractBoxSeqFromDustBarcode(bKey);
+      const packCompact = (c.packingDate || '').replace(/-/g, '').slice(2, 8) || '260302';
+
+      newTxs.push({
+        id: nextTxId++,
+        time: timestamp,
+        type: 'STOCK_OUT',
+        itemCode: item.code,
+        itemName: item.name,
+        qtyDelta: -Number(c.qty.toFixed(2)),
+        beforeStock,
+        afterStock,
+        fromLocation: '8000',
+        barcode: bKey,
+        batchNo: c.packingDate || undefined,
+        lotId: `DST-${packCompact}-${boxSeq}`,
+        cartonNo: boxSeq,
+        gradeCode: item.grade,
+        operator: user.username,
+        outflowPurpose: purpose,
+        docRef: cleanDoc || undefined,
+        note: cleanNote,
+        dustMeta: c.dustMeta,
+      });
+    }
+
+    const auditEntry: AuditLogEntry = {
+      id: nextAuditId,
+      time: timestamp,
+      user: user.username,
+      action: 'STOCK_OUT_DUST_CARTONS',
+      target: `stock_transactions (${cartons.length} box)`,
+      detail: `Dust Stock Out (${purpose}): ${cartons.length} box (${totalOutKg.toLocaleString(
+        'id-ID'
+      )} kg)${cleanDoc ? ` | Doc: ${cleanDoc}` : ''} | ${cleanNote}`,
+    };
+
+    const mergedTxs = [...newTxs.reverse(), ...state.transactions].sort((a, b) => {
+      const cmp = b.time.localeCompare(a.time);
+      return cmp !== 0 ? cmp : b.id - a.id;
+    });
+
+    setState((prev) => ({
+      ...prev,
+      items: Array.from(itemMap.values()),
+      transactions: mergedTxs,
+      auditLogs: [auditEntry, ...prev.auditLogs],
+    }));
+
+    return {
+      ok: true,
+      message: t.messages.dustOutSaved(
+        cartons.length,
+        totalOutKg.toLocaleString('id-ID'),
+        purpose
       ),
     };
   };
@@ -1413,6 +1863,541 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     return {
       ok: true,
       message: t.messages.voidRecorded(targetTx.id, nextTxId),
+    };
+  };
+
+  const submitRevisionRequest = (input: SubmitRevisionInput): ActionResult => {
+    const user = state.currentUser;
+    if (!user) {
+      return { ok: false, message: t.messages.sessionExpired };
+    }
+    if (user.role === 'VIEWER') {
+      return { ok: false, message: t.messages.readOnlyBlocked };
+    }
+    const cleanReason = input.reason.trim();
+    if (!cleanReason) {
+      return { ok: false, message: t.messages.revisionReasonRequired };
+    }
+
+    const targetTx = state.transactions.find((tx) => tx.id === input.txId);
+    if (!targetTx) {
+      return { ok: false, message: t.messages.voidTxNotFound };
+    }
+    if (targetTx.reversed) {
+      return { ok: false, message: t.messages.voidAlreadyReversed(targetTx.id) };
+    }
+
+    const duplicatePending = state.revisionRequests.find(
+      (r) =>
+        r.txId === targetTx.id &&
+        (r.status === 'PENDING_MANAGER' || r.status === 'APPROVED_FOR_ADMIN')
+    );
+    if (duplicatePending) {
+      return {
+        ok: false,
+        message: t.messages.revisionAlreadyActive(duplicatePending.code, targetTx.id),
+      };
+    }
+
+    const origAbsQty =
+      targetTx.type === 'TRANSFER_WAREHOUSE'
+        ? Math.abs(targetTx.transferQty ?? targetTx.qtyDelta)
+        : Math.abs(targetTx.qtyDelta);
+
+    if (input.kind === 'QTY_REVISION') {
+      const pQty = Number(input.proposedQty ?? 0);
+      if (!pQty || Number.isNaN(pQty) || pQty <= 0) {
+        return { ok: false, message: t.messages.qtyPositiveRequired };
+      }
+    }
+
+    const nextId = (state.revisionRequests[0]?.id ?? 0) + 1;
+    const revCode = `REV-${String(nextId).padStart(3, '0')}`;
+    const timestamp = formatNowTimestamp();
+    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+
+    const req: RevisionRequest = {
+      id: nextId,
+      code: revCode,
+      txId: targetTx.id,
+      kind: input.kind,
+      status: 'PENDING_MANAGER',
+      requestedBy: user.username,
+      requestedAt: timestamp,
+      reason: cleanReason,
+      originalQty: origAbsQty,
+      originalQtyDelta: targetTx.qtyDelta,
+      originalBatchNo: targetTx.batchNo,
+      originalLotId: targetTx.lotId,
+      originalDocRef: targetTx.docRef,
+      originalNote: targetTx.note,
+      proposedQty:
+        input.kind === 'QTY_REVISION'
+          ? Number(Number(input.proposedQty ?? origAbsQty).toFixed(2))
+          : origAbsQty,
+      proposedBatchNo:
+        input.kind !== 'VOID_REVERSAL'
+          ? input.proposedBatchNo?.trim() || targetTx.batchNo
+          : targetTx.batchNo,
+      proposedLotId:
+        input.kind !== 'VOID_REVERSAL'
+          ? input.proposedLotId?.trim() || targetTx.lotId
+          : targetTx.lotId,
+      proposedDocRef:
+        input.kind !== 'VOID_REVERSAL'
+          ? input.proposedDocRef?.trim() || targetTx.docRef
+          : targetTx.docRef,
+      proposedNote:
+        input.kind !== 'VOID_REVERSAL'
+          ? input.proposedNote?.trim() || targetTx.note
+          : targetTx.note,
+    };
+
+    const auditEntry: AuditLogEntry = {
+      id: nextAuditId,
+      time: timestamp,
+      user: user.username,
+      action: 'SUBMIT_REVISION_REQUEST',
+      target: `${revCode} (Tx #${targetTx.id})`,
+      detail: `${input.kind} on ${targetTx.itemCode} | Reason: ${cleanReason}`,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      revisionRequests: [req, ...prev.revisionRequests],
+      auditLogs: [auditEntry, ...prev.auditLogs],
+    }));
+
+    return {
+      ok: true,
+      message: t.messages.revisionSubmitted(revCode, targetTx.id),
+    };
+  };
+
+  const reviewRevisionRequest = (
+    revId: number,
+    approve: boolean,
+    managerNote: string
+  ): ActionResult => {
+    const user = state.currentUser;
+    if (!user) {
+      return { ok: false, message: t.messages.sessionExpired };
+    }
+    if (user.role !== 'MANAGER') {
+      return { ok: false, message: t.messages.revisionManagerOnly };
+    }
+
+    const rev = state.revisionRequests.find((r) => r.id === revId);
+    if (!rev || rev.status !== 'PENDING_MANAGER') {
+      return { ok: false, message: t.messages.revisionNotPending };
+    }
+
+    const cleanNote = managerNote.trim();
+    if (!approve && !cleanNote) {
+      return { ok: false, message: t.messages.revisionNoteRequired };
+    }
+
+    const timestamp = formatNowTimestamp();
+    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextStatus = approve ? 'APPROVED_FOR_ADMIN' : 'REJECTED_BY_MANAGER';
+
+    const auditEntry: AuditLogEntry = {
+      id: nextAuditId,
+      time: timestamp,
+      user: user.username,
+      action: approve ? 'MANAGER_APPROVE_REVISION' : 'MANAGER_REJECT_REVISION',
+      target: `${rev.code} (Tx #${rev.txId})`,
+      detail: `${approve ? 'Approved for Admin execution' : 'Rejected by Manager'}${
+        cleanNote ? ` | Note: ${cleanNote}` : ''
+      }`,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      revisionRequests: prev.revisionRequests.map((r) =>
+        r.id === revId
+          ? {
+              ...r,
+              status: nextStatus,
+              checkedByManager: user.username,
+              checkedAt: timestamp,
+              managerNote:
+                cleanNote ||
+                (approve ? 'Dicek & disetujui Manager untuk eksekusi ADMIN.' : ''),
+            }
+          : r
+      ),
+      auditLogs: [auditEntry, ...prev.auditLogs],
+    }));
+
+    return {
+      ok: true,
+      message: approve
+        ? t.messages.revisionApprovedManager(rev.code)
+        : t.messages.revisionRejectedManager(rev.code),
+    };
+  };
+
+  const executeRevisionRequest = (
+    revId: number,
+    approve: boolean,
+    adminNote: string
+  ): ActionResult => {
+    const user = state.currentUser;
+    if (!user) {
+      return { ok: false, message: t.messages.sessionExpired };
+    }
+    if (user.role !== 'ADMIN') {
+      return { ok: false, message: t.messages.revisionAdminOnly };
+    }
+
+    const rev = state.revisionRequests.find((r) => r.id === revId);
+    if (!rev || rev.status !== 'APPROVED_FOR_ADMIN') {
+      return { ok: false, message: t.messages.revisionNotApproved };
+    }
+
+    const cleanAdminNote = adminNote.trim();
+    const timestamp = formatNowTimestamp();
+    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+
+    if (!approve) {
+      if (!cleanAdminNote) {
+        return { ok: false, message: t.messages.revisionNoteRequired };
+      }
+      const auditEntry: AuditLogEntry = {
+        id: nextAuditId,
+        time: timestamp,
+        user: user.username,
+        action: 'ADMIN_REJECT_REVISION',
+        target: `${rev.code} (Tx #${rev.txId})`,
+        detail: `Admin cancelled execution | Note: ${cleanAdminNote}`,
+      };
+      setState((prev) => ({
+        ...prev,
+        revisionRequests: prev.revisionRequests.map((r) =>
+          r.id === revId
+            ? {
+                ...r,
+                status: 'REJECTED_BY_ADMIN',
+                executedByAdmin: user.username,
+                executedAt: timestamp,
+                adminNote: cleanAdminNote,
+              }
+            : r
+        ),
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      }));
+      return { ok: true, message: t.messages.revisionRejectedAdmin(rev.code) };
+    }
+
+    const targetTx = state.transactions.find((tx) => tx.id === rev.txId);
+    if (!targetTx) {
+      return { ok: false, message: t.messages.voidTxNotFound };
+    }
+    if (targetTx.reversed) {
+      return { ok: false, message: t.messages.voidAlreadyReversed(targetTx.id) };
+    }
+    const item = state.items.find((i) => i.code === targetTx.itemCode);
+    if (!item) {
+      return { ok: false, message: t.messages.itemNotFound };
+    }
+
+    const nextTxId = Math.max(600, state.transactions[0]?.id ?? 600) + 1;
+
+    if (rev.kind === 'VOID_REVERSAL') {
+      if (targetTx.type === 'TRANSFER_WAREHOUSE') {
+        const qtyMoved = Math.abs(targetTx.transferQty ?? targetTx.qtyDelta);
+        const fromSloc = targetTx.toLocation || '8000';
+        const toSloc = targetTx.fromLocation || 'CHAMBER_1';
+        const sloc = computeSlocBalances(state.transactions, item.code, item.stock);
+        if (fromSloc === '8000' && sloc.warehouse8000 < qtyMoved) {
+          return {
+            ok: false,
+            message: t.messages.insufficientSlocStock(
+              formatSlocLabel('8000'),
+              item.name,
+              sloc.warehouse8000.toLocaleString('id-ID'),
+              qtyMoved.toLocaleString('id-ID')
+            ),
+          };
+        }
+
+        const reversalTx: StockTransaction = {
+          id: nextTxId,
+          time: timestamp,
+          type: 'TRANSFER_WAREHOUSE',
+          itemCode: item.code,
+          itemName: item.name,
+          qtyDelta: 0,
+          transferQty: qtyMoved,
+          beforeStock: item.stock,
+          afterStock: item.stock,
+          fromLocation: fromSloc,
+          toLocation: toSloc,
+          barcode: targetTx.barcode,
+          gradeCode: targetTx.gradeCode,
+          cropYear: targetTx.cropYear,
+          operator: user.username,
+          revisionCode: rev.code,
+          note: `Revisi ${rev.code} Void #${targetTx.id}: ${rev.reason}`,
+        };
+
+        const auditEntry: AuditLogEntry = {
+          id: nextAuditId,
+          time: timestamp,
+          user: user.username,
+          action: 'EXECUTE_REVISION_VOID',
+          target: `${rev.code} (Tx #${targetTx.id} -> #${nextTxId})`,
+          detail: `Executed Manager-approved VOID TRANSFER_WAREHOUSE ${qtyMoved} kg on ${item.code} | Mgr: ${rev.checkedByManager ?? '-'}`,
+        };
+
+        setState((prev) => ({
+          ...prev,
+          transactions: [
+            reversalTx,
+            ...prev.transactions.map((tx) =>
+              tx.id === targetTx.id
+                ? { ...tx, reversed: true, reversedById: nextTxId, revisionCode: rev.code }
+                : tx
+            ),
+          ],
+          revisionRequests: prev.revisionRequests.map((r) =>
+            r.id === revId
+              ? {
+                  ...r,
+                  status: 'EXECUTED',
+                  executedByAdmin: user.username,
+                  executedAt: timestamp,
+                  adminNote: cleanAdminNote || 'Dieksekusi oleh ADMIN.',
+                  resultingTxId: nextTxId,
+                }
+              : r
+          ),
+          auditLogs: [auditEntry, ...prev.auditLogs],
+        }));
+
+        return { ok: true, message: t.messages.revisionExecuted(rev.code, nextTxId) };
+      }
+
+      const reversalDelta = -targetTx.qtyDelta;
+      const reversalType: TransactionType = reversalDelta >= 0 ? 'ADJUST_ADD' : 'ADJUST_SUB';
+      const beforeStock = item.stock;
+      const afterStock = Number((beforeStock + reversalDelta).toFixed(2));
+      if (afterStock < 0) {
+        return { ok: false, message: t.messages.voidNegativeStock(item.name, afterStock) };
+      }
+
+      const revFromLoc =
+        targetTx.type === 'STOCK_IN'
+          ? targetTx.toLocation || 'CHAMBER_1'
+          : targetTx.type === 'MOVE_TO_PRODUCTION'
+          ? targetTx.toLocation || '7100'
+          : undefined;
+      const revToLoc =
+        targetTx.type === 'MOVE_TO_PRODUCTION' || targetTx.type === 'STOCK_OUT'
+          ? targetTx.fromLocation || '8000'
+          : undefined;
+
+      const reversalTx: StockTransaction = {
+        id: nextTxId,
+        time: timestamp,
+        type: reversalType,
+        itemCode: item.code,
+        itemName: item.name,
+        qtyDelta: reversalDelta,
+        beforeStock,
+        afterStock,
+        fromLocation: revFromLoc,
+        toLocation: revToLoc,
+        barcode: targetTx.barcode,
+        batchNo: targetTx.batchNo,
+        lotId: targetTx.lotId,
+        cartonNo: targetTx.cartonNo,
+        gradeCode: targetTx.gradeCode,
+        cropYear: targetTx.cropYear,
+        operator: user.username,
+        revisionCode: rev.code,
+        note: `Revisi ${rev.code} Void #${targetTx.id}: ${rev.reason}`,
+      };
+
+      const auditEntry: AuditLogEntry = {
+        id: nextAuditId,
+        time: timestamp,
+        user: user.username,
+        action: 'EXECUTE_REVISION_VOID',
+        target: `${rev.code} (Tx #${targetTx.id} -> #${nextTxId})`,
+        detail: `Executed Manager-approved VOID ${reversalType} ${Math.abs(
+          reversalDelta
+        )} kg on ${item.code} | Mgr: ${rev.checkedByManager ?? '-'}`,
+      };
+
+      setState((prev) => ({
+        ...prev,
+        items: prev.items.map((i) =>
+          i.code === item.code ? { ...i, stock: afterStock } : i
+        ),
+        transactions: [
+          reversalTx,
+          ...prev.transactions.map((tx) =>
+            tx.id === targetTx.id
+              ? { ...tx, reversed: true, reversedById: nextTxId, revisionCode: rev.code }
+              : tx
+          ),
+        ],
+        revisionRequests: prev.revisionRequests.map((r) =>
+          r.id === revId
+            ? {
+                ...r,
+                status: 'EXECUTED',
+                executedByAdmin: user.username,
+                executedAt: timestamp,
+                adminNote: cleanAdminNote || 'Dieksekusi oleh ADMIN.',
+                resultingTxId: nextTxId,
+              }
+            : r
+        ),
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      }));
+
+      return { ok: true, message: t.messages.revisionExecuted(rev.code, nextTxId) };
+    }
+
+    // QTY_REVISION or METADATA_REVISION
+    const proposedQty = Number(rev.proposedQty ?? rev.originalQty);
+    let resultingTx: StockTransaction | null = null;
+    let nextStock = item.stock;
+
+    if (rev.kind === 'QTY_REVISION') {
+      if (targetTx.type === 'TRANSFER_WAREHOUSE') {
+        const origTransfer = Math.abs(targetTx.transferQty ?? rev.originalQty);
+        const diff = Number((proposedQty - origTransfer).toFixed(2));
+        if (diff !== 0) {
+          const sloc = computeSlocBalances(state.transactions, item.code, item.stock);
+          const fromLoc = diff > 0 ? targetTx.fromLocation || 'CHAMBER_1' : targetTx.toLocation || '8000';
+          const toLoc = diff > 0 ? targetTx.toLocation || '8000' : targetTx.fromLocation || 'CHAMBER_1';
+          const absDiff = Math.abs(diff);
+          if (fromLoc === '8000' && sloc.warehouse8000 < absDiff) {
+            return {
+              ok: false,
+              message: t.messages.insufficientSlocStock(
+                formatSlocLabel('8000'),
+                item.name,
+                sloc.warehouse8000.toLocaleString('id-ID'),
+                absDiff.toLocaleString('id-ID')
+              ),
+            };
+          }
+          resultingTx = {
+            id: nextTxId,
+            time: timestamp,
+            type: 'TRANSFER_WAREHOUSE',
+            itemCode: item.code,
+            itemName: item.name,
+            qtyDelta: 0,
+            transferQty: absDiff,
+            beforeStock: item.stock,
+            afterStock: item.stock,
+            fromLocation: fromLoc,
+            toLocation: toLoc,
+            barcode: targetTx.barcode,
+            batchNo: rev.proposedBatchNo ?? targetTx.batchNo,
+            lotId: rev.proposedLotId ?? targetTx.lotId,
+            gradeCode: targetTx.gradeCode,
+            cropYear: targetTx.cropYear,
+            operator: user.username,
+            revisionCode: rev.code,
+            note: `Revisi Qty ${rev.code} (#${targetTx.id}: ${origTransfer} → ${proposedQty} kg): ${rev.reason}`,
+          };
+        }
+      } else {
+        const sign = targetTx.qtyDelta >= 0 ? 1 : -1;
+        const proposedSigned = Number((sign * proposedQty).toFixed(2));
+        const ledgerDelta = Number((proposedSigned - targetTx.qtyDelta).toFixed(2));
+
+        if (ledgerDelta !== 0) {
+          nextStock = Number((item.stock + ledgerDelta).toFixed(2));
+          if (nextStock < 0) {
+            return { ok: false, message: t.messages.voidNegativeStock(item.name, nextStock) };
+          }
+          const adjType: TransactionType = ledgerDelta >= 0 ? 'ADJUST_ADD' : 'ADJUST_SUB';
+          const affectedLoc =
+            targetTx.type === 'STOCK_IN'
+              ? targetTx.toLocation || 'CHAMBER_1'
+              : targetTx.fromLocation || '8000';
+
+          resultingTx = {
+            id: nextTxId,
+            time: timestamp,
+            type: adjType,
+            itemCode: item.code,
+            itemName: item.name,
+            qtyDelta: ledgerDelta,
+            beforeStock: item.stock,
+            afterStock: nextStock,
+            fromLocation: adjType === 'ADJUST_SUB' ? affectedLoc : undefined,
+            toLocation: adjType === 'ADJUST_ADD' ? affectedLoc : undefined,
+            barcode: targetTx.barcode,
+            batchNo: rev.proposedBatchNo ?? targetTx.batchNo,
+            lotId: rev.proposedLotId ?? targetTx.lotId,
+            cartonNo: targetTx.cartonNo,
+            gradeCode: targetTx.gradeCode,
+            cropYear: targetTx.cropYear,
+            docRef: rev.proposedDocRef ?? targetTx.docRef,
+            operator: user.username,
+            revisionCode: rev.code,
+            note: `Revisi Qty ${rev.code} (#${targetTx.id}: ${rev.originalQty} → ${proposedQty} kg): ${rev.reason}`,
+          };
+        }
+      }
+    }
+
+    const updatedTxList = state.transactions.map((tx) => {
+      if (tx.id !== targetTx.id) return tx;
+      return {
+        ...tx,
+        batchNo: rev.proposedBatchNo ?? tx.batchNo,
+        lotId: rev.proposedLotId ?? tx.lotId,
+        docRef: rev.proposedDocRef ?? tx.docRef,
+        note: rev.proposedNote
+          ? `${rev.proposedNote} [${rev.code}]`
+          : `${tx.note} [${rev.code}]`,
+        revisionCode: rev.code,
+      };
+    });
+
+    const auditEntry: AuditLogEntry = {
+      id: nextAuditId,
+      time: timestamp,
+      user: user.username,
+      action: 'EXECUTE_REVISION',
+      target: `${rev.code} (Tx #${targetTx.id}${resultingTx ? ` -> #${nextTxId}` : ''})`,
+      detail: `Executed Manager-approved ${rev.kind} on ${item.code} (${rev.originalQty} -> ${proposedQty} kg) | Mgr: ${rev.checkedByManager ?? '-'}`,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      items: prev.items.map((i) =>
+        i.code === item.code ? { ...i, stock: nextStock } : i
+      ),
+      transactions: resultingTx ? [resultingTx, ...updatedTxList] : updatedTxList,
+      revisionRequests: prev.revisionRequests.map((r) =>
+        r.id === revId
+          ? {
+              ...r,
+              status: 'EXECUTED',
+              executedByAdmin: user.username,
+              executedAt: timestamp,
+              adminNote: cleanAdminNote || 'Dieksekusi oleh ADMIN.',
+              resultingTxId: resultingTx?.id,
+            }
+          : r
+      ),
+      auditLogs: [auditEntry, ...prev.auditLogs],
+    }));
+
+    return {
+      ok: true,
+      message: t.messages.revisionExecuted(rev.code, resultingTx?.id ?? targetTx.id),
     };
   };
 
@@ -1917,6 +2902,14 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       .filter(([, allowed]) => allowed)
       .map(([k]) => k)
       .join(', ');
+    const managerViews = Object.entries(normalized.MANAGER)
+      .filter(([, allowed]) => allowed)
+      .map(([k]) => k)
+      .join(', ');
+    const viewerViews = Object.entries(normalized.VIEWER)
+      .filter(([, allowed]) => allowed)
+      .map(([k]) => k)
+      .join(', ');
 
     setState((prev) => ({
       ...prev,
@@ -1928,7 +2921,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
           user: actor,
           action: 'UPDATE_VIEW_RULES',
           target: 'role_view_permissions',
-          detail: `ADMIN: [${adminViews}] | OPERATOR: [${operatorViews || 'none'}]`,
+          detail: `ADMIN: [${adminViews}] | MANAGER: [${managerViews || 'none'}] | OPERATOR: [${operatorViews || 'none'}] | VIEWER: [${viewerViews || 'none'}]`,
         },
         ...prev.auditLogs,
       ],
@@ -1941,6 +2934,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   };
 
   const uploadWasteRecords = (records: WasteRecord[], sourceFile: string) => {
+    if (state.currentUser?.role === 'VIEWER') return;
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
     const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
@@ -1964,6 +2958,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   };
 
   const clearWasteRecords = () => {
+    if (state.currentUser?.role === 'VIEWER') return;
     setState((prev) => ({
       ...prev,
       wasteRecords: [],
@@ -2033,7 +3028,12 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         bulkRecordProductionStockIn,
         bulkRecordReclaimStockIn,
         bulkDispatchReclaimTo7100,
+        bulkRecordDustStockIn,
+        bulkStockOutDustCartons,
         reverseTransaction,
+        submitRevisionRequest,
+        reviewRevisionRequest,
+        executeRevisionRequest,
         upsertItem,
         bulkUpsertItems,
         upsertGrade,

@@ -1,4 +1,4 @@
-export type UserRole = 'ADMIN' | 'OPERATOR';
+export type UserRole = 'ADMIN' | 'OPERATOR' | 'MANAGER' | 'VIEWER';
 
 export interface User {
   username: string;
@@ -79,6 +79,10 @@ export type ReferenceType = 'origin' | 'supplier' | 'type' | 'crop_year';
 
 export type ReferenceMaps = Record<ReferenceType, Record<string, string>>;
 
+export type StockOutPurpose = 'SALES' | 'DISPOSE' | 'SAMPLE_OTHER';
+
+export type SalesDisposeGroup = 'CUTRAG' | 'DIET' | 'TOAST' | 'DUST';
+
 export interface ReclaimMetadata {
   finishedGoodsCode?: string;
   finishedGoodsName?: string;
@@ -92,6 +96,13 @@ export interface ReclaimMetadata {
   expiredDate?: string;
   createDate?: string;
   masterData?: string;
+}
+
+export interface DustMetadata {
+  unit?: string;
+  materialType?: string;
+  packingDate?: string;
+  bestBeforeDate?: string;
 }
 
 export interface StockTransaction {
@@ -118,7 +129,11 @@ export interface StockTransaction {
   note: string;
   reversed?: boolean;
   reversedById?: number;
+  outflowPurpose?: StockOutPurpose;
+  docRef?: string;
+  revisionCode?: string;
   reclaimMeta?: ReclaimMetadata;
+  dustMeta?: DustMetadata;
 }
 
 export interface AuditLogEntry {
@@ -184,6 +199,28 @@ export interface ReclaimDispatchCarton {
   reclaimMeta?: ReclaimMetadata;
 }
 
+export interface BulkDustStockInRow {
+  barcodeId: string;
+  weight: number;
+  unit?: string;
+  materialId: string;
+  materialName: string;
+  materialType: string;
+  packingDate: string;
+  bestBeforeDate?: string;
+  location?: string;
+}
+
+export interface DustStockOutCarton {
+  barcodeId: string;
+  materialId: string;
+  materialName: string;
+  qty: number;
+  packingDate?: string;
+  bestBeforeDate?: string;
+  dustMeta?: DustMetadata;
+}
+
 export interface WasteRecord {
   id: string;
   wasteDate: string;
@@ -241,4 +278,42 @@ export interface WasteBomEntry {
   uom?: string;
   bomBaseKg?: number;
   ratioPer100KgPct?: number;
+}
+
+export type RevisionKind = 'VOID_REVERSAL' | 'QTY_REVISION' | 'METADATA_REVISION';
+
+export type RevisionStatus =
+  | 'PENDING_MANAGER'
+  | 'APPROVED_FOR_ADMIN'
+  | 'REJECTED_BY_MANAGER'
+  | 'EXECUTED'
+  | 'REJECTED_BY_ADMIN';
+
+export interface RevisionRequest {
+  id: number;
+  code: string;
+  txId: number;
+  kind: RevisionKind;
+  status: RevisionStatus;
+  requestedBy: string;
+  requestedAt: string;
+  reason: string;
+  originalQty: number;
+  originalQtyDelta: number;
+  originalBatchNo?: string;
+  originalLotId?: string;
+  originalDocRef?: string;
+  originalNote: string;
+  proposedQty?: number;
+  proposedBatchNo?: string;
+  proposedLotId?: string;
+  proposedDocRef?: string;
+  proposedNote?: string;
+  checkedByManager?: string;
+  checkedAt?: string;
+  managerNote?: string;
+  executedByAdmin?: string;
+  executedAt?: string;
+  adminNote?: string;
+  resultingTxId?: number;
 }

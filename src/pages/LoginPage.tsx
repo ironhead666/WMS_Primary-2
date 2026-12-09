@@ -143,6 +143,18 @@ export function LoginPage() {
               </button>
               <button
                 type="button"
+                onClick={() => fillDemo('manager1', 'mgr123')}
+                className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant text-left hover:border-light-primary transition-colors duration-state-change"
+              >
+                <span className="block font-label text-label-sm text-warning">
+                  {t.common.manager}
+                </span>
+                <span className="font-mono text-mono-sm text-light-on-surface">
+                  manager1 / mgr123
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={() => fillDemo('operator1', 'op123')}
                 className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant text-left hover:border-light-primary transition-colors duration-state-change"
               >
@@ -151,6 +163,18 @@ export function LoginPage() {
                 </span>
                 <span className="font-mono text-mono-sm text-light-on-surface">
                   operator1 / op123
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => fillDemo('viewer1', 'view123')}
+                className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant text-left hover:border-light-primary transition-colors duration-state-change"
+              >
+                <span className="block font-label text-label-sm text-light-on-surface-variant">
+                  {t.common.viewer}
+                </span>
+                <span className="font-mono text-mono-sm text-light-on-surface">
+                  viewer1 / view123
                 </span>
               </button>
             </div>

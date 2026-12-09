@@ -4,14 +4,18 @@ import {
   ArrowLeftRight,
   Calendar,
   Download,
+  Eye,
   Factory,
+  FileEdit,
   FileSpreadsheet,
   GitBranch,
   Lock,
   PackageCheck,
+  PackageMinus,
   PackagePlus,
   ShieldCheck,
   Undo2,
+  Warehouse,
 } from 'lucide-react';
 import { TransactionTypeBadge } from '../components/StatusBadge';
 import { useWms } from '../context/WmsContext';
@@ -23,10 +27,16 @@ import {
   formatSlocLabel,
   resolveTxCropYear,
 } from '../utils/barcode';
+import {
+  buildChamberCapacityReport,
+  downloadChamberCapacityCsv,
+  downloadChamberCapacityExcel,
+} from '../utils/chamberReport';
 import { computeFifoTraceability } from '../utils/fifoTraceability';
 
 interface LaporanMutasiStokPageProps {
   onNavigate: (page: PageId) => void;
+  onRequestRevision?: (txId: number) => void;
 }
 
 type SheetDef = {
@@ -54,7 +64,10 @@ function toCsvFromObjects(
   exportToCsv(filename, headers, matrix);
 }
 
-export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps) {
+export function LaporanMutasiStokPage({
+  onNavigate,
+  onRequestRevision,
+}: LaporanMutasiStokPageProps) {
   const {
     currentUser,
     items,
@@ -70,6 +83,7 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
   } = useWms();
 
   const isAdmin = currentUser?.role === 'ADMIN';
+  const isViewer = currentUser?.role === 'VIEWER';
   const canTrace = canViewPage('traceability');
 
   const availableMonths = useMemo(() => {
@@ -183,6 +197,8 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
       Crop_Year: resolveTxCropYear(tx, references) || '-',
       PO_No: tx.poNo ?? '-',
       AJU_Reg_No: tx.ajuNo ?? '-',
+      Outflow_Purpose: tx.outflowPurpose ?? '-',
+      Doc_Ref: tx.docRef ?? '-',
       Operator: tx.operator,
       Notes: tx.reversed ? `${tx.note} [${t.laporan.reversedTag}]` : tx.note,
     }));
@@ -259,6 +275,39 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
   const totalProdKg = useMemo(
     () => prodMonthTxs.reduce((s, tx) => s + Math.abs(tx.qtyDelta), 0),
     [prodMonthTxs]
+  );
+
+  const salesDisposeMonthTxs = useMemo(
+    () =>
+      transactions.filter(
+        (tx) =>
+          tx.type === 'STOCK_OUT' &&
+          !tx.reversed &&
+          tx.time.slice(0, 7) === activeMonth
+      ),
+    [transactions, activeMonth]
+  );
+
+  const salesDisposeReportRows = useMemo(() => {
+    return salesDisposeMonthTxs.map((tx) => ({
+      ID: tx.id,
+      Timestamp: tx.time,
+      Purpose: tx.outflowPurpose ?? 'SALES',
+      Doc_Ref: tx.docRef ?? '-',
+      From_SLOC: tx.fromLocation ? formatSlocLabel(tx.fromLocation) : 'Gudang Besar (8000)',
+      Item_Code: tx.itemCode,
+      Item_Name: tx.itemName,
+      Qty_Out_Kg: Math.abs(tx.qtyDelta),
+      Barcode: tx.barcode,
+      Batch_No: tx.batchNo ?? '-',
+      Operator: tx.operator,
+      Notes: tx.note,
+    }));
+  }, [salesDisposeMonthTxs]);
+
+  const totalSalesDisposeKg = useMemo(
+    () => salesDisposeMonthTxs.reduce((s, tx) => s + Math.abs(tx.qtyDelta), 0),
+    [salesDisposeMonthTxs]
   );
 
   const fifoResult = useMemo(
@@ -377,6 +426,11 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
     [auditLogs]
   );
 
+  const chamberReport = useMemo(
+    () => buildChamberCapacityReport(items, transactions),
+    [items, transactions]
+  );
+
   const handleReset = () => {
     setFilterType('');
     setFilterFrom('2026-07-01');
@@ -404,6 +458,8 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
       'Crop_Year',
       'PO_No',
       'AJU_Reg_No',
+      'Outflow_Purpose',
+      'Doc_Ref',
       'Operator',
       'Notes',
     ];
@@ -422,9 +478,14 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
     if (!isAdmin) return;
     const sheets: SheetDef[] = [
       { name: 'Saldo_Stok_CropYear', rows: saldoReportRows },
+      {
+        name: 'Kapasitas_Chamber_1_6',
+        rows: chamberReport.summaryRows as unknown as Record<string, string | number>[],
+      },
       { name: 'Mutasi_Stok', rows: mutasiReportRows },
       { name: `Inbound_${activeMonth}`, rows: inboundReportRows },
       { name: `Move_Prod_${activeMonth}`, rows: prodReportRows },
+      { name: `Sales_Dispose_${activeMonth}`, rows: salesDisposeReportRows },
     ];
     if (canTrace) {
       sheets.push({ name: `Waste_FIFO_${activeMonth}`, rows: traceReportRows });
@@ -483,14 +544,14 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
         </div>
 
         <div className="flex flex-wrap items-center gap-gutter-sm">
-          {canViewPage('pembatalan') && (
+          {canViewPage('pembatalan') && !isViewer && (
             <button
               type="button"
               onClick={() => onNavigate('pembatalan')}
               className="inline-flex items-center justify-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg hover:bg-light-surface-container-low whitespace-nowrap transition-colors duration-state-change"
             >
               <Undo2 className="w-[18px] h-[18px]" aria-hidden="true" />
-              <span>{t.laporan.voidTxBtn}</span>
+              <span>{t.common.navPembatalan}</span>
             </button>
           )}
           {isAdmin ? (
@@ -510,6 +571,16 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
           )}
         </div>
       </div>
+
+      {isViewer && (
+        <div
+          role="status"
+          className="rounded-DEFAULT bg-light-primary/10 border border-light-primary/25 px-4 py-3 font-body text-body-md text-light-on-surface flex items-center gap-gutter-xs"
+        >
+          <Eye className="w-[18px] h-[18px] text-light-primary shrink-0" aria-hidden="true" />
+          <span>{t.laporan.readOnlyBanner}</span>
+        </div>
+      )}
 
       {/* Unified Report Download Center */}
       <section
@@ -583,20 +654,22 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
                 <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{t.laporan.btnExcel}</span>
               </button>
-              <button
-                type="button"
-                onClick={() =>
-                  toCsvFromObjects(
-                    `saldo_stok_cropyear_${activeMonth}.csv`,
-                    Object.keys(saldoReportRows[0] ?? {}),
-                    saldoReportRows
-                  )
-                }
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
-              >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t.laporan.btnCsv}</span>
-              </button>
+              {!isViewer && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    toCsvFromObjects(
+                      `saldo_stok_cropyear_${activeMonth}.csv`,
+                      Object.keys(saldoReportRows[0] ?? {}),
+                      saldoReportRows
+                    )
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t.laporan.btnCsv}</span>
+                </button>
+              )}
             </div>
           </article>
 
@@ -630,14 +703,16 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
                 <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{t.laporan.btnExcel}</span>
               </button>
-              <button
-                type="button"
-                onClick={handleExportTxCsv}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
-              >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t.laporan.btnCsv}</span>
-              </button>
+              {!isViewer && (
+                <button
+                  type="button"
+                  onClick={handleExportTxCsv}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t.laporan.btnCsv}</span>
+                </button>
+              )}
             </div>
           </article>
 
@@ -674,32 +749,34 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
                 <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{t.laporan.btnExcel}</span>
               </button>
-              <button
-                type="button"
-                onClick={() =>
-                  toCsvFromObjects(
-                    `inbound_po_aju_${activeMonth}.csv`,
-                    Object.keys(
-                      inboundReportRows[0] ?? {
-                        ID: '',
-                        Timestamp: '',
-                        Item_Code: '',
-                        Item_Name: '',
-                        Batch_No: '',
-                        Lot_ID: '',
-                        Qty_In_Kg: '',
-                        PO_No: '',
-                        AJU_Reg_No: '',
-                      }
-                    ),
-                    inboundReportRows
-                  )
-                }
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
-              >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t.laporan.btnCsv}</span>
-              </button>
+              {!isViewer && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    toCsvFromObjects(
+                      `inbound_po_aju_${activeMonth}.csv`,
+                      Object.keys(
+                        inboundReportRows[0] ?? {
+                          ID: '',
+                          Timestamp: '',
+                          Item_Code: '',
+                          Item_Name: '',
+                          Batch_No: '',
+                          Lot_ID: '',
+                          Qty_In_Kg: '',
+                          PO_No: '',
+                          AJU_Reg_No: '',
+                        }
+                      ),
+                      inboundReportRows
+                    )
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t.laporan.btnCsv}</span>
+                </button>
+              )}
             </div>
           </article>
 
@@ -736,32 +813,34 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
                 <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{t.laporan.btnExcel}</span>
               </button>
-              <button
-                type="button"
-                onClick={() =>
-                  toCsvFromObjects(
-                    `move_produksi_${activeMonth}.csv`,
-                    Object.keys(
-                      prodReportRows[0] ?? {
-                        ID: '',
-                        Timestamp: '',
-                        Item_Code: '',
-                        Item_Name: '',
-                        Batch_No: '',
-                        Lot_ID: '',
-                        Carton_No: '',
-                        Barcode: '',
-                        Qty_Moved_Kg: '',
-                      }
-                    ),
-                    prodReportRows
-                  )
-                }
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
-              >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t.laporan.btnCsv}</span>
-              </button>
+              {!isViewer && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    toCsvFromObjects(
+                      `move_produksi_${activeMonth}.csv`,
+                      Object.keys(
+                        prodReportRows[0] ?? {
+                          ID: '',
+                          Timestamp: '',
+                          Item_Code: '',
+                          Item_Name: '',
+                          Batch_No: '',
+                          Lot_ID: '',
+                          Carton_No: '',
+                          Barcode: '',
+                          Qty_Moved_Kg: '',
+                        }
+                      ),
+                      prodReportRows
+                    )
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t.laporan.btnCsv}</span>
+                </button>
+              )}
             </div>
           </article>
 
@@ -800,34 +879,36 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
                   <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>{t.laporan.btnExcel}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    toCsvFromObjects(
-                      `waste_fifo_trace_${activeMonth}.csv`,
-                      Object.keys(
-                        traceReportRows[0] ?? {
-                          Month: '',
-                          Waste_Date: '',
-                          Waste_Code: '',
-                          Waste_Name: '',
-                          Total_Waste_Kg: '',
-                          Status: '',
-                        }
-                      ),
-                      traceReportRows
-                    )
-                  }
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
-                >
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{t.laporan.btnCsv}</span>
-                </button>
+                {!isViewer && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      toCsvFromObjects(
+                        `waste_fifo_trace_${activeMonth}.csv`,
+                        Object.keys(
+                          traceReportRows[0] ?? {
+                            Month: '',
+                            Waste_Date: '',
+                            Waste_Code: '',
+                            Waste_Name: '',
+                            Total_Waste_Kg: '',
+                            Status: '',
+                          }
+                        ),
+                        traceReportRows
+                      )
+                    }
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t.laporan.btnCsv}</span>
+                  </button>
+                )}
               </div>
             </article>
           )}
 
-          <article className="p-gutter-md flex flex-col justify-between gap-gutter-sm">
+          <article className="p-gutter-md flex flex-col justify-between gap-gutter-sm border-b xl:border-b-0 border-light-outline-variant">
             <div className="flex flex-col gap-1.5">
               <div className="flex items-baseline justify-between gap-2">
                 <div className="flex items-center gap-gutter-xs min-w-0">
@@ -857,14 +938,121 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
                 <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{t.laporan.btnExcel}</span>
               </button>
+              {!isViewer && (
+                <button
+                  type="button"
+                  onClick={handleExportAuditCsv}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t.laporan.btnCsv}</span>
+                </button>
+              )}
+            </div>
+          </article>
+
+          <article className="p-gutter-md flex flex-col justify-between gap-gutter-sm border-t border-light-outline-variant xl:border-r">
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="flex items-center gap-gutter-xs min-w-0">
+                  <Warehouse className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
+                  <h4 className="font-label text-label-lg text-light-on-surface truncate">
+                    {t.laporan.repChamberTitle}
+                  </h4>
+                </div>
+                <span className="font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap shrink-0">
+                  {chamberReport.totalPct}% · {chamberReport.totalUsedBoxes.toLocaleString('id-ID')}/{chamberReport.totalMaxBoxes.toLocaleString('id-ID')} C48
+                </span>
+              </div>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.laporan.repChamberDesc}
+              </p>
+            </div>
+            <div className="flex items-center gap-gutter-xs pt-1">
               <button
                 type="button"
-                onClick={handleExportAuditCsv}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+                onClick={() => downloadChamberCapacityExcel(items, transactions)}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
               >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t.laporan.btnCsv}</span>
+                <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.laporan.btnExcel}</span>
               </button>
+              {!isViewer && (
+                <button
+                  type="button"
+                  onClick={() => downloadChamberCapacityCsv(items, transactions)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t.laporan.btnCsv}</span>
+                </button>
+              )}
+            </div>
+          </article>
+
+          <article className="p-gutter-md flex flex-col justify-between gap-gutter-sm border-t border-light-outline-variant md:border-r">
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="flex items-center gap-gutter-xs min-w-0">
+                  <PackageMinus className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
+                  <h4 className="font-label text-label-lg text-light-on-surface truncate">
+                    {t.laporan.repSalesDisposeTitle}
+                  </h4>
+                </div>
+                <span className="font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap shrink-0">
+                  {t.laporan.rowsKgBadge(
+                    salesDisposeReportRows.length,
+                    totalSalesDisposeKg.toLocaleString('id-ID')
+                  )}
+                </span>
+              </div>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.laporan.repSalesDisposeDesc}
+              </p>
+            </div>
+            <div className="flex items-center gap-gutter-xs pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadWorkbook(`sales_dispose_${activeMonth}.xlsx`, [
+                    { name: `Sales_Dispose_${activeMonth}`, rows: salesDisposeReportRows },
+                  ])
+                }
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.laporan.btnExcel}</span>
+              </button>
+              {!isViewer && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    toCsvFromObjects(
+                      `sales_dispose_${activeMonth}.csv`,
+                      Object.keys(
+                        salesDisposeReportRows[0] ?? {
+                          ID: '',
+                          Timestamp: '',
+                          Purpose: '',
+                          Doc_Ref: '',
+                          From_SLOC: '',
+                          Item_Code: '',
+                          Item_Name: '',
+                          Qty_Out_Kg: '',
+                          Barcode: '',
+                          Operator: '',
+                          Notes: '',
+                        }
+                      ),
+                      salesDisposeReportRows
+                    )
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t.laporan.btnCsv}</span>
+                </button>
+              )}
             </div>
           </article>
         </div>
@@ -1058,6 +1246,26 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
                             {[tx.poNo, tx.ajuNo].filter(Boolean).join(' · ')}
                           </div>
                         )}
+                        {(tx.outflowPurpose || tx.docRef) && (
+                          <div className="font-mono text-label-sm text-warning mt-0.5">
+                            {[tx.outflowPurpose, tx.docRef].filter(Boolean).join(' · ')}
+                          </div>
+                        )}
+                        {!isViewer &&
+                          !tx.reversed &&
+                          tx.type !== 'ADJUST_ADD' &&
+                          tx.type !== 'ADJUST_SUB' &&
+                          canViewPage('pembatalan') &&
+                          onRequestRevision && (
+                            <button
+                              type="button"
+                              onClick={() => onRequestRevision(tx.id)}
+                              className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low text-light-primary font-label text-label-sm hover:border-light-primary whitespace-nowrap"
+                            >
+                              <FileEdit className="w-3 h-3" aria-hidden="true" />
+                              <span>{t.laporan.requestRevisionBtn}</span>
+                            </button>
+                          )}
                       </td>
                     </tr>
                   );
@@ -1082,14 +1290,16 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
               {t.laporan.auditSubtitle}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleExportAuditCsv}
-            className="inline-flex items-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant text-light-on-surface font-label text-label-lg hover:bg-light-surface-container transition-colors duration-state-change"
-          >
-            <Download className="w-4 h-4" aria-hidden="true" />
-            <span>{t.laporan.exportAuditCsv}</span>
-          </button>
+          {!isViewer && (
+            <button
+              type="button"
+              onClick={handleExportAuditCsv}
+              className="inline-flex items-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant text-light-on-surface font-label text-label-lg hover:bg-light-surface-container transition-colors duration-state-change"
+            >
+              <Download className="w-4 h-4" aria-hidden="true" />
+              <span>{t.laporan.exportAuditCsv}</span>
+            </button>
+          )}
         </div>
 
         <div className="overflow-x-auto">

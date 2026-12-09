@@ -79,7 +79,7 @@ export interface SlocBalanceSummary {
 export interface ParsedBarcode {
   valid: boolean;
   length: number;
-  formatKey: '21' | '16' | '18' | 'reclaim' | 'invalid';
+  formatKey: '21' | '16' | '18' | 'reclaim' | 'dust' | 'invalid';
   errorReason?: 'length' | 'crop_year';
   originCode: string;
   originName: string;
@@ -109,7 +109,7 @@ export function parseBarcode(
   const length = code.length;
 
   let valid = false;
-  let formatKey: '21' | '16' | '18' | 'reclaim' | 'invalid' = 'invalid';
+  let formatKey: '21' | '16' | '18' | 'reclaim' | 'dust' | 'invalid' = 'invalid';
   let errorReason: 'length' | 'crop_year' | undefined;
   let originCode = '-';
   let originName = '-';
@@ -123,27 +123,46 @@ export function parseBarcode(
   let cropOrDate = '-';
   let cartonNo = '-';
   let parsedWeight: number | null = null;
-  let reclaimTargetItemCode: string | null = null;
+  let id4TargetItemCode: string | null = null;
+  let id4IsDust = false;
 
-  const reclaimMatch = upperCode.match(
-    /^1ID[A-Z0-9](\d{6})\d{2}(\d{9,10})(\d{3})([A-Z0-9]{2,6})$/
+  const id4Match = upperCode.match(
+    /^1ID[A-Z0-9](\d{6})(\d{2})(\d{9,10})(\d{3})([A-Z0-9]{2,6})$/
   );
 
-  if (reclaimMatch) {
+  if (id4Match) {
     valid = true;
-    formatKey = 'reclaim';
-    const [, yymmdd, reclaimCode, weight3, boxSeq] = reclaimMatch;
-    originCode = '22';
-    originName = 'INDONESIA (Reclaim)';
-    supplierCode = 'RECLAIM';
-    supplierName = 'Primary Reclaim';
-    typeCode = 'RCM';
-    typeName = 'RECLAIM';
+    const [, yymmdd, subCode, materialCode, weight3, boxSeq] = id4Match;
+    id4TargetItemCode = materialCode;
+    const matchedByCode = items.find((i) => i.code === materialCode) ?? null;
+    id4IsDust =
+      subCode === '45' ||
+      matchedByCode?.category.toUpperCase() === 'DUST' ||
+      materialCode === '1000053817' ||
+      materialCode === '1000058337' ||
+      materialCode === '1000056426';
+
+    if (id4IsDust) {
+      formatKey = 'dust';
+      originCode = '45';
+      originName = 'INDONESIA (Dust/Scrap)';
+      supplierCode = 'DUST';
+      supplierName = 'Primary Dust / Scrap';
+      typeCode = 'SCRAP';
+      typeName = 'DUST / SCRAP';
+    } else {
+      formatKey = 'reclaim';
+      originCode = '22';
+      originName = 'INDONESIA (Reclaim)';
+      supplierCode = 'RECLAIM';
+      supplierName = 'Primary Reclaim';
+      typeCode = 'RCM';
+      typeName = 'RECLAIM';
+    }
     cropOrDate = `20${yymmdd.slice(0, 2)}-${yymmdd.slice(2, 4)}-${yymmdd.slice(4, 6)}`;
     cartonNo = boxSeq;
     const w = Number(weight3);
-    parsedWeight = Number.isFinite(w) ? w : 100;
-    reclaimTargetItemCode = reclaimCode;
+    parsedWeight = Number.isFinite(w) ? w : id4IsDust ? 200 : 100;
   } else if (length === 21) {
     formatKey = '21';
     originCode = code.slice(0, 2);
@@ -197,22 +216,22 @@ export function parseBarcode(
     errorReason = 'length';
   }
 
-  const matchedItemFromReclaim = reclaimTargetItemCode
-    ? items.find((i) => i.code === reclaimTargetItemCode) ?? null
+  const matchedItemFromId4 = id4TargetItemCode
+    ? items.find((i) => i.code === id4TargetItemCode) ?? null
     : null;
 
   const matchedGrade = valid
-    ? matchedItemFromReclaim
-      ? grades.find((g) => g.targetItemCode === matchedItemFromReclaim.code) ?? null
+    ? matchedItemFromId4
+      ? grades.find((g) => g.targetItemCode === matchedItemFromId4.code) ?? null
       : grades.find((g) => g.code.toUpperCase() === gradeCode.toUpperCase()) ?? null
     : null;
 
-  if (matchedItemFromReclaim && !gradeCode) {
-    gradeCode = matchedItemFromReclaim.grade || 'RCM';
+  if (matchedItemFromId4 && !gradeCode) {
+    gradeCode = matchedItemFromId4.grade || (id4IsDust ? 'DST' : 'RCM');
   }
 
   const matchedItem =
-    matchedItemFromReclaim ??
+    matchedItemFromId4 ??
     (matchedGrade
       ? items.find((i) => i.code === matchedGrade.targetItemCode) ?? null
       : null);

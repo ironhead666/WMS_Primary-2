@@ -526,11 +526,17 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
                 <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
                   {t.setting.viewRulesColView}
                 </th>
-                <th className="px-4 py-2.5 font-label text-label-sm text-light-on-surface-variant text-center w-36">
+                <th className="px-4 py-2.5 font-label text-label-sm text-light-on-surface-variant text-center w-28">
                   {t.setting.viewRulesColAdmin}
                 </th>
-                <th className="px-4 py-2.5 font-label text-label-sm text-light-on-surface-variant text-center w-36">
+                <th className="px-4 py-2.5 font-label text-label-sm text-light-on-surface-variant text-center w-28">
+                  {t.setting.viewRulesColManager}
+                </th>
+                <th className="px-4 py-2.5 font-label text-label-sm text-light-on-surface-variant text-center w-28">
                   {t.setting.viewRulesColOperator}
+                </th>
+                <th className="px-4 py-2.5 font-label text-label-sm text-light-on-surface-variant text-center w-28">
+                  {t.setting.viewRulesColViewer}
                 </th>
               </tr>
             </thead>
@@ -541,9 +547,15 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
                 const adminChecked = isSettingLocked
                   ? true
                   : Boolean(draftPermissions.ADMIN[key]);
+                const managerChecked = isSettingLocked
+                  ? false
+                  : Boolean(draftPermissions.MANAGER[key]);
                 const operatorChecked = isSettingLocked
                   ? false
                   : Boolean(draftPermissions.OPERATOR[key]);
+                const viewerChecked = isSettingLocked
+                  ? false
+                  : Boolean(draftPermissions.VIEWER[key]);
 
                 return (
                   <tr
@@ -592,12 +604,48 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
                       >
                         <input
                           type="checkbox"
+                          checked={managerChecked}
+                          disabled={isSettingLocked}
+                          onChange={(e) =>
+                            handleTogglePermission('MANAGER', key, e.target.checked)
+                          }
+                          aria-label={`${meta.label} — ${t.setting.viewRulesColManager}`}
+                          className="w-4 h-4 rounded-sm border-light-outline text-light-primary focus:ring-light-primary disabled:opacity-40 disabled:cursor-not-allowed"
+                        />
+                      </label>
+                    </td>
+                    <td className="px-4 py-3 text-center">
+                      <label
+                        className={`inline-flex items-center justify-center ${
+                          isSettingLocked ? 'cursor-not-allowed' : 'cursor-pointer'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
                           checked={operatorChecked}
                           disabled={isSettingLocked}
                           onChange={(e) =>
                             handleTogglePermission('OPERATOR', key, e.target.checked)
                           }
                           aria-label={`${meta.label} — ${t.setting.viewRulesColOperator}`}
+                          className="w-4 h-4 rounded-sm border-light-outline text-light-primary focus:ring-light-primary disabled:opacity-40 disabled:cursor-not-allowed"
+                        />
+                      </label>
+                    </td>
+                    <td className="px-4 py-3 text-center">
+                      <label
+                        className={`inline-flex items-center justify-center ${
+                          isSettingLocked ? 'cursor-not-allowed' : 'cursor-pointer'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={viewerChecked}
+                          disabled={isSettingLocked}
+                          onChange={(e) =>
+                            handleTogglePermission('VIEWER', key, e.target.checked)
+                          }
+                          aria-label={`${meta.label} — ${t.setting.viewRulesColViewer}`}
                           className="w-4 h-4 rounded-sm border-light-outline text-light-primary focus:ring-light-primary disabled:opacity-40 disabled:cursor-not-allowed"
                         />
                       </label>
@@ -1246,6 +1294,8 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
                   className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
                 >
                   <option value="OPERATOR">{t.common.operator}</option>
+                  <option value="MANAGER">{t.common.manager}</option>
+                  <option value="VIEWER">{t.common.viewer}</option>
                   <option value="ADMIN">{t.common.admin}</option>
                 </select>
               </label>
@@ -1276,10 +1326,14 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
                           className={`inline-flex items-center px-2 py-0.5 rounded-full font-label text-label-sm ${
                             u.role === 'ADMIN'
                               ? 'bg-light-primary text-light-on-primary'
+                              : u.role === 'MANAGER'
+                              ? 'bg-warning-container text-on-warning-container'
+                              : u.role === 'VIEWER'
+                              ? 'bg-light-surface-container-low border border-light-outline-variant text-light-on-surface-variant'
                               : 'bg-light-surface-container-high text-light-on-surface'
                           }`}
                         >
-                          {u.role}
+                          {u.role === 'VIEWER' ? t.common.viewer : u.role}
                         </span>
                       </td>
                     </tr>

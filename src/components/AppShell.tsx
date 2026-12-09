@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  CheckSquare,
   GitBranch,
   History,
   LayoutDashboard,
@@ -23,20 +24,32 @@ interface AppShellProps {
 }
 
 export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
-  const { currentUser, logout, t, canViewPage } = useWms();
+  const { currentUser, logout, t, canViewPage, revisionRequests } = useWms();
 
   const navSection: PageId =
     activePage === 'detail'
       ? 'saldo'
       : activePage === 'tambah-stok'
       ? 'transaksi'
-      : activePage === 'pembatalan'
-      ? 'laporan'
       : activePage === 'peringatan'
       ? 'setting'
       : activePage;
 
-  const allNavItems: { id: PageId; label: string; icon: React.ReactNode }[] = [
+  const pendingManagerCount = revisionRequests.filter(
+    (r) => r.status === 'PENDING_MANAGER'
+  ).length;
+  const approvedAdminCount = revisionRequests.filter(
+    (r) => r.status === 'APPROVED_FOR_ADMIN'
+  ).length;
+
+  const approvalBadgeCount =
+    currentUser?.role === 'MANAGER'
+      ? pendingManagerCount
+      : currentUser?.role === 'ADMIN'
+      ? approvedAdminCount
+      : 0;
+
+  const allNavItems: { id: PageId; label: string; icon: React.ReactNode; badge?: number }[] = [
     {
       id: 'dashboard',
       label: t.common.navDashboard,
@@ -56,6 +69,12 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
       id: 'laporan',
       label: t.common.navLaporan,
       icon: <History className="w-[18px] h-[18px]" aria-hidden="true" />,
+    },
+    {
+      id: 'pembatalan',
+      label: t.common.navPembatalan,
+      icon: <CheckSquare className="w-[18px] h-[18px]" aria-hidden="true" />,
+      badge: approvalBadgeCount,
     },
     {
       id: 'setting',
@@ -157,6 +176,11 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
               >
                 {item.icon}
                 <span>{item.label}</span>
+                {item.badge !== undefined && item.badge > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-warning-container text-on-warning-container font-mono text-label-sm tabular-nums">
+                    {item.badge}
+                  </span>
+                )}
               </button>
             );
           })}

@@ -41,6 +41,10 @@ function WmsAppContent() {
     items[0]?.code ?? '1000026302'
   );
   const [slocPreset, setSlocPreset] = useState<SlocNavigationPreset | null>(null);
+  const [revisionTxPreset, setRevisionTxPreset] = useState<{
+    txId: number;
+    nonce: number;
+  } | null>(null);
 
   const firstAllowedPage = useMemo(() => {
     if (!currentUser) return 'dashboard';
@@ -84,6 +88,14 @@ function WmsAppContent() {
     }
     setSlocPreset({ sloc, view, nonce: Date.now() });
     setActivePage('saldo');
+  };
+
+  const handleRequestRevision = (txId: number) => {
+    if (!canViewPage('pembatalan', currentUser.role)) {
+      return;
+    }
+    setRevisionTxPreset({ txId, nonce: Date.now() });
+    setActivePage('pembatalan');
   };
 
   const isMasterSettingBlocked =
@@ -146,10 +158,17 @@ function WmsAppContent() {
             <TambahStokBaruPage onNavigate={handleNavigate} />
           )}
           {activePage === 'laporan' && (
-            <LaporanMutasiStokPage onNavigate={handleNavigate} />
+            <LaporanMutasiStokPage
+              onNavigate={handleNavigate}
+              onRequestRevision={handleRequestRevision}
+            />
           )}
           {activePage === 'pembatalan' && (
-            <PembatalanTransaksiPage onNavigate={handleNavigate} />
+            <PembatalanTransaksiPage
+              key={revisionTxPreset?.nonce ?? 0}
+              onNavigate={handleNavigate}
+              initialTxId={revisionTxPreset?.txId ?? null}
+            />
           )}
           {activePage === 'setting' && currentUser.role === 'ADMIN' && (
             <MasterSettingPage onNavigate={handleNavigate} />

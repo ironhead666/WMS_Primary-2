@@ -3,6 +3,8 @@ import {
   ArrowRight,
   BookOpen,
   CheckCircle2,
+  Download,
+  FileSpreadsheet,
   GitBranch,
   Layers,
   Lock,
@@ -19,6 +21,10 @@ import {
   CHAMBER_CODES,
   computeAllChamberOccupancy,
 } from '../utils/barcode';
+import {
+  downloadChamberCapacityCsv,
+  downloadChamberCapacityExcel,
+} from '../utils/chamberReport';
 
 interface ManualFlowPageProps {
   onNavigate: (page: PageId) => void;
@@ -532,9 +538,27 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
               {t.manual.capSubtitle}
             </p>
           </div>
-          <span className="font-mono text-label-sm text-light-primary px-2.5 py-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant whitespace-nowrap">
-            {t.manual.capBoxNote}
-          </span>
+          <div className="flex flex-wrap items-center gap-gutter-xs">
+            <span className="font-mono text-label-sm text-light-primary px-2.5 py-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant whitespace-nowrap">
+              {t.manual.capBoxNote}
+            </span>
+            <button
+              type="button"
+              onClick={() => downloadChamberCapacityExcel(items, transactions)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container transition-colors duration-state-change whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{t.dashboard.chamberDownloadExcel}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => downloadChamberCapacityCsv(items, transactions)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container transition-colors duration-state-change whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{t.dashboard.chamberDownloadCsv}</span>
+            </button>
+          </div>
         </header>
 
         <div className="overflow-x-auto">
@@ -868,11 +892,17 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                       <th className="px-gutter-lg py-3 font-label text-label-sm text-light-on-surface-variant">
                         {t.manual.rbacColFeature}
                       </th>
-                      <th className="px-gutter-md py-3 font-label text-label-sm text-light-on-surface-variant">
+                      <th className="px-gutter-md py-3 font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
                         {t.manual.rbacColAdmin}
                       </th>
-                      <th className="px-gutter-lg py-3 font-label text-label-sm text-light-on-surface-variant">
+                      <th className="px-gutter-md py-3 font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                        {t.manual.rbacColManager}
+                      </th>
+                      <th className="px-gutter-md py-3 font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
                         {t.manual.rbacColOperator}
+                      </th>
+                      <th className="px-gutter-lg py-3 font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                        {t.manual.rbacColViewer}
                       </th>
                     </tr>
                   </thead>
@@ -888,8 +918,14 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                         <td className="px-gutter-md py-3 text-success font-label text-label-sm">
                           {row.admin}
                         </td>
-                        <td className="px-gutter-lg py-3 text-light-on-surface-variant">
+                        <td className="px-gutter-md py-3 text-light-primary font-label text-label-sm">
+                          {row.manager}
+                        </td>
+                        <td className="px-gutter-md py-3 text-light-on-surface-variant">
                           {row.operator}
+                        </td>
+                        <td className="px-gutter-lg py-3 text-light-on-surface-variant">
+                          {row.viewer}
                         </td>
                       </tr>
                     ))}
