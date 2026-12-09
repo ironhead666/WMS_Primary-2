@@ -923,7 +923,7 @@ export function TraceabilityFifoPage() {
     const rows: (string | number)[][] = [];
     for (const r of filteredTraceRows) {
       if (r.allocations.length === 0) {
-        rows.push([
+        const baseRow: (string | number)[] = [
           r.waste.wasteDate,
           r.waste.batchRef,
           r.waste.lotIdRef || '-',
@@ -931,8 +931,11 @@ export function TraceabilityFifoPage() {
           r.waste.itemName,
           r.waste.cropYearRef || '-',
           r.waste.wasteQty,
-          '-',
-          '-',
+        ];
+        if (isAdmin) {
+          baseRow.push('-', '-');
+        }
+        baseRow.push(
           '-',
           '-',
           '-',
@@ -942,11 +945,12 @@ export function TraceabilityFifoPage() {
           r.waste.ajuRef || '-',
           0,
           r.unallocatedQty,
-          r.status,
-        ]);
+          r.status
+        );
+        rows.push(baseRow);
       } else {
         for (const alloc of r.allocations) {
-          rows.push([
+          const baseRow: (string | number)[] = [
             r.waste.wasteDate,
             r.waste.batchRef,
             r.waste.lotIdRef || '-',
@@ -954,10 +958,16 @@ export function TraceabilityFifoPage() {
             r.waste.itemName,
             alloc.cropYear !== '-' ? alloc.cropYear : r.waste.cropYearRef || '-',
             r.waste.wasteQty,
-            alloc.bomSharePct !== undefined
-              ? `${alloc.itemName} (${alloc.itemCode})`
-              : '-',
-            alloc.bomSharePct !== undefined ? `${alloc.bomSharePct}%` : '-',
+          ];
+          if (isAdmin) {
+            baseRow.push(
+              alloc.bomSharePct !== undefined
+                ? `${alloc.itemName} (${alloc.itemCode})`
+                : '-',
+              alloc.bomSharePct !== undefined ? `${alloc.bomSharePct}%` : '-'
+            );
+          }
+          baseRow.push(
             alloc.txTime,
             alloc.batchNo,
             alloc.lotId,
@@ -967,34 +977,35 @@ export function TraceabilityFifoPage() {
             alloc.ajuNumbers.join(', ') || '-',
             alloc.allocatedQty,
             r.unallocatedQty,
-            r.status,
-          ]);
+            r.status
+          );
+          rows.push(baseRow);
         }
       }
     }
+    const headers = [
+      'Waste Date',
+      'Waste Batch Ref',
+      'Waste Lot ID',
+      'Item Code',
+      'Item Name',
+      'Crop Year',
+      'Total Waste (kg)',
+      ...(isAdmin ? ['BOM Source Material', 'BOM Share (%)'] : []),
+      'FIFO Lot Time',
+      'FIFO Batch No',
+      'FIFO Lot ID',
+      'Source Carton & Barcode',
+      'Origin / Supplier',
+      'PO No.',
+      'Registration / AJU No.',
+      'Allocated from Lot (kg)',
+      'Unallocated Waste (kg)',
+      'Trace Status',
+    ];
     exportToCsv(
       `fifo_waste_traceability_${activeMonth || 'all'}.csv`,
-      [
-        'Waste Date',
-        'Waste Batch Ref',
-        'Waste Lot ID',
-        'Item Code',
-        'Item Name',
-        'Crop Year',
-        'Total Waste (kg)',
-        'BOM Source Material',
-        'BOM Share (%)',
-        'FIFO Lot Time',
-        'FIFO Batch No',
-        'FIFO Lot ID',
-        'Source Carton & Barcode',
-        'Origin / Supplier',
-        'PO No.',
-        'Registration / AJU No.',
-        'Allocated from Lot (kg)',
-        'Unallocated Waste (kg)',
-        'Trace Status',
-      ],
+      headers,
       rows
     );
   };
@@ -1655,92 +1666,94 @@ export function TraceabilityFifoPage() {
         </div>
       </section>
 
-      {/* Calculation Formulas & Logic Explanation */}
-      <section
-        aria-label={t.traceability.formulaTitle}
-        className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
-      >
-        <div className="flex flex-wrap items-start justify-between gap-gutter-md">
-          <div className="flex flex-col gap-gutter-xs">
-            <div className="flex items-center gap-gutter-xs">
-              <Calculator className="w-5 h-5 text-light-primary shrink-0" aria-hidden="true" />
-              <h3 className="font-headline text-headline-md text-light-on-surface">
-                {t.traceability.formulaTitle}
-              </h3>
-            </div>
-            <p className="font-body text-body-md text-light-on-surface-variant">
-              {t.traceability.formulaSubtitle}
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowFormulas((prev) => !prev)}
-            className="inline-flex items-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-label text-label-sm text-light-primary hover:bg-light-surface-container-low/80 whitespace-nowrap transition-colors duration-state-change"
-          >
-            {showFormulas ? (
-              <ChevronUp className="w-4 h-4" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="w-4 h-4" aria-hidden="true" />
-            )}
-            <span>
-              {showFormulas ? t.traceability.formulaHide : t.traceability.formulaShow}
-            </span>
-          </button>
-        </div>
-
-        {showFormulas && (
-          <div className="flex flex-col gap-gutter-md">
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-gutter-md">
-              <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col gap-gutter-xs">
-                <h4 className="font-label text-label-lg text-light-on-surface">
-                  {t.traceability.formulaStep1Title}
-                </h4>
-                <div className="rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant px-2.5 py-1.5 font-mono text-mono-sm text-light-primary break-words">
-                  {t.traceability.formulaStep1Eq}
-                </div>
-                <p className="font-body text-body-md text-light-on-surface-variant">
-                  {t.traceability.formulaStep1Desc}
-                </p>
-              </article>
-
-              <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col gap-gutter-xs">
-                <h4 className="font-label text-label-lg text-light-on-surface">
-                  {t.traceability.formulaStep2Title}
-                </h4>
-                <div className="rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant px-2.5 py-1.5 font-mono text-mono-sm text-light-primary flex flex-col gap-1 break-words">
-                  <span>{t.traceability.formulaStep2Eq1}</span>
-                  <span>{t.traceability.formulaStep2Eq2}</span>
-                </div>
-                <p className="font-body text-body-md text-light-on-surface-variant">
-                  {t.traceability.formulaStep2Desc}
-                </p>
-              </article>
-
-              <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col gap-gutter-xs">
-                <h4 className="font-label text-label-lg text-light-on-surface">
-                  {t.traceability.formulaStep3Title}
-                </h4>
-                <div className="rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant px-2.5 py-1.5 font-mono text-mono-sm text-light-primary break-words">
-                  {t.traceability.formulaStep3Eq}
-                </div>
-                <p className="font-body text-body-md text-light-on-surface-variant">
-                  {t.traceability.formulaStep3Desc}
-                </p>
-              </article>
-            </div>
-
-            <div className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant px-3.5 py-2.5 flex flex-col gap-1">
-              <span className="font-label text-label-sm text-light-primary">
-                {t.traceability.formulaExampleTitle}
-              </span>
-              <p className="font-body text-body-md text-light-on-surface tabular-nums">
-                {t.traceability.formulaExampleBody}
+      {/* Calculation Formulas & Logic Explanation (Admin Only - confidential BOM ratios) */}
+      {isAdmin && (
+        <section
+          aria-label={t.traceability.formulaTitle}
+          className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-gutter-md">
+            <div className="flex flex-col gap-gutter-xs">
+              <div className="flex items-center gap-gutter-xs">
+                <Calculator className="w-5 h-5 text-light-primary shrink-0" aria-hidden="true" />
+                <h3 className="font-headline text-headline-md text-light-on-surface">
+                  {t.traceability.formulaTitle}
+                </h3>
+              </div>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.traceability.formulaSubtitle}
               </p>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setShowFormulas((prev) => !prev)}
+              className="inline-flex items-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-label text-label-sm text-light-primary hover:bg-light-surface-container-low/80 whitespace-nowrap transition-colors duration-state-change"
+            >
+              {showFormulas ? (
+                <ChevronUp className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="w-4 h-4" aria-hidden="true" />
+              )}
+              <span>
+                {showFormulas ? t.traceability.formulaHide : t.traceability.formulaShow}
+              </span>
+            </button>
           </div>
-        )}
-      </section>
+
+          {showFormulas && (
+            <div className="flex flex-col gap-gutter-md">
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-gutter-md">
+                <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col gap-gutter-xs">
+                  <h4 className="font-label text-label-lg text-light-on-surface">
+                    {t.traceability.formulaStep1Title}
+                  </h4>
+                  <div className="rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant px-2.5 py-1.5 font-mono text-mono-sm text-light-primary break-words">
+                    {t.traceability.formulaStep1Eq}
+                  </div>
+                  <p className="font-body text-body-md text-light-on-surface-variant">
+                    {t.traceability.formulaStep1Desc}
+                  </p>
+                </article>
+
+                <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col gap-gutter-xs">
+                  <h4 className="font-label text-label-lg text-light-on-surface">
+                    {t.traceability.formulaStep2Title}
+                  </h4>
+                  <div className="rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant px-2.5 py-1.5 font-mono text-mono-sm text-light-primary flex flex-col gap-1 break-words">
+                    <span>{t.traceability.formulaStep2Eq1}</span>
+                    <span>{t.traceability.formulaStep2Eq2}</span>
+                  </div>
+                  <p className="font-body text-body-md text-light-on-surface-variant">
+                    {t.traceability.formulaStep2Desc}
+                  </p>
+                </article>
+
+                <article className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col gap-gutter-xs">
+                  <h4 className="font-label text-label-lg text-light-on-surface">
+                    {t.traceability.formulaStep3Title}
+                  </h4>
+                  <div className="rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant px-2.5 py-1.5 font-mono text-mono-sm text-light-primary break-words">
+                    {t.traceability.formulaStep3Eq}
+                  </div>
+                  <p className="font-body text-body-md text-light-on-surface-variant">
+                    {t.traceability.formulaStep3Desc}
+                  </p>
+                </article>
+              </div>
+
+              <div className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant px-3.5 py-2.5 flex flex-col gap-1">
+                <span className="font-label text-label-sm text-light-primary">
+                  {t.traceability.formulaExampleTitle}
+                </span>
+                <p className="font-body text-body-md text-light-on-surface tabular-nums">
+                  {t.traceability.formulaExampleBody}
+                </p>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* 3 Equal KPI Summary Cards */}
       <section
@@ -1818,7 +1831,7 @@ export function TraceabilityFifoPage() {
               </button>
             </div>
             <p className="font-body text-body-md text-light-on-surface-variant">
-              {t.traceability.chainSubtitle}
+              {isAdmin ? t.traceability.chainSubtitle : t.traceability.bomAdminOnlyNotice}
             </p>
           </div>
 
@@ -2025,11 +2038,11 @@ export function TraceabilityFifoPage() {
                               {t.traceability.cropPrefix} {row.waste.cropYearRef}
                             </span>
                           )}
-                          {row.bomExploded && row.bomBreakdown && (
+                          {isAdmin && row.bomExploded && row.bomBreakdown && (
                             <button
                               type="button"
                               onClick={() => toggleBomRow(row.waste.id)}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-light-primary/10 text-light-primary font-label text-label-sm hover:bg-light-primary/20 whitespace-nowrap transition-colors duration-state-change"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-DEFAULT bg-light-primary/10 text-light-primary font-label text-label-sm hover:bg-light-primary/20 whitespace-nowrap transition-colors duration-state-change"
                             >
                               <GitBranch className="w-3 h-3" aria-hidden="true" />
                               <span>
@@ -2053,7 +2066,8 @@ export function TraceabilityFifoPage() {
                         <div className="font-mono text-label-sm text-light-on-surface-variant">
                           {row.waste.itemCode} · {row.waste.lineOrReason}
                         </div>
-                        {row.bomExploded &&
+                        {isAdmin &&
+                          row.bomExploded &&
                           row.bomBreakdown &&
                           expandedBomRowIds.has(row.waste.id) && (
                             <div className="mt-2 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-2 flex flex-col gap-1 max-h-48 overflow-auto">
@@ -2101,7 +2115,7 @@ export function TraceabilityFifoPage() {
                                 key={`${row.waste.id}-${alloc.txId}-${alloc.itemCode}`}
                                 className="flex flex-wrap items-center gap-gutter-xs text-body-md"
                               >
-                                {alloc.bomSharePct !== undefined && (
+                                {isAdmin && alloc.bomSharePct !== undefined && (
                                   <span className="inline-flex items-center px-1.5 py-0.5 rounded-DEFAULT bg-light-primary/10 text-light-primary font-mono text-label-sm tabular-nums">
                                     {alloc.itemName} · {alloc.bomSharePct}%
                                     {alloc.bomParentFallbackCode ? ` (BOM ${alloc.bomParentFallbackCode})` : ''}
@@ -2157,7 +2171,7 @@ export function TraceabilityFifoPage() {
                                 key={`orig-${row.waste.id}-${alloc.txId}-${alloc.itemCode}`}
                                 className="font-body text-body-md text-light-on-surface"
                               >
-                                {alloc.bomSharePct !== undefined
+                                {isAdmin && alloc.bomSharePct !== undefined
                                   ? `${alloc.itemName}: `
                                   : ''}
                                 {alloc.originName} / {alloc.supplierName} (Grade{' '}

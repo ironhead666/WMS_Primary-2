@@ -8,14 +8,18 @@ import {
   FileSpreadsheet,
   FlaskConical,
   PlusSquare,
+  RefreshCw,
   ShieldCheck,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { useWms } from '../context/WmsContext';
-import { ChamberCode, PageId } from '../types/wms';
+import { ChamberCode, PageId, StorageLocationCode } from '../types/wms';
 import {
+  C48_BOX_WEIGHT_KG,
+  CHAMBER_CAPACITIES,
   CHAMBER_CODES,
+  computeAllChamberOccupancy,
   computeCropYearBalances,
   computeSlocBalances,
   formatSlocLabel,
@@ -29,12 +33,18 @@ import {
   parseProductionStockWorkbook,
   SAMPLE_PRODUCTION_MES_ROWS,
 } from '../utils/productionStockParser';
+import {
+  downloadReclaimTemplate,
+  ParsedReclaimUploadRow,
+  parseReclaimWorkbook,
+  SAMPLE_RECLAIM_UPLOAD_ROWS,
+} from '../utils/reclaimParser';
 
 interface TambahStokBaruPageProps {
   onNavigate: (page: PageId) => void;
 }
 
-type TambahStokMode = 'manual' | 'excel-prod';
+type TambahStokMode = 'manual' | 'excel-prod' | 'excel-reclaim';
 
 export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
   const {
@@ -43,6 +53,7 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
     transactions,
     recordStockIn,
     bulkRecordProductionStockIn,
+    bulkRecordReclaimStockIn,
     canViewPage,
     t,
   } = useWms();
@@ -98,9 +109,20 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
     [selectedItem, transactions]
   );
 
+  const chamberOccupancy = useMemo(
+    () => computeAllChamberOccupancy(items, transactions),
+    [items, transactions]
+  );
+
+  const selectedChamberStat = chamberOccupancy[location];
+  const selectedChamberCap = CHAMBER_CAPACITIES[location];
+
   const before = selectedItem?.stock ?? 0;
   const add = Math.max(0, Number(qtyInput || 0));
   const after = before + (Number.isNaN(add) ? 0 : add);
+  const chamberAfterKg = Number((selectedChamberStat.usedKg + (Number.isNaN(add) ? 0 : add)).toFixed(2));
+  const chamberAfterBoxesEq = Math.round((chamberAfterKg / C48_BOX_WEIGHT_KG) * 10) / 10;
+  const chamberOverCapacity = chamberAfterKg > selectedChamberCap.maxKg;
 
   const currentCropBefore =
     cropYearBalances.find((b) => b.cropYear === cropYear)?.stock ?? 0;
@@ -295,6 +317,154 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
     }
   };
 
+  // --- Mode 3: Excel Upload Reclaim Tobacco (Template -> 8000) ---
+  const reclaimFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [reclaimDestLoc, setReclaimDestLoc] = useState<StorageLocationCode>('8000');
+  const [reclaimDefaultWeight, setReclaimDefaultWeight] = useState('100');
+  const [reclaimSkipDup, setReclaimSkipDup] = useState(true);
+  const [reclaimFileName, setReclaimFileName] = useState('');
+  const [reclaimRows, setReclaimRows] = useState<ParsedReclaimUploadRow[]>([]);
+  const [reclaimFeedback, setReclaimFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+
+  const existingReclaimBarcodes = useMemo(() => {
+    const set = new Set<string>();
+    for (const tx of transactions) {
+      if (tx.reversed || tx.type !== 'STOCK_IN') continue;
+      const b = tx.barcode.trim().toUpperCase();
+      if (b && b !== '-') {
+        set.add(`${tx.itemCode}::${b}`);
+      }
+    }
+    return set;
+  }, [transactions]);
+
+  const reclaimEvaluation = useMemo(() => {
+    const seen = new Set<string>();
+    const fallbackW = Number(reclaimDefaultWeight);
+    const validFallback = !Number.isNaN(fallbackW) && fallbackW > 0 ? fallbackW : 100;
+
+    let readyCount = 0;
+    let dupOrInvalidCount = 0;
+    let totalAddKg = 0;
+
+    const evaluated = reclaimRows.map((row) => {
+      const effectiveWeight = row.usedFallbackWeight ? validFallback : row.weight;
+      const dupKey = `${row.reclaimCode}::${row.barcodeId.trim().toUpperCase()}`;
+      const isDup =
+        reclaimSkipDup &&
+        row.valid &&
+        (existingReclaimBarcodes.has(dupKey) || seen.has(dupKey));
+
+      if (row.valid && !isDup) {
+        seen.add(dupKey);
+        readyCount += 1;
+        totalAddKg = Number((totalAddKg + effectiveWeight).toFixed(2));
+      } else {
+        dupOrInvalidCount += 1;
+      }
+
+      const isNewItem = !registeredItemCodes.has(row.reclaimCode);
+
+      return {
+        ...row,
+        weight: effectiveWeight,
+        isDup,
+        isNewItem,
+        willImport: row.valid && !isDup,
+      };
+    });
+
+    return {
+      rows: evaluated,
+      readyCount,
+      dupOrInvalidCount,
+      totalAddKg,
+    };
+  }, [
+    reclaimRows,
+    reclaimDefaultWeight,
+    reclaimSkipDup,
+    existingReclaimBarcodes,
+    registeredItemCodes,
+  ]);
+
+  const handleReclaimFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setReclaimFeedback(null);
+    try {
+      const buffer = await file.arrayBuffer();
+      const parsed = parseReclaimWorkbook(buffer, {
+        defaultWeight: Number(reclaimDefaultWeight) || 100,
+      });
+      if (parsed.length === 0) {
+        setReclaimRows([]);
+        setReclaimFileName('');
+        setReclaimFeedback({ ok: false, text: t.tambahStok.excelEmptyFileError });
+        return;
+      }
+      setReclaimRows(parsed);
+      setReclaimFileName(file.name);
+    } catch {
+      setReclaimFeedback({ ok: false, text: t.tambahStok.excelParseError });
+    }
+  };
+
+  const handleLoadReclaimSample = () => {
+    setReclaimFeedback(null);
+    setReclaimRows(SAMPLE_RECLAIM_UPLOAD_ROWS);
+    setReclaimFileName('reclaim_tobacco_sample_2026_12.xlsx');
+  };
+
+  const handleClearReclaimPreview = () => {
+    setReclaimRows([]);
+    setReclaimFileName('');
+    setReclaimFeedback(null);
+  };
+
+  const handleCommitReclaimStockIn = () => {
+    const importRows = reclaimEvaluation.rows
+      .filter((r) => r.willImport)
+      .map((r) => ({
+        barcodeId: r.barcodeId,
+        finishedGoodsCode: r.finishedGoodsCode,
+        finishedGoodsName: r.finishedGoodsName,
+        weight: r.weight,
+        reclaimCode: r.reclaimCode,
+        reclaimName: r.reclaimName,
+        cutRagCode: r.cutRagCode,
+        cutRagName: r.cutRagName,
+        type: r.type,
+        packingDate: r.packingDate,
+        bestBeforeDate: r.bestBeforeDate,
+        location: reclaimDestLoc,
+        cutWidth: r.cutWidth,
+        tjns: r.tjns,
+        specialLeaf: r.specialLeaf,
+        wipType: r.wipType,
+        expiredDate: r.expiredDate,
+        createDate: r.createDate,
+        masterData: r.masterData,
+      }));
+
+    const res = bulkRecordReclaimStockIn(
+      importRows,
+      reclaimFileName || 'reclaim_upload.xlsx',
+      reclaimDestLoc,
+      reclaimSkipDup
+    );
+    setReclaimFeedback({ ok: res.ok, text: res.message });
+    if (res.ok) {
+      setReclaimRows([]);
+      setReclaimFileName('');
+    }
+  };
+
   return (
     <>
       {/* Contextual Back Link + Page Header */}
@@ -361,6 +531,20 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
           >
             <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
             <span>{t.tambahStok.tabExcelProd}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'excel-reclaim'}
+            onClick={() => setMode('excel-reclaim')}
+            className={`inline-flex items-center gap-gutter-xs px-4 py-2 rounded-sm font-label text-label-lg transition-colors duration-state-change whitespace-nowrap ${
+              mode === 'excel-reclaim'
+                ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+                : 'text-light-on-surface-variant hover:text-light-on-surface'
+            }`}
+          >
+            <RefreshCw className="w-4 h-4" aria-hidden="true" />
+            <span>{t.tambahStok.tabExcelReclaim}</span>
           </button>
         </div>
       </div>
@@ -506,17 +690,38 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                     onChange={(e) => setLocation(e.target.value as ChamberCode)}
                     className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
                   >
-                    {CHAMBER_CODES.map((ch) => (
-                      <option key={ch} value={ch}>
-                        {formatSlocLabel(ch)}
-                        {slocBalances
-                          ? ` (${slocBalances.chambers[ch].toLocaleString('id-ID')} kg)`
-                          : ''}
-                      </option>
-                    ))}
+                    {CHAMBER_CODES.map((ch) => {
+                      const stat = chamberOccupancy[ch];
+                      const cap = CHAMBER_CAPACITIES[ch];
+                      return (
+                        <option key={ch} value={ch}>
+                          {formatSlocLabel(ch)} ({stat.usedKg.toLocaleString('id-ID')} /{' '}
+                          {cap.maxKg.toLocaleString('id-ID')} kg · maks.{' '}
+                          {cap.maxBoxes.toLocaleString('id-ID')} C48)
+                        </option>
+                      );
+                    })}
                   </select>
                 </label>
               </div>
+
+              {chamberOverCapacity && (
+                <div
+                  role="alert"
+                  className="rounded-DEFAULT bg-light-error-container text-light-on-error-container border border-light-error/25 px-3 py-2 font-body text-body-md flex items-center gap-gutter-xs"
+                >
+                  <AlertCircle className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+                  <span>
+                    {t.messages.chamberCapacityExceeded(
+                      selectedChamberCap.label,
+                      selectedChamberStat.usedKg.toLocaleString('id-ID'),
+                      selectedChamberCap.maxKg.toLocaleString('id-ID'),
+                      selectedChamberCap.maxBoxes.toLocaleString('id-ID'),
+                      (Number.isNaN(add) ? 0 : add).toLocaleString('id-ID')
+                    )}
+                  </span>
+                </div>
+              )}
 
               <label className="flex flex-col gap-gutter-xs">
                 <span className="font-label text-label-lg text-light-on-surface">
@@ -650,26 +855,66 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
             )}
 
             {slocBalances && (
-              <div className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-sm flex flex-col gap-1.5">
-                <span className="font-label text-label-sm text-light-on-surface-variant">
-                  {t.tambahStok.slocRouteTitle}
-                </span>
+              <div className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-sm flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    {t.tambahStok.slocRouteTitle}
+                  </span>
+                  <span className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
+                    {selectedChamberCap.label}: {chamberAfterBoxesEq.toLocaleString('id-ID')} /{' '}
+                    {selectedChamberCap.maxBoxes.toLocaleString('id-ID')} C48
+                  </span>
+                </div>
                 <p className="font-mono text-mono-sm text-light-primary">
                   {t.tambahStok.slocRouteDesc(formatSlocLabel(location))}
                 </p>
-                <div className="flex flex-wrap gap-1.5 pt-1 border-t border-light-outline-variant/60">
-                  {CHAMBER_CODES.map((ch) => (
-                    <span
-                      key={ch}
-                      className={`inline-flex items-center px-2 py-0.5 rounded-DEFAULT border font-mono text-label-sm tabular-nums ${
-                        ch === location
-                          ? 'bg-light-primary/10 border-light-primary/40 text-light-primary'
-                          : 'bg-light-surface-container-lowest border-light-outline-variant text-light-on-surface'
+                <div className="flex flex-col gap-1">
+                  <div className="h-2 w-full rounded-sm bg-light-surface-container overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-state-change ${
+                        chamberOverCapacity
+                          ? 'bg-light-error'
+                          : chamberAfterKg / selectedChamberCap.maxKg >= 0.85
+                          ? 'bg-warning'
+                          : 'bg-light-primary'
                       }`}
-                    >
-                      {formatSlocLabel(ch)}: {slocBalances.chambers[ch].toLocaleString('id-ID')} kg
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.round((chamberAfterKg / selectedChamberCap.maxKg) * 100)
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between font-mono text-label-sm tabular-nums text-light-on-surface-variant">
+                    <span>
+                      {selectedChamberStat.usedKg.toLocaleString('id-ID')} →{' '}
+                      {chamberAfterKg.toLocaleString('id-ID')} kg
                     </span>
-                  ))}
+                    <span>
+                      Max {selectedChamberCap.maxKg.toLocaleString('id-ID')} kg (
+                      {selectedChamberCap.maxBoxes.toLocaleString('id-ID')} C48)
+                    </span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5 pt-1 border-t border-light-outline-variant/60">
+                  {CHAMBER_CODES.map((ch) => {
+                    const cap = CHAMBER_CAPACITIES[ch];
+                    const occ = chamberOccupancy[ch];
+                    return (
+                      <span
+                        key={ch}
+                        className={`inline-flex items-center px-2 py-0.5 rounded-DEFAULT border font-mono text-label-sm tabular-nums ${
+                          ch === location
+                            ? 'bg-light-primary/10 border-light-primary/40 text-light-primary'
+                            : 'bg-light-surface-container-lowest border-light-outline-variant text-light-on-surface'
+                        }`}
+                      >
+                        {formatSlocLabel(ch)}: {slocBalances.chambers[ch].toLocaleString('id-ID')} kg ·{' '}
+                        {occ.occupancyPct}%/{cap.maxBoxes.toLocaleString('id-ID')} C48
+                      </span>
+                    );
+                  })}
                   <span className="inline-flex items-center px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-on-surface tabular-nums">
                     8000: {slocBalances.warehouse8000.toLocaleString('id-ID')} kg
                   </span>
@@ -688,7 +933,7 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
             </div>
           </article>
         </div>
-      ) : (
+      ) : mode === 'excel-prod' ? (
         /* Mode 2: Excel Upload for Cutrag Produksi, DIET & TOAST */
         <section className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-lg">
           {/* Header & File Actions */}
@@ -983,6 +1228,328 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                       {t.tambahStok.excelCommitBtn(
                         previewEvaluation.readyCount,
                         previewEvaluation.totalAddKg.toLocaleString('id-ID')
+                      )}
+                    </span>
+                  </button>
+                </div>
+              </footer>
+            </>
+          )}
+        </section>
+      ) : (
+        /* Mode 3: Excel Upload Reclaim Tobacco (WIP Template -> 8000) */
+        <section className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-lg">
+          <header className="flex flex-wrap items-start justify-between gap-gutter-md">
+            <div className="flex flex-col gap-gutter-xs max-w-2xl">
+              <h3 className="font-headline text-headline-md text-light-on-surface">
+                {t.tambahStok.reclaimTitle}
+              </h3>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.tambahStok.reclaimSubtitle}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-gutter-sm">
+              <button
+                type="button"
+                onClick={downloadReclaimTemplate}
+                className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg hover:bg-light-surface-container-low transition-colors duration-state-change whitespace-nowrap"
+              >
+                <Download className="w-4 h-4" aria-hidden="true" />
+                <span>{t.tambahStok.reclaimDownloadTemplate}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleLoadReclaimSample}
+                className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-low text-light-primary border border-light-primary/25 font-label text-label-lg hover:bg-light-primary/10 transition-colors duration-state-change whitespace-nowrap"
+              >
+                <FlaskConical className="w-4 h-4" aria-hidden="true" />
+                <span>{t.tambahStok.reclaimLoadSample}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => reclaimFileInputRef.current?.click()}
+                className="inline-flex items-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors duration-state-change whitespace-nowrap"
+              >
+                <Upload className="w-4 h-4" aria-hidden="true" />
+                <span>{t.tambahStok.excelChooseFile}</span>
+              </button>
+              <input
+                ref={reclaimFileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={handleReclaimFileUpload}
+                className="hidden"
+              />
+            </div>
+          </header>
+
+          <div className="pt-gutter-md border-t border-light-outline-variant flex flex-col gap-gutter-md">
+            <p className="font-mono text-mono-sm text-light-on-surface-variant">
+              {t.tambahStok.reclaimDropHint}
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-md items-end">
+              <label className="flex flex-col gap-gutter-xs">
+                <span className="font-label text-label-lg text-light-on-surface">
+                  {t.tambahStok.reclaimDestLabel}
+                </span>
+                <select
+                  value={reclaimDestLoc}
+                  onChange={(e) =>
+                    setReclaimDestLoc(e.target.value as StorageLocationCode)
+                  }
+                  className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                >
+                  <option value="8000">{formatSlocLabel('8000')}</option>
+                  {CHAMBER_CODES.map((ch) => (
+                    <option key={ch} value={ch}>
+                      {formatSlocLabel(ch)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-gutter-xs">
+                <span className="font-label text-label-lg text-light-on-surface">
+                  {t.tambahStok.reclaimDefaultWeightLabel}
+                </span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={reclaimDefaultWeight}
+                  onChange={(e) => setReclaimDefaultWeight(e.target.value)}
+                  className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm tabular-nums focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                />
+              </label>
+
+              <label className="flex items-center gap-gutter-sm py-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={reclaimSkipDup}
+                  onChange={(e) => setReclaimSkipDup(e.target.checked)}
+                  className="w-4 h-4 rounded-sm border-light-outline text-light-primary focus:ring-light-primary"
+                />
+                <span className="font-body text-body-md text-light-on-surface">
+                  {t.tambahStok.reclaimSkipDuplicateLabel}
+                </span>
+              </label>
+            </div>
+          </div>
+
+          {reclaimFeedback && (
+            <div
+              role="status"
+              className={`rounded-DEFAULT border px-3 py-2.5 font-body text-body-md flex items-center gap-gutter-xs ${
+                reclaimFeedback.ok
+                  ? 'bg-success-container text-on-success-container border-success/20'
+                  : 'bg-light-error-container text-light-on-error-container border-light-error/20'
+              }`}
+            >
+              {reclaimFeedback.ok ? (
+                <CheckCircle2 className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+              ) : (
+                <AlertCircle className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+              )}
+              <span>{reclaimFeedback.text}</span>
+            </div>
+          )}
+
+          {reclaimRows.length === 0 ? (
+            <div className="py-12 px-4 text-center border-t border-light-outline-variant flex flex-col items-center gap-gutter-sm">
+              <RefreshCw
+                className="w-8 h-8 text-light-on-surface-variant"
+                aria-hidden="true"
+              />
+              <p className="font-body text-body-md text-light-on-surface-variant max-w-xl">
+                {t.tambahStok.reclaimEmptyPreview}
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-gutter-md py-gutter-md border-y border-light-outline-variant">
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    {t.tambahStok.excelMetricTotal}
+                  </span>
+                  <span className="font-headline text-headline-md text-light-on-surface tabular-nums">
+                    {reclaimEvaluation.rows.length}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    {t.tambahStok.excelMetricReady}
+                  </span>
+                  <span className="font-headline text-headline-md text-success tabular-nums">
+                    {reclaimEvaluation.readyCount}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    {t.tambahStok.excelMetricDupSkipped}
+                  </span>
+                  <span className="font-headline text-headline-md text-warning tabular-nums">
+                    {reclaimEvaluation.dupOrInvalidCount}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    {t.tambahStok.excelMetricAddedKg}
+                  </span>
+                  <span className="font-headline text-headline-md text-light-primary tabular-nums">
+                    +{reclaimEvaluation.totalAddKg.toLocaleString('id-ID')} kg
+                  </span>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto max-h-96 overflow-y-auto">
+                <table className="w-full border-collapse text-left">
+                  <thead className="sticky top-0 bg-light-surface-container-low z-10">
+                    <tr className="border-y border-light-outline-variant">
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.excelColRow}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.reclaimColBarcode}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.reclaimColReclaim}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.reclaimColFg}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.reclaimColCutRag}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.reclaimColDates}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.reclaimColMeta}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                        {t.tambahStok.reclaimColWeight}
+                      </th>
+                      <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                        {t.tambahStok.excelColStatus}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                    {reclaimEvaluation.rows.map((row, idx) => {
+                      const statusText = !row.valid
+                        ? `${t.tambahStok.excelStatusInvalid}${
+                            row.errorReason ? ` (${row.errorReason})` : ''
+                          }`
+                        : row.isDup
+                        ? t.tambahStok.reclaimDupStatus
+                        : row.isNewItem
+                        ? t.tambahStok.excelStatusNewItem
+                        : t.tambahStok.excelStatusReady;
+
+                      const statusClass = !row.valid
+                        ? 'text-light-error'
+                        : row.isDup
+                        ? 'text-warning'
+                        : row.isNewItem
+                        ? 'text-light-primary'
+                        : 'text-success';
+
+                      return (
+                        <tr
+                          key={`${row.rowNumber}-${row.barcodeId}-${idx}`}
+                          className={`hover:bg-light-surface-container-low/50 ${
+                            !row.willImport ? 'opacity-60' : ''
+                          }`}
+                        >
+                          <td className="px-3 py-2 font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                            {idx + 1}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-mono-sm text-light-primary whitespace-nowrap">
+                            {row.barcodeId || '-'}
+                          </td>
+                          <td className="px-3 py-2 max-w-[220px]">
+                            <div className="font-mono text-mono-sm text-light-on-surface">
+                              {row.reclaimCode || '-'}
+                            </div>
+                            <div
+                              className="text-label-sm text-light-on-surface-variant truncate"
+                              title={row.reclaimName}
+                            >
+                              {row.reclaimName || '-'}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 max-w-[200px]">
+                            <div className="font-mono text-mono-sm text-light-on-surface">
+                              {row.finishedGoodsCode || '-'}
+                            </div>
+                            <div
+                              className="text-label-sm text-light-on-surface-variant truncate"
+                              title={row.finishedGoodsName}
+                            >
+                              {row.finishedGoodsName || '-'}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 max-w-[200px]">
+                            <div className="font-mono text-mono-sm text-light-on-surface">
+                              {row.cutRagCode || '-'}
+                            </div>
+                            <div
+                              className="text-label-sm text-light-on-surface-variant truncate"
+                              title={row.cutRagName}
+                            >
+                              {row.cutRagName || '-'}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 font-mono text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                            <div>{row.packingDate || '-'}</div>
+                            <div>{row.expiredDate || row.bestBeforeDate || '-'}</div>
+                          </td>
+                          <td className="px-3 py-2 font-mono text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                            {row.cutWidth ? `CW ${row.cutWidth}` : '-'} · WIP {row.wipType || '1'} · Leaf {row.specialLeaf || 'N'}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-mono-sm tabular-nums text-right whitespace-nowrap">
+                            {row.weight.toLocaleString('id-ID')} kg
+                          </td>
+                          <td className={`px-3 py-2 font-label text-label-sm whitespace-nowrap ${statusClass}`}>
+                            {statusText}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <footer className="pt-gutter-sm border-t border-light-outline-variant flex flex-wrap items-center justify-between gap-gutter-sm">
+                <span className="font-mono text-mono-sm text-light-on-surface-variant">
+                  {reclaimFileName}
+                </span>
+
+                <div className="flex flex-wrap items-center gap-gutter-sm">
+                  <button
+                    type="button"
+                    onClick={handleClearReclaimPreview}
+                    className="inline-flex items-center gap-gutter-xs px-4 py-2.5 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg hover:bg-light-surface-container-low transition-colors duration-state-change whitespace-nowrap"
+                  >
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
+                    <span>{t.tambahStok.excelClearRows}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={reclaimEvaluation.readyCount === 0}
+                    onClick={handleCommitReclaimStockIn}
+                    className="inline-flex items-center gap-gutter-sm px-5 py-2.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container disabled:opacity-45 disabled:cursor-not-allowed transition-colors duration-state-change whitespace-nowrap"
+                  >
+                    <PlusSquare className="w-[18px] h-[18px]" aria-hidden="true" />
+                    <span>
+                      {t.tambahStok.reclaimCommitBtn(
+                        reclaimEvaluation.readyCount,
+                        reclaimEvaluation.totalAddKg.toLocaleString('id-ID')
                       )}
                     </span>
                   </button>

@@ -31,6 +31,7 @@ export const INITIAL_ROLE_PERMISSIONS: RoleViewPermissions = {
     laporan: true,
     pembatalan: true,
     traceability: true,
+    manual: true,
     setting: true,
   },
   OPERATOR: {
@@ -41,6 +42,7 @@ export const INITIAL_ROLE_PERMISSIONS: RoleViewPermissions = {
     laporan: true,
     pembatalan: false,
     traceability: true,
+    manual: true,
     setting: false,
   },
 };
@@ -163,6 +165,72 @@ const AUXILIARY_ITEMS: {
   { code: '1000021701', name: 'FZWCRO', category: 'STEM', grade: 'FZW', openingStock: 2100, minThreshold: 800, qtyRule: 'Ikut Weight Barcode (21 Digit)' },
 ];
 
+const RECLAIM_SEED_SPECS: {
+  code: string;
+  name: string;
+  grade: string;
+  fgCode: string;
+  fgName: string;
+  cutRagCode: string;
+  cutRagName: string;
+  cutWidth: string;
+  packingDate: string;
+  bestBeforeDate: string;
+  expiredDate: string;
+  createDate: string;
+  boxesIn8000: string[];
+  boxesMoved7100: string[];
+}[] = [
+  {
+    code: '1000055936',
+    name: 'RECLAIMED TOBACCO;1000051974;1;-;Y;COMMO',
+    grade: 'RCM',
+    fgCode: '10008813A1',
+    fgName: 'ESSE LIGHT[INA];GLOBAL;ASIA PACIFIC;100;',
+    cutRagCode: '1000051974',
+    cutRagName: 'CUTRAG;X;12.7;3A(INA);61(INA);GENERAL;AN',
+    cutWidth: '0.75',
+    packingDate: '2026-12-06',
+    bestBeforeDate: '2027-06-06',
+    expiredDate: '06-June-2027',
+    createDate: '07-December-2026',
+    boxesIn8000: ['A004', 'A005', 'A003'],
+    boxesMoved7100: ['A001', 'A002'],
+  },
+  {
+    code: '1000055132',
+    name: 'Reclaim Tobbaco; CARNIVAL R ;10000411A4;',
+    grade: 'RCC',
+    fgCode: '10000411A4',
+    fgName: 'CARNIVAL R[INA];GLOBAL;ASIA PACIFIC;83;K',
+    cutRagCode: '100052969',
+    cutRagName: 'CUT-RAG;13;58(INA);69(INA);GENERAL;AN',
+    cutWidth: '0.9',
+    packingDate: '2026-12-06',
+    bestBeforeDate: '2027-06-06',
+    expiredDate: '06-June-2027',
+    createDate: '07-December-2026',
+    boxesIn8000: ['A006', 'A005'],
+    boxesMoved7100: ['A001'],
+  },
+  {
+    code: '1000047591',
+    name: 'RECLAIMED TOBACCO;1000043829;1;-;Y;COMMO',
+    grade: 'RCB',
+    fgCode: '10008940A0',
+    fgName: "ESSE IT'S BURBLE PURPLE[INA];GLOBAL;ASIA",
+    cutRagCode: '1000043829',
+    cutRagName: "CUT-RAG;ESSE IT'S BUBBLE PURPLE;13;75A;1",
+    cutWidth: '0.75',
+    packingDate: '2026-12-03',
+    bestBeforeDate: '2027-06-03',
+    expiredDate: '03-June-2027',
+    createDate: '04-December-2026',
+    boxesIn8000: ['A006', 'A005'],
+    boxesMoved7100: [],
+  },
+];
+
 function make21DigitBarcode(
   spec: BomRawMaterialSpec,
   cy2: string,
@@ -184,6 +252,7 @@ function buildSeedDataset(): {
     'CHAMBER_3',
     'CHAMBER_4',
     'CHAMBER_5',
+    'CHAMBER_6',
   ] as const;
 
   const rawEvents: Omit<StockTransaction, 'id' | 'beforeStock' | 'afterStock'>[] = [
@@ -338,16 +407,16 @@ function buildSeedDataset(): {
   ];
 
   // Generate complete Oct -> Dec 2026 Flow:
-  // STOCK_IN (Chamber 1-5, PO & AJU wajib, tanpa Batch/Lot ID)
+  // STOCK_IN (Chamber 1-6, PO & AJU wajib, tanpa Batch/Lot ID)
   // -> TRANSFER_WAREHOUSE (Chamber -> Gudang Besar 8000)
   // -> MOVE_TO_PRODUCTION (Gudang Besar 8000 -> Shop Floor 7100)
   BOM_RAW_MATERIAL_SPECS.forEach((spec, idx) => {
     const seq = idx + 1;
     const isStem = spec.code === '1000026270';
 
-    const chamberOct = CHAMBERS[idx % 5];
-    const chamberNov = CHAMBERS[(idx + 1) % 5];
-    const chamberDec = CHAMBERS[(idx + 2) % 5];
+    const chamberOct = CHAMBERS[idx % 6];
+    const chamberNov = CHAMBERS[(idx + 1) % 6];
+    const chamberDec = CHAMBERS[(idx + 2) % 6];
     const chamberLabel = (c: string) => `Chamber ${c.replace('CHAMBER_', '')}`;
 
     const octMove = Math.ceil(spec.qtyPer100Kg * 200) + (spec.extraOctMove ?? 0);
@@ -702,10 +771,116 @@ function buildSeedDataset(): {
     gradeType: aux.category,
   }));
 
+  const reclaimTransactions: StockTransaction[] = [];
+  const reclaimItems: StockItem[] = [];
+  const reclaimGrades: MasterGrade[] = [];
+  let reclaimTxId = 501;
+
+  for (const spec of RECLAIM_SEED_SPECS) {
+    const yy = spec.packingDate.slice(2, 4);
+    const mm = spec.packingDate.slice(5, 7);
+    const dd = spec.packingDate.slice(8, 10);
+    const yymmdd = `${yy}${mm}${dd}`;
+    const allBoxes = [...spec.boxesMoved7100, ...spec.boxesIn8000];
+    let running = 0;
+
+    const meta = {
+      finishedGoodsCode: spec.fgCode,
+      finishedGoodsName: spec.fgName,
+      cutRagCode: spec.cutRagCode,
+      cutRagName: spec.cutRagName,
+      packingDate: spec.packingDate,
+      bestBeforeDate: spec.bestBeforeDate,
+      cutWidth: spec.cutWidth,
+      specialLeaf: 'N',
+      wipType: '1',
+      expiredDate: spec.expiredDate,
+      createDate: spec.createDate,
+      masterData: `Cut-Width(${spec.cutWidth}), TJNS( ), Special Leaf(N)`,
+    };
+
+    allBoxes.forEach((boxSeq, bIdx) => {
+      const barcodeId = `1ID4${yymmdd}00${spec.code}100${boxSeq}`;
+      const lotId = `RCM-${yymmdd}-${boxSeq}`;
+      const before = running;
+      const after = before + 100;
+      running = after;
+      reclaimTransactions.push({
+        id: reclaimTxId++,
+        time: `${spec.packingDate} 08:${String(10 + bIdx * 5).padStart(2, '0')}`,
+        type: 'STOCK_IN',
+        itemCode: spec.code,
+        itemName: spec.name,
+        qtyDelta: 100,
+        beforeStock: before,
+        afterStock: after,
+        toLocation: '8000',
+        barcode: barcodeId,
+        batchNo: spec.packingDate,
+        lotId,
+        cartonNo: boxSeq,
+        gradeCode: spec.grade,
+        operator: 'admin',
+        note: `Reclaim In (8000) · FG ${spec.fgCode} · CutRag ${spec.cutRagCode}`,
+        reclaimMeta: meta,
+      });
+    });
+
+    spec.boxesMoved7100.forEach((boxSeq, mIdx) => {
+      const barcodeId = `1ID4${yymmdd}00${spec.code}100${boxSeq}`;
+      const lotId = `RCM-${yymmdd}-${boxSeq}`;
+      const before = running;
+      const after = before - 100;
+      running = after;
+      reclaimTransactions.push({
+        id: reclaimTxId++,
+        time: `2026-12-07 10:${String(15 + mIdx * 10).padStart(2, '0')}`,
+        type: 'MOVE_TO_PRODUCTION',
+        itemCode: spec.code,
+        itemName: spec.name,
+        qtyDelta: -100,
+        beforeStock: before,
+        afterStock: after,
+        fromLocation: '8000',
+        toLocation: '7100',
+        barcode: barcodeId,
+        batchNo: spec.packingDate,
+        lotId,
+        cartonNo: boxSeq,
+        gradeCode: spec.grade,
+        operator: 'operator1',
+        note: `Reclaim 8000 → Shop Floor (7100) · Blending ${spec.cutRagCode}`,
+        reclaimMeta: meta,
+      });
+    });
+
+    reclaimItems.push({
+      code: spec.code,
+      name: spec.name,
+      category: 'RECLAIM',
+      grade: spec.grade,
+      stock: running,
+      minThreshold: 200,
+      qtyRule: 'Barcode Reclaim 29-Digit (8000 → 7100)',
+    });
+
+    reclaimGrades.push({
+      code: spec.grade,
+      defaultQty: 100,
+      targetItemCode: spec.code,
+      gradeType: 'RECLAIM',
+    });
+  }
+
+  const allTransactions = [...reclaimTransactions.reverse(), ...transactions].sort((a, b) => {
+    const cmp = b.time.localeCompare(a.time);
+    return cmp !== 0 ? cmp : b.id - a.id;
+  });
+
   return {
-    items: [...bomItems, ...auxStockItems],
-    grades: [...bomGrades, ...auxGrades],
-    transactions,
+    items: [...bomItems, ...auxStockItems, ...reclaimItems],
+    grades: [...bomGrades, ...auxGrades, ...reclaimGrades],
+    transactions: allTransactions,
   };
 }
 

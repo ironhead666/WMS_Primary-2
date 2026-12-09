@@ -9,6 +9,7 @@ import {
   SlidersHorizontal,
   User as UserIcon,
   Warehouse,
+  Workflow,
 } from 'lucide-react';
 import { useWms } from '../context/WmsContext';
 import { PageId } from '../types/wms';
@@ -65,6 +66,11 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
       id: 'traceability',
       label: t.common.navTraceability,
       icon: <GitBranch className="w-[18px] h-[18px]" aria-hidden="true" />,
+    },
+    {
+      id: 'manual',
+      label: t.common.navManual,
+      icon: <Workflow className="w-[18px] h-[18px]" aria-hidden="true" />,
     },
   ];
 

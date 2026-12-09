@@ -12,6 +12,8 @@ import { StockStatusBadge, TransactionTypeBadge } from '../components/StatusBadg
 import { useWms } from '../context/WmsContext';
 import { ChamberCode, PageId, SaldoViewMode, SlocFilterKey } from '../types/wms';
 import {
+  C48_BOX_WEIGHT_KG,
+  CHAMBER_CAPACITIES,
   CHAMBER_CODES,
   computeCropYearBalances,
   computeSlocBalances,
@@ -35,6 +37,7 @@ export function DashboardPage({
   onOpenSloc,
 }: DashboardPageProps) {
   const {
+    currentUser,
     items,
     grades,
     transactions,
@@ -45,6 +48,8 @@ export function DashboardPage({
     canViewPage,
     t,
   } = useWms();
+
+  const isAdmin = currentUser?.role === 'ADMIN';
 
   const availableMonths = useMemo(() => {
     const set = new Set<string>();
@@ -154,6 +159,7 @@ export function DashboardPage({
       CHAMBER_3: { key: 'CHAMBER_3', label: 'Chamber 3', qty: 0, skuCount: 0, topItemName: '', topItemQty: 0 },
       CHAMBER_4: { key: 'CHAMBER_4', label: 'Chamber 4', qty: 0, skuCount: 0, topItemName: '', topItemQty: 0 },
       CHAMBER_5: { key: 'CHAMBER_5', label: 'Chamber 5', qty: 0, skuCount: 0, topItemName: '', topItemQty: 0 },
+      CHAMBER_6: { key: 'CHAMBER_6', label: 'Chamber 6', qty: 0, skuCount: 0, topItemName: '', topItemQty: 0 },
       '8000': { key: '8000', label: 'Gudang Besar (8000)', qty: 0, skuCount: 0, topItemName: '', topItemQty: 0 },
     };
 
@@ -568,10 +574,11 @@ export function DashboardPage({
               const total = slocOverview.totalWarehouse || 1;
               const fills: Record<ChamberCode | '8000', string> = {
                 CHAMBER_1: 'fill-light-primary',
-                CHAMBER_2: 'fill-light-primary/80',
-                CHAMBER_3: 'fill-light-primary/65',
-                CHAMBER_4: 'fill-light-primary/50',
-                CHAMBER_5: 'fill-light-primary/35',
+                CHAMBER_2: 'fill-light-primary/85',
+                CHAMBER_3: 'fill-light-primary/70',
+                CHAMBER_4: 'fill-light-primary/55',
+                CHAMBER_5: 'fill-light-primary/40',
+                CHAMBER_6: 'fill-light-primary/25',
                 '8000': 'fill-success',
               };
               let cursor = 0;
@@ -597,7 +604,7 @@ export function DashboardPage({
           </svg>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y sm:divide-y-0 sm:divide-x divide-light-outline-variant border border-light-outline-variant rounded-DEFAULT overflow-hidden">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 divide-y sm:divide-y-0 sm:divide-x divide-light-outline-variant border border-light-outline-variant rounded-DEFAULT overflow-hidden">
           {slocOverview.zones.map((zone) => {
             const swatchClass =
               zone.key === '8000'
@@ -605,12 +612,18 @@ export function DashboardPage({
                 : zone.key === 'CHAMBER_1'
                 ? 'bg-light-primary'
                 : zone.key === 'CHAMBER_2'
-                ? 'bg-light-primary/80'
+                ? 'bg-light-primary/85'
                 : zone.key === 'CHAMBER_3'
-                ? 'bg-light-primary/65'
+                ? 'bg-light-primary/70'
                 : zone.key === 'CHAMBER_4'
-                ? 'bg-light-primary/50'
-                : 'bg-light-primary/35';
+                ? 'bg-light-primary/55'
+                : zone.key === 'CHAMBER_5'
+                ? 'bg-light-primary/40'
+                : 'bg-light-primary/25';
+
+            const cap = zone.key !== '8000' ? CHAMBER_CAPACITIES[zone.key] : null;
+            const boxesEq = cap ? Math.round(zone.qty / C48_BOX_WEIGHT_KG) : null;
+            const capPct = cap ? Math.min(100, (zone.qty / cap.maxKg) * 100) : null;
 
             return (
               <button
@@ -636,6 +649,11 @@ export function DashboardPage({
                   <span className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
                     {zone.sharePct}% · {t.dashboard.slocSkuCount(zone.skuCount)}
                   </span>
+                  {cap && boxesEq !== null && capPct !== null && (
+                    <span className="font-mono text-label-sm text-light-primary tabular-nums">
+                      ~{boxesEq.toLocaleString('id-ID')}/{cap.maxBoxes.toLocaleString('id-ID')} C48 ({capPct.toFixed(1)}%)
+                    </span>
+                  )}
                 </div>
 
                 <span className="font-body text-label-sm text-light-on-surface-variant truncate">
@@ -1097,7 +1115,7 @@ export function DashboardPage({
                           <span className="font-mono text-label-sm text-light-on-surface-variant tabular-nums truncate">
                             {row.waste.wasteDate} · Batch {row.waste.batchRef}
                             {row.waste.lotIdRef ? ` · ${row.waste.lotIdRef}` : ''}
-                            {row.bomExploded && row.bomBreakdown
+                            {isAdmin && row.bomExploded && row.bomBreakdown
                               ? ` · BOM ${row.bomBreakdown.length} mat`
                               : ''}
                           </span>

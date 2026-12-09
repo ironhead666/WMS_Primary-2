@@ -37,6 +37,7 @@ const VIEW_PERMISSION_KEYS: ViewPermissionKey[] = [
   'laporan',
   'pembatalan',
   'traceability',
+  'manual',
   'setting',
 ];
 

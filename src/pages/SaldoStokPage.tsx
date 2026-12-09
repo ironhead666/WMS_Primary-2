@@ -5,6 +5,8 @@ import { StockStatusBadge } from '../components/StatusBadge';
 import { useWms } from '../context/WmsContext';
 import { ChamberCode, PageId, SaldoViewMode, SlocFilterKey } from '../types/wms';
 import {
+  C48_BOX_WEIGHT_KG,
+  CHAMBER_CAPACITIES,
   CHAMBER_CODES,
   computeCropYearBalances,
   computeSlocBalances,
@@ -66,6 +68,7 @@ export function SaldoStokPage({
       CHAMBER_3: { qty: 0, skuCount: 0 },
       CHAMBER_4: { qty: 0, skuCount: 0 },
       CHAMBER_5: { qty: 0, skuCount: 0 },
+      CHAMBER_6: { qty: 0, skuCount: 0 },
       '8000': { qty: 0, skuCount: 0 },
     };
 
@@ -147,6 +150,7 @@ export function SaldoStokPage({
       CHAMBER_3: 0,
       CHAMBER_4: 0,
       CHAMBER_5: 0,
+      CHAMBER_6: 0,
     };
     let chambersSum = 0;
     let warehouse8000Sum = 0;
@@ -230,14 +234,21 @@ export function SaldoStokPage({
         label: 'Chamber 4',
         qty: summary.byZone.CHAMBER_4.qty,
         skuCount: summary.byZone.CHAMBER_4.skuCount,
-        accentDot: 'bg-light-primary/50',
+        accentDot: 'bg-light-primary/55',
       },
       {
         key: 'CHAMBER_5',
         label: 'Chamber 5',
         qty: summary.byZone.CHAMBER_5.qty,
         skuCount: summary.byZone.CHAMBER_5.skuCount,
-        accentDot: 'bg-light-primary/35',
+        accentDot: 'bg-light-primary/40',
+      },
+      {
+        key: 'CHAMBER_6',
+        label: 'Chamber 6',
+        qty: summary.byZone.CHAMBER_6.qty,
+        skuCount: summary.byZone.CHAMBER_6.skuCount,
+        accentDot: 'bg-light-primary/25',
       },
       {
         key: '8000',
@@ -268,6 +279,7 @@ export function SaldoStokPage({
       'Chamber_3_kg',
       'Chamber_4_kg',
       'Chamber_5_kg',
+      'Chamber_6_kg',
       'Total_Chambers_kg',
       'Gudang_Besar_8000_kg',
       'Total_Balance_kg',
@@ -284,6 +296,7 @@ export function SaldoStokPage({
       sloc.chambers.CHAMBER_3,
       sloc.chambers.CHAMBER_4,
       sloc.chambers.CHAMBER_5,
+      sloc.chambers.CHAMBER_6,
       sloc.chambersTotal,
       sloc.warehouse8000,
       item.stock,
@@ -407,13 +420,18 @@ export function SaldoStokPage({
           </span>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 divide-y sm:divide-y-0 sm:divide-x divide-light-outline-variant">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 divide-y sm:divide-y-0 sm:divide-x divide-light-outline-variant">
           {zoneTiles.map((tile) => {
             const isSelected = slocFilter === tile.key;
             const sharePct =
               summary.totalStock > 0
                 ? ((tile.qty / summary.totalStock) * 100).toFixed(0)
                 : '0';
+            const chamberCap =
+              tile.key !== 'ALL' && tile.key !== 'CHAMBERS_ALL' && tile.key !== '8000'
+                ? CHAMBER_CAPACITIES[tile.key]
+                : null;
+            const boxesEq = chamberCap ? Math.round(tile.qty / C48_BOX_WEIGHT_KG) : null;
 
             return (
               <button
@@ -425,7 +443,7 @@ export function SaldoStokPage({
                     prev === tile.key && tile.key !== 'ALL' ? 'ALL' : tile.key
                   )
                 }
-                className={`px-3.5 py-3 flex flex-col justify-between gap-1 text-left transition-colors duration-state-change ${
+                className={`px-3 py-3 flex flex-col justify-between gap-1 text-left transition-colors duration-state-change ${
                   isSelected
                     ? 'bg-light-primary/8'
                     : 'bg-light-surface-container-lowest hover:bg-light-surface-container-low'
@@ -454,7 +472,9 @@ export function SaldoStokPage({
                 </span>
 
                 <span className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
-                  {sharePct}% · {tile.skuCount} SKU
+                  {chamberCap && boxesEq !== null
+                    ? `${boxesEq.toLocaleString('id-ID')}/${chamberCap.maxBoxes.toLocaleString('id-ID')} C48`
+                    : `${sharePct}% · ${tile.skuCount} SKU`}
                 </span>
               </button>
             );
@@ -611,6 +631,7 @@ export function SaldoStokPage({
                       t.saldo.colCh3,
                       t.saldo.colCh4,
                       t.saldo.colCh5,
+                      t.saldo.colCh6,
                     ];
                     const activeCol = slocFilter === ch;
                     return (
@@ -658,7 +679,7 @@ export function SaldoStokPage({
               <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
                 {filteredRows.length === 0 ? (
                   <tr>
-                    <td colSpan={12} className="px-3 py-10 text-center">
+                    <td colSpan={13} className="px-3 py-10 text-center">
                       <div className="flex flex-col items-center gap-gutter-sm">
                         <span className="text-light-on-surface-variant">
                           {t.saldo.emptyTable}

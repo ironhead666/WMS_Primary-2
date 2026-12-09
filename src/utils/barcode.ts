@@ -14,7 +14,22 @@ export const CHAMBER_CODES: ChamberCode[] = [
   'CHAMBER_3',
   'CHAMBER_4',
   'CHAMBER_5',
+  'CHAMBER_6',
 ];
+
+export const C48_BOX_WEIGHT_KG = 200;
+
+export const CHAMBER_CAPACITIES: Record<
+  ChamberCode,
+  { maxBoxes: number; maxKg: number; label: string }
+> = {
+  CHAMBER_1: { maxBoxes: 1100, maxKg: 220000, label: 'Chamber 1' },
+  CHAMBER_2: { maxBoxes: 1100, maxKg: 220000, label: 'Chamber 2' },
+  CHAMBER_3: { maxBoxes: 1100, maxKg: 220000, label: 'Chamber 3' },
+  CHAMBER_4: { maxBoxes: 1400, maxKg: 280000, label: 'Chamber 4' },
+  CHAMBER_5: { maxBoxes: 1100, maxKg: 220000, label: 'Chamber 5' },
+  CHAMBER_6: { maxBoxes: 600, maxKg: 120000, label: 'Chamber 6' },
+};
 
 export const SLOC_LABELS: Record<StorageLocationCode, string> = {
   CHAMBER_1: 'Chamber 1',
@@ -22,6 +37,7 @@ export const SLOC_LABELS: Record<StorageLocationCode, string> = {
   CHAMBER_3: 'Chamber 3',
   CHAMBER_4: 'Chamber 4',
   CHAMBER_5: 'Chamber 5',
+  CHAMBER_6: 'Chamber 6',
   '8000': 'Gudang Besar (8000)',
   '7100': 'Shop Floor (7100)',
 };
@@ -39,7 +55,7 @@ export function normalizeChamberCode(
   if ((CHAMBER_CODES as string[]).includes(upper)) {
     return upper as ChamberCode;
   }
-  const match = upper.match(/CHAMBER[_\s-]*([1-5])/);
+  const match = upper.match(/CHAMBER[_\s-]*([1-6])/);
   if (match) return `CHAMBER_${match[1]}` as ChamberCode;
   return fallback;
 }
@@ -63,7 +79,7 @@ export interface SlocBalanceSummary {
 export interface ParsedBarcode {
   valid: boolean;
   length: number;
-  formatKey: '21' | '16' | '18' | 'invalid';
+  formatKey: '21' | '16' | '18' | 'reclaim' | 'invalid';
   errorReason?: 'length' | 'crop_year';
   originCode: string;
   originName: string;
@@ -89,10 +105,11 @@ export function parseBarcode(
   items: StockItem[]
 ): ParsedBarcode {
   const code = rawInput.trim();
+  const upperCode = code.toUpperCase();
   const length = code.length;
 
   let valid = false;
-  let formatKey: '21' | '16' | '18' | 'invalid' = 'invalid';
+  let formatKey: '21' | '16' | '18' | 'reclaim' | 'invalid' = 'invalid';
   let errorReason: 'length' | 'crop_year' | undefined;
   let originCode = '-';
   let originName = '-';
@@ -106,8 +123,28 @@ export function parseBarcode(
   let cropOrDate = '-';
   let cartonNo = '-';
   let parsedWeight: number | null = null;
+  let reclaimTargetItemCode: string | null = null;
 
-  if (length === 21) {
+  const reclaimMatch = upperCode.match(
+    /^1ID[A-Z0-9](\d{6})\d{2}(\d{9,10})(\d{3})([A-Z0-9]{2,6})$/
+  );
+
+  if (reclaimMatch) {
+    valid = true;
+    formatKey = 'reclaim';
+    const [, yymmdd, reclaimCode, weight3, boxSeq] = reclaimMatch;
+    originCode = '22';
+    originName = 'INDONESIA (Reclaim)';
+    supplierCode = 'RECLAIM';
+    supplierName = 'Primary Reclaim';
+    typeCode = 'RCM';
+    typeName = 'RECLAIM';
+    cropOrDate = `20${yymmdd.slice(0, 2)}-${yymmdd.slice(2, 4)}-${yymmdd.slice(4, 6)}`;
+    cartonNo = boxSeq;
+    const w = Number(weight3);
+    parsedWeight = Number.isFinite(w) ? w : 100;
+    reclaimTargetItemCode = reclaimCode;
+  } else if (length === 21) {
     formatKey = '21';
     originCode = code.slice(0, 2);
     supplierCode = code.slice(2, 4);
@@ -160,13 +197,25 @@ export function parseBarcode(
     errorReason = 'length';
   }
 
-  const matchedGrade = valid
-    ? grades.find((g) => g.code.toUpperCase() === gradeCode.toUpperCase()) ?? null
+  const matchedItemFromReclaim = reclaimTargetItemCode
+    ? items.find((i) => i.code === reclaimTargetItemCode) ?? null
     : null;
 
-  const matchedItem = matchedGrade
-    ? items.find((i) => i.code === matchedGrade.targetItemCode) ?? null
+  const matchedGrade = valid
+    ? matchedItemFromReclaim
+      ? grades.find((g) => g.targetItemCode === matchedItemFromReclaim.code) ?? null
+      : grades.find((g) => g.code.toUpperCase() === gradeCode.toUpperCase()) ?? null
     : null;
+
+  if (matchedItemFromReclaim && !gradeCode) {
+    gradeCode = matchedItemFromReclaim.grade || 'RCM';
+  }
+
+  const matchedItem =
+    matchedItemFromReclaim ??
+    (matchedGrade
+      ? items.find((i) => i.code === matchedGrade.targetItemCode) ?? null
+      : null);
 
   const finalQty =
     parsedWeight !== null ? parsedWeight : matchedGrade ? matchedGrade.defaultQty : 0;
@@ -261,7 +310,7 @@ function normalizeAnySloc(
   if ((CHAMBER_CODES as string[]).includes(upper)) {
     return upper as ChamberCode;
   }
-  const match = upper.match(/CHAMBER[_\s-]*([1-5])/);
+  const match = upper.match(/CHAMBER[_\s-]*([1-6])/);
   if (match) return `CHAMBER_${match[1]}` as ChamberCode;
   return fallback;
 }
@@ -277,6 +326,7 @@ export function computeSlocBalances(
     CHAMBER_3: 0,
     CHAMBER_4: 0,
     CHAMBER_5: 0,
+    CHAMBER_6: 0,
     '8000': 0,
     '7100': 0,
   };
@@ -326,6 +376,7 @@ export function computeSlocBalances(
       balances.CHAMBER_3 +
       balances.CHAMBER_4 +
       balances.CHAMBER_5 +
+      balances.CHAMBER_6 +
       balances['8000'];
     const diff = Number((currentItemStock - trackedWarehouse).toFixed(2));
     if (Math.abs(diff) > 0.001) {
@@ -339,6 +390,7 @@ export function computeSlocBalances(
     CHAMBER_3: balances.CHAMBER_3,
     CHAMBER_4: balances.CHAMBER_4,
     CHAMBER_5: balances.CHAMBER_5,
+    CHAMBER_6: balances.CHAMBER_6,
   };
   const chambersTotal = Number(
     (
@@ -346,7 +398,8 @@ export function computeSlocBalances(
       chambers.CHAMBER_2 +
       chambers.CHAMBER_3 +
       chambers.CHAMBER_4 +
-      chambers.CHAMBER_5
+      chambers.CHAMBER_5 +
+      chambers.CHAMBER_6
     ).toFixed(2)
   );
   const warehouse8000 = balances['8000'];
@@ -359,6 +412,55 @@ export function computeSlocBalances(
     shopFloor7100,
     totalWarehouse: Number((chambersTotal + warehouse8000).toFixed(2)),
   };
+}
+
+export interface ChamberOccupancyStat {
+  chamber: ChamberCode;
+  label: string;
+  usedKg: number;
+  maxKg: number;
+  usedBoxesEq: number;
+  maxBoxes: number;
+  remainingKg: number;
+  occupancyPct: number;
+}
+
+export function computeAllChamberOccupancy(
+  items: StockItem[],
+  transactions: StockTransaction[]
+): Record<ChamberCode, ChamberOccupancyStat> {
+  const totals: Record<ChamberCode, number> = {
+    CHAMBER_1: 0,
+    CHAMBER_2: 0,
+    CHAMBER_3: 0,
+    CHAMBER_4: 0,
+    CHAMBER_5: 0,
+    CHAMBER_6: 0,
+  };
+
+  for (const item of items) {
+    const sloc = computeSlocBalances(transactions, item.code, item.stock);
+    for (const ch of CHAMBER_CODES) {
+      totals[ch] = Number((totals[ch] + Math.max(0, sloc.chambers[ch])).toFixed(2));
+    }
+  }
+
+  const result = {} as Record<ChamberCode, ChamberOccupancyStat>;
+  for (const ch of CHAMBER_CODES) {
+    const cap = CHAMBER_CAPACITIES[ch];
+    const usedKg = totals[ch];
+    result[ch] = {
+      chamber: ch,
+      label: cap.label,
+      usedKg,
+      maxKg: cap.maxKg,
+      usedBoxesEq: Math.round((usedKg / C48_BOX_WEIGHT_KG) * 10) / 10,
+      maxBoxes: cap.maxBoxes,
+      remainingKg: Number(Math.max(0, cap.maxKg - usedKg).toFixed(2)),
+      occupancyPct: Number(((usedKg / cap.maxKg) * 100).toFixed(1)),
+    };
+  }
+  return result;
 }
 
 export function formatNowTimestamp(date = new Date()): string {

@@ -16,7 +16,8 @@ export type PageId =
   | 'pembatalan'
   | 'setting'
   | 'peringatan'
-  | 'traceability';
+  | 'traceability'
+  | 'manual';
 
 export type ViewPermissionKey =
   | 'dashboard'
@@ -26,6 +27,7 @@ export type ViewPermissionKey =
   | 'laporan'
   | 'pembatalan'
   | 'traceability'
+  | 'manual'
   | 'setting';
 
 export type RoleViewPermissions = Record<UserRole, Record<ViewPermissionKey, boolean>>;
@@ -35,7 +37,8 @@ export type ChamberCode =
   | 'CHAMBER_2'
   | 'CHAMBER_3'
   | 'CHAMBER_4'
-  | 'CHAMBER_5';
+  | 'CHAMBER_5'
+  | 'CHAMBER_6';
 
 export type StorageLocationCode = ChamberCode | '8000' | '7100';
 
@@ -76,6 +79,21 @@ export type ReferenceType = 'origin' | 'supplier' | 'type' | 'crop_year';
 
 export type ReferenceMaps = Record<ReferenceType, Record<string, string>>;
 
+export interface ReclaimMetadata {
+  finishedGoodsCode?: string;
+  finishedGoodsName?: string;
+  cutRagCode?: string;
+  cutRagName?: string;
+  packingDate?: string;
+  bestBeforeDate?: string;
+  cutWidth?: string;
+  specialLeaf?: string;
+  wipType?: string;
+  expiredDate?: string;
+  createDate?: string;
+  masterData?: string;
+}
+
 export interface StockTransaction {
   id: number;
   time: string;
@@ -100,6 +118,7 @@ export interface StockTransaction {
   note: string;
   reversed?: boolean;
   reversedById?: number;
+  reclaimMeta?: ReclaimMetadata;
 }
 
 export interface AuditLogEntry {
@@ -130,6 +149,39 @@ export interface BulkProductionStockInRow {
   workDate?: string;
   worker?: string;
   operationId?: string;
+}
+
+export interface BulkReclaimStockInRow {
+  barcodeId: string;
+  finishedGoodsCode: string;
+  finishedGoodsName: string;
+  weight: number;
+  reclaimCode: string;
+  reclaimName: string;
+  cutRagCode: string;
+  cutRagName: string;
+  type?: string;
+  packingDate: string;
+  bestBeforeDate?: string;
+  location?: string;
+  cutWidth?: string;
+  tjns?: string;
+  specialLeaf?: string;
+  wipType?: string;
+  expiredDate?: string;
+  createDate?: string;
+  masterData?: string;
+}
+
+export interface ReclaimDispatchCarton {
+  barcodeId: string;
+  reclaimCode: string;
+  reclaimName: string;
+  qty: number;
+  batchNo?: string;
+  lotId?: string;
+  cartonNo?: string;
+  reclaimMeta?: ReclaimMetadata;
 }
 
 export interface WasteRecord {

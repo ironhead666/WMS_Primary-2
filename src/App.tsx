@@ -6,6 +6,7 @@ import { DetailStokBarangPage } from './pages/DetailStokBarangPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { LaporanMutasiStokPage } from './pages/LaporanMutasiStokPage';
 import { LoginPage } from './pages/LoginPage';
+import { ManualFlowPage } from './pages/ManualFlowPage';
 import { MasterSettingPage } from './pages/MasterSettingPage';
 import { PembatalanTransaksiPage } from './pages/PembatalanTransaksiPage';
 import { PengaturanPeringatanStokPage } from './pages/PengaturanPeringatanStokPage';
@@ -21,6 +22,7 @@ const FALLBACK_PAGE_ORDER: PageId[] = [
   'saldo',
   'laporan',
   'traceability',
+  'manual',
   'tambah-stok',
   'pembatalan',
   'setting',
@@ -123,7 +125,9 @@ function WmsAppContent() {
               onOpenSloc={handleOpenSloc}
             />
           )}
-          {activePage === 'transaksi' && <TransaksiStokPage />}
+          {activePage === 'transaksi' && (
+            <TransaksiStokPage onNavigate={handleNavigate} />
+          )}
           {activePage === 'saldo' && (
             <SaldoStokPage
               onNavigate={handleNavigate}
@@ -154,6 +158,7 @@ function WmsAppContent() {
             <PengaturanPeringatanStokPage onNavigate={handleNavigate} />
           )}
           {activePage === 'traceability' && <TraceabilityFifoPage />}
+          {activePage === 'manual' && <ManualFlowPage onNavigate={handleNavigate} />}
         </>
       )}
     </AppShell>

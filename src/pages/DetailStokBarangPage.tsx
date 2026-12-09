@@ -11,6 +11,7 @@ import { TransactionTypeBadge } from '../components/StatusBadge';
 import { useWms } from '../context/WmsContext';
 import { PageId } from '../types/wms';
 import {
+  CHAMBER_CAPACITIES,
   CHAMBER_CODES,
   computeCropYearBalances,
   computeSlocBalances,
@@ -280,9 +281,10 @@ export function DetailStokBarangPage({
               {t.detail.slocWarehouse8000}: {slocSummary.warehouse8000.toLocaleString('id-ID')} kg
             </span>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 divide-y sm:divide-y-0 sm:divide-x divide-light-outline-variant">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 divide-y sm:divide-y-0 sm:divide-x divide-light-outline-variant">
             {CHAMBER_CODES.map((c) => {
               const bal = slocSummary.chambers[c];
+              const cap = CHAMBER_CAPACITIES[c];
               return (
                 <div
                   key={c}
@@ -297,6 +299,9 @@ export function DetailStokBarangPage({
                   </span>
                   <span className="font-mono text-mono-sm text-light-on-surface tabular-nums font-semibold">
                     {bal.toLocaleString('id-ID')} kg
+                  </span>
+                  <span className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
+                    {cap.maxBoxes.toLocaleString('id-ID')} box · {cap.maxKg.toLocaleString('id-ID')} kg
                   </span>
                 </div>
               );

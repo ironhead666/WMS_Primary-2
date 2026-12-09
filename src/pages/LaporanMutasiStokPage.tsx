@@ -7,6 +7,7 @@ import {
   Factory,
   FileSpreadsheet,
   GitBranch,
+  Lock,
   PackageCheck,
   PackagePlus,
   ShieldCheck,
@@ -279,7 +280,7 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
     const rows: Record<string, string | number>[] = [];
     for (const r of fifoResult.traceRows) {
       if (r.allocations.length === 0) {
-        rows.push({
+        const row: Record<string, string | number> = {
           Month: activeMonth,
           Waste_Date: r.waste.wasteDate,
           Waste_Batch_Ref: r.waste.batchRef,
@@ -287,23 +288,26 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
           Waste_Code: r.waste.itemCode,
           Waste_Name: r.waste.itemName,
           Total_Waste_Kg: r.waste.wasteQty,
-          BOM_Source_Material: '-',
-          BOM_Share_Pct: '-',
-          FIFO_Lot_Time: '-',
-          FIFO_Batch_No: '-',
-          FIFO_Lot_ID: '-',
-          Carton_Barcode: '-',
-          Crop_Year: r.waste.cropYearRef || '-',
-          Origin_Supplier: '-',
-          PO_No: r.waste.poRef || '-',
-          AJU_Reg_No: r.waste.ajuRef || '-',
-          Allocated_Kg: 0,
-          Unallocated_Kg: r.unallocatedQty,
-          Status: r.status,
-        });
+        };
+        if (isAdmin) {
+          row.BOM_Source_Material = '-';
+          row.BOM_Share_Pct = '-';
+        }
+        row.FIFO_Lot_Time = '-';
+        row.FIFO_Batch_No = '-';
+        row.FIFO_Lot_ID = '-';
+        row.Carton_Barcode = '-';
+        row.Crop_Year = r.waste.cropYearRef || '-';
+        row.Origin_Supplier = '-';
+        row.PO_No = r.waste.poRef || '-';
+        row.AJU_Reg_No = r.waste.ajuRef || '-';
+        row.Allocated_Kg = 0;
+        row.Unallocated_Kg = r.unallocatedQty;
+        row.Status = r.status;
+        rows.push(row);
       } else {
         for (const alloc of r.allocations) {
-          rows.push({
+          const row: Record<string, string | number> = {
             Month: activeMonth,
             Waste_Date: r.waste.wasteDate,
             Waste_Batch_Ref: r.waste.batchRef,
@@ -311,29 +315,33 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
             Waste_Code: r.waste.itemCode,
             Waste_Name: r.waste.itemName,
             Total_Waste_Kg: r.waste.wasteQty,
-            BOM_Source_Material:
+          };
+          if (isAdmin) {
+            row.BOM_Source_Material =
               alloc.bomSharePct !== undefined
                 ? `${alloc.itemName} (${alloc.itemCode})`
-                : '-',
-            BOM_Share_Pct:
-              alloc.bomSharePct !== undefined ? `${alloc.bomSharePct}%` : '-',
-            FIFO_Lot_Time: alloc.txTime,
-            FIFO_Batch_No: alloc.batchNo,
-            FIFO_Lot_ID: alloc.lotId,
-            Carton_Barcode: `#${alloc.cartonNo} (${alloc.barcode})`,
-            Crop_Year: alloc.cropYear !== '-' ? alloc.cropYear : r.waste.cropYearRef || '-',
-            Origin_Supplier: `${alloc.originName} / ${alloc.supplierName}`,
-            PO_No: alloc.poNumbers.join(', ') || '-',
-            AJU_Reg_No: alloc.ajuNumbers.join(', ') || '-',
-            Allocated_Kg: alloc.allocatedQty,
-            Unallocated_Kg: r.unallocatedQty,
-            Status: r.status,
-          });
+                : '-';
+            row.BOM_Share_Pct =
+              alloc.bomSharePct !== undefined ? `${alloc.bomSharePct}%` : '-';
+          }
+          row.FIFO_Lot_Time = alloc.txTime;
+          row.FIFO_Batch_No = alloc.batchNo;
+          row.FIFO_Lot_ID = alloc.lotId;
+          row.Carton_Barcode = `#${alloc.cartonNo} (${alloc.barcode})`;
+          row.Crop_Year =
+            alloc.cropYear !== '-' ? alloc.cropYear : r.waste.cropYearRef || '-';
+          row.Origin_Supplier = `${alloc.originName} / ${alloc.supplierName}`;
+          row.PO_No = alloc.poNumbers.join(', ') || '-';
+          row.AJU_Reg_No = alloc.ajuNumbers.join(', ') || '-';
+          row.Allocated_Kg = alloc.allocatedQty;
+          row.Unallocated_Kg = r.unallocatedQty;
+          row.Status = r.status;
+          rows.push(row);
         }
       }
     }
     return rows;
-  }, [fifoResult.traceRows, activeMonth]);
+  }, [fifoResult.traceRows, activeMonth, isAdmin]);
 
   const fifoLotRows = useMemo(() => {
     return fifoResult.lotSummaries.map((lot, idx) => ({
@@ -411,6 +419,7 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
   };
 
   const handleDownloadFullWorkbook = () => {
+    if (!isAdmin) return;
     const sheets: SheetDef[] = [
       { name: 'Saldo_Stok_CropYear', rows: saldoReportRows },
       { name: 'Mutasi_Stok', rows: mutasiReportRows },
@@ -484,14 +493,21 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
               <span>{t.laporan.voidTxBtn}</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={handleDownloadFullWorkbook}
-            className="inline-flex items-center justify-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
-          >
-            <FileSpreadsheet className="w-[18px] h-[18px]" aria-hidden="true" />
-            <span>{t.laporan.downloadAllXlsx}</span>
-          </button>
+          {isAdmin ? (
+            <button
+              type="button"
+              onClick={handleDownloadFullWorkbook}
+              className="inline-flex items-center justify-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+            >
+              <FileSpreadsheet className="w-[18px] h-[18px]" aria-hidden="true" />
+              <span>{t.laporan.downloadAllXlsx}</span>
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
+              <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{t.laporan.fullWorkbookAdminOnly}</span>
+            </span>
+          )}
         </div>
       </div>
 
@@ -756,7 +772,7 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
                   <div className="flex items-center gap-gutter-xs min-w-0">
                     <GitBranch className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
                     <h4 className="font-label text-label-lg text-light-on-surface truncate">
-                      {t.laporan.repTraceTitle}
+                      {isAdmin ? t.laporan.repTraceTitle : t.laporan.repTraceTitleOperator}
                     </h4>
                   </div>
                   <span className="font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap shrink-0">
@@ -767,7 +783,7 @@ export function LaporanMutasiStokPage({ onNavigate }: LaporanMutasiStokPageProps
                   </span>
                 </div>
                 <p className="font-body text-body-md text-light-on-surface-variant">
-                  {t.laporan.repTraceDesc}
+                  {isAdmin ? t.laporan.repTraceDesc : t.laporan.repTraceDescOperator}
                 </p>
               </div>
               <div className="flex items-center gap-gutter-xs pt-1">

@@ -17,15 +17,19 @@ import {
   AlertSettings,
   AuditLogEntry,
   BulkProductionStockInRow,
+  BulkReclaimStockInRow,
   CutragBomNode,
   GuiTheme,
   MasterGrade,
   PageId,
+  ReclaimDispatchCarton,
+  ReclaimMetadata,
   ReferenceMaps,
   ReferenceType,
   RoleViewPermissions,
   StockItem,
   StockTransaction,
+  StorageLocationCode,
   TransactionType,
   User,
   UserRole,
@@ -33,7 +37,10 @@ import {
   WasteBomEntry,
   WasteRecord,
 } from '../types/wms';
+import { extractCartonFromReclaimBarcode } from '../utils/reclaimParser';
 import {
+  CHAMBER_CAPACITIES,
+  computeAllChamberOccupancy,
   computeCropYearBalances,
   computeSlocBalances,
   computeStockStatus,
@@ -80,6 +87,7 @@ interface RecordTransactionInput {
   ajuNo?: string;
   note?: string;
   allowDuplicateCarton?: boolean;
+  reclaimMeta?: ReclaimMetadata;
 }
 
 interface RecordStockInInput {
@@ -130,6 +138,16 @@ interface WmsContextValue extends WmsState {
     sourceFile: string,
     skipDuplicates?: boolean
   ) => ActionResult;
+  bulkRecordReclaimStockIn: (
+    rows: BulkReclaimStockInRow[],
+    sourceFile: string,
+    toLocation?: StorageLocationCode,
+    skipDuplicates?: boolean
+  ) => ActionResult;
+  bulkDispatchReclaimTo7100: (
+    cartons: ReclaimDispatchCarton[],
+    lineNote: string
+  ) => ActionResult;
   reverseTransaction: (txId: number, reason: string) => ActionResult;
   upsertItem: (code: string, name: string, category: string) => ActionResult;
   bulkUpsertItems: (rows: BulkItemRow[]) => ActionResult;
@@ -168,11 +186,13 @@ function normalizeRolePermissions(
     ADMIN: {
       ...INITIAL_ROLE_PERMISSIONS.ADMIN,
       ...(raw?.ADMIN ?? {}),
+      manual: raw?.ADMIN?.manual ?? true,
       setting: true,
     },
     OPERATOR: {
       ...INITIAL_ROLE_PERMISSIONS.OPERATOR,
       ...(raw?.OPERATOR ?? {}),
+      manual: raw?.OPERATOR?.manual ?? true,
       setting: false,
     },
   };
@@ -285,6 +305,9 @@ function loadInitialState(): WmsState {
         const hasSlocChamberFlowSeed = parsed.transactions.some(
           (tx) => tx.type === 'TRANSFER_WAREHOUSE' || tx.toLocation === '8000'
         );
+        const hasChamber6Seed = parsed.transactions.some(
+          (tx) => tx.toLocation === 'CHAMBER_6'
+        );
         const storedWaste = parsed.wasteRecords ?? [];
         const isOldAutoSeed =
           storedWaste.length === 0 ||
@@ -313,8 +336,8 @@ function loadInitialState(): WmsState {
               : []
             : parsed.bomHierarchy;
 
-        // Upgrade older seeds lacking the 39 BOM items or the Chamber -> 8000 -> 7100 SLOC ledger
-        if (!hasFullBomOctDecSeed || !hasSlocChamberFlowSeed) {
+        // Upgrade older seeds lacking the 39 BOM items, Chamber -> 8000 -> 7100 SLOC ledger, or Chamber 6 distribution
+        if (!hasFullBomOctDecSeed || !hasSlocChamberFlowSeed || !hasChamber6Seed) {
           const customTxs = parsed.transactions.filter((tx) => tx.id > 600);
           return {
             currentUser: parsed.currentUser ?? null,
@@ -447,8 +470,17 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     lotId?: string
   ): boolean => {
     const cleanBarcode = barcode.trim();
+    const upperBarcode = cleanBarcode.toUpperCase();
     const cleanLot = (lotId ?? '').trim().toUpperCase();
     if (!cleanBarcode && !cartonNo && !cleanLot) return false;
+    if (upperBarcode.startsWith('1ID')) {
+      return state.transactions.some(
+        (tx) =>
+          tx.type === 'MOVE_TO_PRODUCTION' &&
+          !tx.reversed &&
+          tx.barcode.trim().toUpperCase() === upperBarcode
+      );
+    }
     return state.transactions.some(
       (tx) =>
         tx.type === 'MOVE_TO_PRODUCTION' &&
@@ -518,7 +550,22 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
     if (input.type === 'STOCK_IN') {
       resolvedFromLoc = undefined;
-      resolvedToLoc = normalizeChamberCode(input.toLocation, 'CHAMBER_1');
+      const targetChamber = normalizeChamberCode(input.toLocation, 'CHAMBER_1');
+      const occupancy = computeAllChamberOccupancy(state.items, state.transactions)[targetChamber];
+      const cap = CHAMBER_CAPACITIES[targetChamber];
+      if (occupancy && occupancy.usedKg + input.qty > cap.maxKg) {
+        return {
+          ok: false,
+          message: t.messages.chamberCapacityExceeded(
+            formatSlocLabel(targetChamber),
+            occupancy.usedKg.toLocaleString('id-ID'),
+            cap.maxKg.toLocaleString('id-ID'),
+            cap.maxBoxes.toLocaleString('id-ID'),
+            input.qty.toLocaleString('id-ID')
+          ),
+        };
+      }
+      resolvedToLoc = targetChamber;
     } else if (input.type === 'TRANSFER_WAREHOUSE') {
       if (!isChamberCode(resolvedFromLoc)) {
         return { ok: false, message: t.messages.invalidTransferLocation };
@@ -673,6 +720,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         (isTransfer && resolvedFromLoc
           ? `${formatSlocLabel(resolvedFromLoc)} → ${formatSlocLabel('8000')}`
           : '-'),
+      reclaimMeta: input.reclaimMeta,
     };
 
     const slocDetail =
@@ -883,6 +931,312 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         skippedCount,
         totalAddedKg.toLocaleString('id-ID'),
         newItemsCount
+      ),
+    };
+  };
+
+  const bulkRecordReclaimStockIn = (
+    rows: BulkReclaimStockInRow[],
+    sourceFile: string,
+    toLocation: StorageLocationCode = '8000',
+    skipDuplicates = true
+  ): ActionResult => {
+    const user = state.currentUser;
+    if (!user) {
+      return { ok: false, message: t.messages.sessionExpired };
+    }
+
+    const existingBarcodeSet = new Set<string>();
+    for (const tx of state.transactions) {
+      if (tx.reversed || tx.type !== 'STOCK_IN') continue;
+      const b = tx.barcode.trim().toUpperCase();
+      if (b && b !== '-') {
+        existingBarcodeSet.add(`${tx.itemCode}::${b}`);
+      }
+    }
+
+    const nextItems = [...state.items];
+    const itemMap = new Map<string, StockItem>();
+    nextItems.forEach((item) => itemMap.set(item.code, { ...item }));
+
+    let nextTxId = Math.max(600, state.transactions[0]?.id ?? 600) + 1;
+    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+
+    const newTxs: StockTransaction[] = [];
+    let addedCount = 0;
+    let skippedCount = 0;
+    let newItemsCount = 0;
+    let totalAddedKg = 0;
+    const seenInUpload = new Set<string>();
+    const destLoc = toLocation === '7100' ? '8000' : toLocation;
+
+    for (const row of rows) {
+      const barcodeId = row.barcodeId.trim().toUpperCase();
+      const reclaimCode = row.reclaimCode.trim();
+      const reclaimName = row.reclaimName.trim();
+      const qty = Number(row.weight);
+
+      if (!barcodeId || !reclaimCode || !reclaimName || !qty || Number.isNaN(qty) || qty <= 0) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const dupKey = `${reclaimCode}::${barcodeId}`;
+      if (skipDuplicates && (existingBarcodeSet.has(dupKey) || seenInUpload.has(dupKey))) {
+        skippedCount += 1;
+        continue;
+      }
+      seenInUpload.add(dupKey);
+
+      let item = itemMap.get(reclaimCode);
+      if (!item) {
+        newItemsCount += 1;
+        item = {
+          code: reclaimCode,
+          name: reclaimName,
+          category: 'RECLAIM',
+          grade: 'RCM',
+          stock: 0,
+          minThreshold: 200,
+          qtyRule: 'Barcode Reclaim 29-Digit (8000 → 7100)',
+        };
+        itemMap.set(reclaimCode, item);
+      }
+
+      const beforeStock = item.stock;
+      const afterStock = Number((beforeStock + qty).toFixed(2));
+      item.stock = afterStock;
+
+      const cartonSeq = extractCartonFromReclaimBarcode(barcodeId);
+      const packCompact = (row.packingDate || '').replace(/-/g, '').slice(2, 8) || '261206';
+      const lotId = `RCM-${packCompact}-${cartonSeq}`;
+      const txTime =
+        row.packingDate && /^\d{4}-\d{2}-\d{2}$/.test(row.packingDate.trim())
+          ? `${row.packingDate.trim()} 08:00`
+          : formatNowTimestamp();
+
+      newTxs.push({
+        id: nextTxId,
+        time: txTime,
+        type: 'STOCK_IN',
+        itemCode: reclaimCode,
+        itemName: item.name,
+        qtyDelta: Number(qty.toFixed(2)),
+        beforeStock,
+        afterStock,
+        toLocation: destLoc,
+        barcode: barcodeId,
+        batchNo: row.packingDate || undefined,
+        lotId,
+        cartonNo: cartonSeq,
+        gradeCode: item.grade,
+        operator: user.username,
+        note: [
+          `Reclaim In (${destLoc})`,
+          row.finishedGoodsCode ? `FG ${row.finishedGoodsCode}` : '',
+          row.cutRagCode ? `CutRag ${row.cutRagCode}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        reclaimMeta: {
+          finishedGoodsCode: row.finishedGoodsCode || undefined,
+          finishedGoodsName: row.finishedGoodsName || undefined,
+          cutRagCode: row.cutRagCode || undefined,
+          cutRagName: row.cutRagName || undefined,
+          packingDate: row.packingDate || undefined,
+          bestBeforeDate: row.bestBeforeDate || undefined,
+          cutWidth: row.cutWidth || undefined,
+          specialLeaf: row.specialLeaf || undefined,
+          wipType: row.wipType || undefined,
+          expiredDate: row.expiredDate || undefined,
+          createDate: row.createDate || undefined,
+          masterData: row.masterData || undefined,
+        },
+      });
+
+      nextTxId += 1;
+      addedCount += 1;
+      totalAddedKg = Number((totalAddedKg + qty).toFixed(2));
+    }
+
+    if (addedCount === 0) {
+      return {
+        ok: false,
+        message: t.messages.bulkReclaimStockSaved(0, skippedCount, '0', 0),
+      };
+    }
+
+    const updatedItems = Array.from(itemMap.values());
+    const timestamp = formatNowTimestamp();
+    const auditEntry: AuditLogEntry = {
+      id: nextAuditId,
+      time: timestamp,
+      user: user.username,
+      action: 'BULK_RECLAIM_STOCK_IN',
+      target: `stock_transactions (${sourceFile})`,
+      detail: `Excel Reclaim Stock In (${formatSlocLabel(destLoc)}): +${addedCount} box (${totalAddedKg.toLocaleString(
+        'id-ID'
+      )} kg), ${newItemsCount} new SAP items, ${skippedCount} skipped`,
+    };
+
+    const mergedTxs = [...newTxs.reverse(), ...state.transactions].sort((a, b) => {
+      const cmp = b.time.localeCompare(a.time);
+      return cmp !== 0 ? cmp : b.id - a.id;
+    });
+
+    setState((prev) => ({
+      ...prev,
+      items: updatedItems,
+      transactions: mergedTxs,
+      auditLogs: [auditEntry, ...prev.auditLogs],
+    }));
+
+    return {
+      ok: true,
+      message: t.messages.bulkReclaimStockSaved(
+        addedCount,
+        skippedCount,
+        totalAddedKg.toLocaleString('id-ID'),
+        newItemsCount
+      ),
+    };
+  };
+
+  const bulkDispatchReclaimTo7100 = (
+    cartons: ReclaimDispatchCarton[],
+    lineNote: string
+  ): ActionResult => {
+    const user = state.currentUser;
+    if (!user) {
+      return { ok: false, message: t.messages.sessionExpired };
+    }
+    if (cartons.length === 0) {
+      return { ok: false, message: t.messages.qtyPositiveRequired };
+    }
+
+    const alreadyMoved = new Set<string>();
+    for (const tx of state.transactions) {
+      if (tx.reversed || tx.type !== 'MOVE_TO_PRODUCTION') continue;
+      const b = tx.barcode.trim().toUpperCase();
+      if (b && b !== '-') alreadyMoved.add(b);
+    }
+
+    const itemMap = new Map<string, StockItem>();
+    state.items.forEach((item) => itemMap.set(item.code, { ...item }));
+
+    // Group qty requested per reclaim item to validate 8000 balance
+    const requestedByCode = new Map<string, number>();
+    for (const c of cartons) {
+      const bKey = c.barcodeId.trim().toUpperCase();
+      if (alreadyMoved.has(bKey)) {
+        return {
+          ok: false,
+          message: t.messages.reclaimAlreadyMoved(c.barcodeId),
+        };
+      }
+      requestedByCode.set(
+        c.reclaimCode,
+        Number(((requestedByCode.get(c.reclaimCode) ?? 0) + c.qty).toFixed(2))
+      );
+    }
+
+    for (const [code, reqQty] of requestedByCode.entries()) {
+      const item = itemMap.get(code);
+      if (!item) {
+        return { ok: false, message: t.messages.itemNotFound };
+      }
+      const sloc = computeSlocBalances(state.transactions, code, item.stock);
+      if (sloc.warehouse8000 < reqQty) {
+        return {
+          ok: false,
+          message: t.messages.insufficientSlocStock(
+            formatSlocLabel('8000'),
+            item.name,
+            sloc.warehouse8000.toLocaleString('id-ID'),
+            reqQty.toLocaleString('id-ID')
+          ),
+        };
+      }
+      const afterStock = Number((item.stock - reqQty).toFixed(2));
+      if (
+        state.alertSettings.blockCriticalStockOut &&
+        user.role !== 'ADMIN' &&
+        computeStockStatus(afterStock, item.minThreshold) === 'Kritis'
+      ) {
+        return {
+          ok: false,
+          message: t.messages.blockedCritical(
+            afterStock.toLocaleString('id-ID'),
+            item.minThreshold.toLocaleString('id-ID')
+          ),
+        };
+      }
+    }
+
+    const timestamp = formatNowTimestamp();
+    let nextTxId = Math.max(600, state.transactions[0]?.id ?? 600) + 1;
+    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const cleanNote = lineNote.trim() || 'Reclaim 8000 → Shop Floor (7100)';
+    const newTxs: StockTransaction[] = [];
+    let totalMovedKg = 0;
+
+    for (const c of cartons) {
+      const item = itemMap.get(c.reclaimCode)!;
+      const beforeStock = item.stock;
+      const afterStock = Number((beforeStock - c.qty).toFixed(2));
+      item.stock = afterStock;
+      totalMovedKg = Number((totalMovedKg + c.qty).toFixed(2));
+
+      newTxs.push({
+        id: nextTxId++,
+        time: timestamp,
+        type: 'MOVE_TO_PRODUCTION',
+        itemCode: item.code,
+        itemName: item.name,
+        qtyDelta: -Number(c.qty.toFixed(2)),
+        beforeStock,
+        afterStock,
+        fromLocation: '8000',
+        toLocation: '7100',
+        barcode: c.barcodeId.trim().toUpperCase(),
+        batchNo: c.batchNo,
+        lotId: c.lotId,
+        cartonNo: c.cartonNo || extractCartonFromReclaimBarcode(c.barcodeId),
+        gradeCode: item.grade,
+        operator: user.username,
+        note: `${cleanNote}${c.reclaimMeta?.cutRagCode ? ` · CutRag ${c.reclaimMeta.cutRagCode}` : ''}`,
+        reclaimMeta: c.reclaimMeta,
+      });
+    }
+
+    const auditEntry: AuditLogEntry = {
+      id: nextAuditId,
+      time: timestamp,
+      user: user.username,
+      action: 'DISPATCH_RECLAIM_7100',
+      target: `stock_transactions (${cartons.length} box)`,
+      detail: `Reclaim 8000 -> 7100: ${cartons.length} karton (${totalMovedKg.toLocaleString(
+        'id-ID'
+      )} kg) | ${cleanNote}`,
+    };
+
+    const mergedTxs = [...newTxs.reverse(), ...state.transactions].sort((a, b) => {
+      const cmp = b.time.localeCompare(a.time);
+      return cmp !== 0 ? cmp : b.id - a.id;
+    });
+
+    setState((prev) => ({
+      ...prev,
+      items: Array.from(itemMap.values()),
+      transactions: mergedTxs,
+      auditLogs: [auditEntry, ...prev.auditLogs],
+    }));
+
+    return {
+      ok: true,
+      message: t.messages.reclaimDispatchSaved(
+        cartons.length,
+        totalMovedKg.toLocaleString('id-ID')
       ),
     };
   };
@@ -1677,6 +2031,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         recordTransaction,
         recordStockIn,
         bulkRecordProductionStockIn,
+        bulkRecordReclaimStockIn,
+        bulkDispatchReclaimTo7100,
         reverseTransaction,
         upsertItem,
         bulkUpsertItems,
