@@ -289,6 +289,11 @@ interface WmsContextValue extends WmsState {
   isDuplicateCarton: (barcode: string, cartonNo?: string, lotId?: string) => boolean;
   uploadWasteRecords: (records: WasteRecord[], sourceFile: string) => void;
   clearWasteRecords: () => void;
+  connectSecondaryDustRecords: (
+    dustRows: BulkDustStockInRow[],
+    wasteRows: WasteRecord[],
+    sourceFile: string
+  ) => ActionResult;
   uploadWasteBoms: (
     boms: WasteBomEntry[],
     sourceFile: string,
@@ -306,10 +311,13 @@ interface WmsContextValue extends WmsState {
     lookups: NtmAjuLookupRow[],
     sourceFile: string
   ) => { matchedCount: number; insertedCount: number };
-  assignNtmLotAju: (lotId: string, ajuNo: string, poNo?: string) => void;
+  assignNtmLotAju: (lotId: string, ajuNo: string, poNo?: string) => ActionResult;
   resetDefaultNtmLots: () => void;
   clearNtmLots: () => void;
   uploadNtmConversionRules: (rules: NtmConversionRule[], sourceFile: string) => void;
+  upsertNtmConversionRule: (
+    rule: Omit<NtmConversionRule, 'id'> & { id?: string }
+  ) => ActionResult;
   resetDefaultNtmConversionRules: () => void;
   uploadNtmWasteRecords: (records: NtmWasteRecord[], sourceFile: string) => void;
   loadDefaultNtmWasteRecords: () => void;
@@ -526,7 +534,14 @@ function loadInitialState(): WmsState {
   };
 }
 
-const WmsContext = createContext<WmsContextValue | null>(null);
+const wmsContextHolder = globalThis as typeof globalThis & {
+  __wmsContextSingleton?: React.Context<WmsContextValue | null>;
+};
+
+const WmsContext =
+  wmsContextHolder.__wmsContextSingleton ??
+  (wmsContextHolder.__wmsContextSingleton =
+    createContext<WmsContextValue | null>(null));
 
 export function WmsProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<WmsState>(loadInitialState);
@@ -1836,6 +1851,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         lotId,
         cartonNo: boxSeq,
         gradeCode: item.grade,
+        processStage: 'SECONDARY',
         actualPeriodStart: row.startDate || undefined,
         actualPeriodEnd: row.endDate || undefined,
         operator: user.username,
@@ -2463,6 +2479,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const rev = state.revisionRequests.find((r) => r.id === revId);
     if (!rev || rev.status !== 'PENDING_MANAGER') {
       return { ok: false, message: t.messages.revisionNotPending };
+    }
+    if (approve && rev.requestedBy.toLowerCase() === user.username.toLowerCase()) {
+      return { ok: false, message: t.messages.revisionSelfApproveBlocked };
     }
 
     const cleanNote = managerNote.trim();
@@ -3497,10 +3516,188 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
   const clearWasteRecords = () => {
     if (state.currentUser?.role === 'VIEWER') return;
+    const actor = state.currentUser?.username ?? 'admin';
+    const timestamp = formatNowTimestamp();
+    setState((prev) => {
+      const nextAuditId = (prev.auditLogs[0]?.id ?? 100) + 1;
+      const clearedCount = prev.wasteRecords.length;
+      const clearedKg = prev.wasteRecords.reduce((acc, r) => acc + r.wasteQty, 0);
+      return {
+        ...prev,
+        wasteRecords: [],
+        auditLogs: [
+          {
+            id: nextAuditId,
+            time: timestamp,
+            user: actor,
+            action: 'CLEAR_WASTE_RECORDS',
+            target: 'waste_traceability',
+            detail: `Cleared ${clearedCount} waste traceability rows (${clearedKg.toLocaleString('id-ID')} kg)`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
+  };
+
+  const connectSecondaryDustRecords = (
+    dustRows: BulkDustStockInRow[],
+    wasteRows: WasteRecord[],
+    sourceFile: string
+  ): ActionResult => {
+    const user = state.currentUser;
+    if (!user) {
+      return { ok: false, message: t.messages.sessionExpired };
+    }
+    if (user.role === 'VIEWER') {
+      return { ok: false, message: t.messages.readOnlyBlocked };
+    }
+
+    const existingBarcodeSet = new Set<string>();
+    for (const tx of state.transactions) {
+      if (tx.reversed || tx.type !== 'STOCK_IN') continue;
+      const b = tx.barcode.trim().toUpperCase();
+      if (b && b !== '-') {
+        existingBarcodeSet.add(`${tx.itemCode}::${b}`);
+      }
+    }
+
+    const nextItems = [...state.items];
+    const itemMap = new Map<string, StockItem>();
+    nextItems.forEach((item) => itemMap.set(item.code, { ...item }));
+
+    let nextTxId = Math.max(650, state.transactions[0]?.id ?? 650) + 1;
+    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const newTxs: StockTransaction[] = [];
+    let addedCount = 0;
+    let totalAddedKg = 0;
+    const seenInUpload = new Set<string>();
+
+    for (const row of dustRows) {
+      const barcodeId = row.barcodeId.trim().toUpperCase();
+      const materialId = row.materialId.trim();
+      const materialName = row.materialName.trim();
+      const qty = Number(row.weight);
+
+      if (!barcodeId || !materialId || !materialName || !qty || Number.isNaN(qty) || qty <= 0) {
+        continue;
+      }
+
+      const dupKey = `${materialId}::${barcodeId}`;
+      if (existingBarcodeSet.has(dupKey) || seenInUpload.has(dupKey)) {
+        continue;
+      }
+      seenInUpload.add(dupKey);
+
+      let item = itemMap.get(materialId);
+      if (!item) {
+        item = {
+          code: materialId,
+          name: materialName,
+          category: 'DUST',
+          grade: 'DST',
+          stock: 0,
+          minThreshold: 200,
+          qtyRule: 'Gudang Dust/Scrap 8100 (Secondary → Primary Link)',
+        };
+        itemMap.set(materialId, item);
+      }
+
+      const beforeStock = item.stock;
+      const afterStock = Number((beforeStock + qty).toFixed(2));
+      item.stock = afterStock;
+
+      const boxSeq = row.isActualPeriod
+        ? 'ACT'
+        : extractBoxSeqFromDustBarcode(barcodeId);
+      const packCompact =
+        (row.packingDate || row.endDate || '').replace(/-/g, '').slice(2, 8) || '261210';
+      const lotId = row.isActualPeriod
+        ? `DST-SEC-${packCompact}`
+        : `DST-${packCompact}-${boxSeq}`;
+      const refDate = row.endDate || row.packingDate;
+      const txTime =
+        refDate && /^\d{4}-\d{2}-\d{2}$/.test(refDate.trim())
+          ? `${refDate.trim()} 08:00`
+          : formatNowTimestamp();
+
+      newTxs.push({
+        id: nextTxId++,
+        time: txTime,
+        type: 'STOCK_IN',
+        itemCode: materialId,
+        itemName: item.name,
+        qtyDelta: Number(qty.toFixed(2)),
+        beforeStock,
+        afterStock,
+        toLocation: '8100',
+        barcode: barcodeId,
+        batchNo: row.isActualPeriod
+          ? `${row.startDate || ''}..${row.endDate || ''}`
+          : row.packingDate || undefined,
+        lotId,
+        cartonNo: boxSeq,
+        gradeCode: item.grade,
+        actualPeriodStart: row.startDate || undefined,
+        actualPeriodEnd: row.endDate || undefined,
+        operator: user.username,
+        note: `Secondary Dust → Connect Primary 8100 (${sourceFile})`,
+        dustMeta: {
+          unit: row.unit || 'kg',
+          materialType: row.materialType || 'SCRAP',
+          packingDate: row.packingDate || row.endDate || undefined,
+          bestBeforeDate:
+            row.bestBeforeDate || addMonthsIso(row.packingDate || row.endDate || '', 6) || undefined,
+          startDate: row.startDate || undefined,
+          endDate: row.endDate || undefined,
+          isActualPeriod: Boolean(row.isActualPeriod),
+        },
+      });
+
+      addedCount += 1;
+      totalAddedKg = Number((totalAddedKg + qty).toFixed(2));
+    }
+
+    if (addedCount === 0 && wasteRows.length === 0) {
+      return {
+        ok: false,
+        message: t.traceability.secDustInvalidOrEmpty,
+      };
+    }
+
+    const updatedItems = Array.from(itemMap.values());
+    const timestamp = formatNowTimestamp();
+    const auditEntry: AuditLogEntry = {
+      id: nextAuditId,
+      time: timestamp,
+      user: user.username,
+      action: 'CONNECT_SECONDARY_DUST_PRIMARY',
+      target: `primary_8100 + secondary_trace (${sourceFile})`,
+      detail: `Secondary Dust upload synced: +${addedCount} Primary SLOC 8100 entries (${totalAddedKg.toLocaleString(
+        'id-ID'
+      )} kg) & +${wasteRows.length} FIFO trace rows`,
+    };
+
+    const mergedTxs = [...newTxs.reverse(), ...state.transactions].sort((a, b) => {
+      const cmp = b.time.localeCompare(a.time);
+      return cmp !== 0 ? cmp : b.id - a.id;
+    });
+
     setState((prev) => ({
       ...prev,
-      wasteRecords: [],
+      items: updatedItems,
+      transactions: mergedTxs,
+      wasteRecords: [...wasteRows, ...prev.wasteRecords],
+      auditLogs: [auditEntry, ...prev.auditLogs],
     }));
+
+    return {
+      ok: true,
+      message: t.messages.secondaryDustConnected(
+        addedCount || wasteRows.length,
+        totalAddedKg.toLocaleString('id-ID')
+      ),
+    };
   };
 
   const uploadWasteBoms = (
@@ -3543,11 +3740,27 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
   const clearWasteBoms = () => {
     if (state.currentUser?.role !== 'ADMIN') return;
-    setState((prev) => ({
-      ...prev,
-      wasteBoms: [],
-      bomHierarchy: [],
-    }));
+    const actor = state.currentUser.username;
+    const timestamp = formatNowTimestamp();
+    setState((prev) => {
+      const nextAuditId = (prev.auditLogs[0]?.id ?? 100) + 1;
+      return {
+        ...prev,
+        wasteBoms: [],
+        bomHierarchy: [],
+        auditLogs: [
+          {
+            id: nextAuditId,
+            time: timestamp,
+            user: actor,
+            action: 'CLEAR_WASTE_BOM',
+            target: 'waste_bom',
+            detail: `Cleared ${prev.wasteBoms.length} waste BOM rules and ${prev.bomHierarchy.length} hierarchy nodes`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
   };
 
   const uploadSecondaryBoms = (boms: SecondaryBomEntry[], sourceFile: string) => {
@@ -3581,10 +3794,26 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
   const clearSecondaryBoms = () => {
     if (state.currentUser?.role !== 'ADMIN') return;
-    setState((prev) => ({
-      ...prev,
-      secondaryBoms: [],
-    }));
+    const actor = state.currentUser.username;
+    const timestamp = formatNowTimestamp();
+    setState((prev) => {
+      const nextAuditId = (prev.auditLogs[0]?.id ?? 100) + 1;
+      return {
+        ...prev,
+        secondaryBoms: [],
+        auditLogs: [
+          {
+            id: nextAuditId,
+            time: timestamp,
+            user: actor,
+            action: 'CLEAR_SECONDARY_BOM',
+            target: 'secondary_bom',
+            detail: `Cleared ${prev.secondaryBoms.length} Secondary Finish Product BOM rules`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
   };
 
   const uploadSecondaryGrRecords = (
@@ -3618,10 +3847,26 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
   const clearSecondaryGrRecords = () => {
     if (state.currentUser?.role === 'VIEWER') return;
-    setState((prev) => ({
-      ...prev,
-      secondaryGrRecords: [],
-    }));
+    const actor = state.currentUser?.username ?? 'admin';
+    const timestamp = formatNowTimestamp();
+    setState((prev) => {
+      const nextAuditId = (prev.auditLogs[0]?.id ?? 100) + 1;
+      return {
+        ...prev,
+        secondaryGrRecords: [],
+        auditLogs: [
+          {
+            id: nextAuditId,
+            time: timestamp,
+            user: actor,
+            action: 'CLEAR_SECONDARY_GR',
+            target: 'secondary_gr',
+            detail: `Cleared ${prev.secondaryGrRecords.length} Secondary Finish Product GR records`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
   };
 
   const uploadNtmLotMappings = (records: NtmLotMapping[], sourceFile: string) => {
@@ -3678,22 +3923,60 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     return { matchedCount: result.matchedCount, insertedCount: result.insertedCount };
   };
 
-  const assignNtmLotAju = (lotId: string, ajuNo: string, poNo?: string) => {
-    if (state.currentUser?.role === 'VIEWER') return;
+  const assignNtmLotAju = (
+    lotId: string,
+    ajuNo: string,
+    poNo?: string
+  ): ActionResult => {
+    const user = state.currentUser;
+    if (!user) {
+      return { ok: false, message: t.messages.sessionExpired };
+    }
+    if (user.role === 'VIEWER') {
+      return { ok: false, message: t.messages.readOnlyBlocked };
+    }
     const cleanAju = ajuNo.trim();
+    if (!cleanAju) {
+      return { ok: false, message: t.messages.ntmAjuRequired };
+    }
+    const targetLot = state.ntmLotMappings.find((l) => l.id === lotId);
+    if (!targetLot) {
+      return { ok: false, message: t.messages.itemNotFound };
+    }
     const cleanPo = poNo?.trim() || undefined;
-    setState((prev) => ({
-      ...prev,
-      ntmLotMappings: prev.ntmLotMappings.map((l) => {
-        if (l.id !== lotId) return l;
-        return {
-          ...l,
-          ajuNo: cleanAju,
-          poNo: cleanPo ?? l.poNo,
-          status: computeLotMappingStatus(l.wmsLot, l.originalLot, cleanAju),
-        };
-      }),
-    }));
+    const timestamp = formatNowTimestamp();
+    setState((prev) => {
+      const nextAuditId = (prev.auditLogs[0]?.id ?? 100) + 1;
+      return {
+        ...prev,
+        ntmLotMappings: prev.ntmLotMappings.map((l) => {
+          if (l.id !== lotId) return l;
+          return {
+            ...l,
+            ajuNo: cleanAju,
+            poNo: cleanPo ?? l.poNo,
+            status: computeLotMappingStatus(l.wmsLot, l.originalLot, cleanAju),
+          };
+        }),
+        auditLogs: [
+          {
+            id: nextAuditId,
+            time: timestamp,
+            user: user.username,
+            action: 'ASSIGN_NTM_AJU',
+            target: `ntm_lot (${targetLot.wmsLot})`,
+            detail: `AJU: "${targetLot.ajuNo || '-'}" -> "${cleanAju}"${
+              cleanPo ? ` | PO: ${cleanPo}` : ''
+            }`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
+    return {
+      ok: true,
+      message: t.messages.ntmAjuUpdated(targetLot.wmsLot, cleanAju),
+    };
   };
 
   const resetDefaultNtmLots = () => {
@@ -3703,15 +3986,32 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
   const clearNtmLots = () => {
     if (state.currentUser?.role === 'VIEWER') return;
-    setState((prev) => ({
-      ...prev,
-      ntmLotMappings: [],
-    }));
+    const actor = state.currentUser?.username ?? 'admin';
+    const timestamp = formatNowTimestamp();
+    setState((prev) => {
+      const nextAuditId = (prev.auditLogs[0]?.id ?? 100) + 1;
+      return {
+        ...prev,
+        ntmLotMappings: [],
+        auditLogs: [
+          {
+            id: nextAuditId,
+            time: timestamp,
+            user: actor,
+            action: 'CLEAR_NTM_LOTS',
+            target: 'ntm_lots',
+            detail: `Cleared ${prev.ntmLotMappings.length} NTM WMS <-> Original Lot mappings`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
   };
 
   const uploadNtmConversionRules = (rules: NtmConversionRule[], sourceFile: string) => {
-    if (state.currentUser?.role === 'VIEWER') return;
-    const actor = state.currentUser?.username ?? 'admin';
+    const role = state.currentUser?.role;
+    if (role !== 'ADMIN' && role !== 'MANAGER') return;
+    const actor = state.currentUser?.username ?? 'supervisor';
     const timestamp = formatNowTimestamp();
     const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
     setState((prev) => ({
@@ -3724,15 +4024,107 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
           user: actor,
           action: 'UPLOAD_NTM_CONVERSION',
           target: `ntm_conversion (${sourceFile})`,
-          detail: `Upload ${rules.length} NTM Waste (KG) <-> Material Asal conversion rules`,
+          detail: `Supervisor Secondary uploaded ${rules.length} NTM Waste (KG) <-> Material Asal conversion rules`,
         },
         ...prev.auditLogs,
       ],
     }));
   };
 
+  const upsertNtmConversionRule = (
+    input: Omit<NtmConversionRule, 'id'> & { id?: string }
+  ): ActionResult => {
+    const user = state.currentUser;
+    if (!user) {
+      return { ok: false, message: t.messages.sessionExpired };
+    }
+    if (user.role !== 'MANAGER' && user.role !== 'ADMIN') {
+      return { ok: false, message: t.messages.ntmSupervisorOnly };
+    }
+
+    const wasteCode = input.wasteCode.trim().toUpperCase();
+    const wasteName = input.wasteName.trim() || wasteCode;
+    const ntmCode = input.ntmCode.trim();
+    const ntmName = input.ntmName.trim() || ntmCode;
+    const sourceUom = input.sourceUom.trim().toUpperCase();
+    const kgPerSourceUnit = Number(input.kgPerSourceUnit);
+    const wasteToSourceFactor = Number(input.wasteToSourceFactor);
+    const processName = input.processName.trim() || 'Secondary Maker / Packer';
+
+    if (
+      !wasteCode ||
+      !ntmCode ||
+      !sourceUom ||
+      Number.isNaN(kgPerSourceUnit) ||
+      kgPerSourceUnit <= 0 ||
+      Number.isNaN(wasteToSourceFactor) ||
+      wasteToSourceFactor <= 0
+    ) {
+      return { ok: false, message: t.messages.ntmConversionInvalid };
+    }
+
+    const existing = input.id
+      ? state.ntmConversionRules.find((r) => r.id === input.id)
+      : state.ntmConversionRules.find(
+          (r) =>
+            r.wasteCode.trim().toUpperCase() === wasteCode &&
+            r.ntmCode.trim().toUpperCase() === ntmCode.toUpperCase()
+        );
+
+    const savedRule: NtmConversionRule = {
+      id: existing?.id ?? `ntm-conv-sup-${Date.now()}`,
+      wasteCode,
+      wasteName,
+      wasteUom: input.wasteUom?.trim().toUpperCase() || 'KG',
+      ntmCode,
+      ntmName,
+      ntmCategory: input.ntmCategory,
+      sourceUom,
+      kgPerSourceUnit: Number(kgPerSourceUnit.toFixed(3)),
+      wasteToSourceFactor: Number(wasteToSourceFactor.toFixed(4)),
+      processName,
+    };
+
+    const timestamp = formatNowTimestamp();
+    setState((prev) => {
+      const nextAuditId = (prev.auditLogs[0]?.id ?? 100) + 1;
+      const nextRules = existing
+        ? prev.ntmConversionRules.map((r) => (r.id === existing.id ? savedRule : r))
+        : [savedRule, ...prev.ntmConversionRules];
+      return {
+        ...prev,
+        ntmConversionRules: nextRules,
+        auditLogs: [
+          {
+            id: nextAuditId,
+            time: timestamp,
+            user: user.username,
+            action: 'UPSERT_NTM_CONVERSION',
+            target: `ntm_conversion (${wasteCode} -> ${ntmCode})`,
+            detail: `Supervisor ${user.role} set Factor=${savedRule.wasteToSourceFactor}, Native UOM=${savedRule.sourceUom} (${savedRule.kgPerSourceUnit} kg/${savedRule.sourceUom})${
+              existing
+                ? ` [prev Factor=${existing.wasteToSourceFactor}, UOM=${existing.sourceUom}]`
+                : ' [new rule]'
+            }`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
+
+    return {
+      ok: true,
+      message: t.messages.ntmConversionSaved(
+        wasteCode,
+        savedRule.wasteToSourceFactor,
+        savedRule.sourceUom
+      ),
+    };
+  };
+
   const resetDefaultNtmConversionRules = () => {
-    if (state.currentUser?.role === 'VIEWER') return;
+    const role = state.currentUser?.role;
+    if (role !== 'ADMIN' && role !== 'MANAGER') return;
     uploadNtmConversionRules(INITIAL_NTM_CONVERSION_RULES, 'ntm_conversion_default.xlsx');
   };
 
@@ -3766,10 +4158,27 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
   const clearNtmWasteRecords = () => {
     if (state.currentUser?.role === 'VIEWER') return;
-    setState((prev) => ({
-      ...prev,
-      ntmWasteRecords: [],
-    }));
+    const actor = state.currentUser?.username ?? 'admin';
+    const timestamp = formatNowTimestamp();
+    setState((prev) => {
+      const nextAuditId = (prev.auditLogs[0]?.id ?? 100) + 1;
+      const totalKg = prev.ntmWasteRecords.reduce((acc, r) => acc + r.wasteKg, 0);
+      return {
+        ...prev,
+        ntmWasteRecords: [],
+        auditLogs: [
+          {
+            id: nextAuditId,
+            time: timestamp,
+            user: actor,
+            action: 'CLEAR_NTM_WASTE',
+            target: 'ntm_waste',
+            detail: `Cleared ${prev.ntmWasteRecords.length} NTM waste rows (${totalKg.toLocaleString('id-ID')} kg)`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
   };
 
   return (
@@ -3810,6 +4219,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         isDuplicateCarton,
         uploadWasteRecords,
         clearWasteRecords,
+        connectSecondaryDustRecords,
         uploadWasteBoms,
         resetDefaultWasteBoms,
         clearWasteBoms,
@@ -3824,6 +4234,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         resetDefaultNtmLots,
         clearNtmLots,
         uploadNtmConversionRules,
+        upsertNtmConversionRule,
         resetDefaultNtmConversionRules,
         uploadNtmWasteRecords,
         loadDefaultNtmWasteRecords,

@@ -3,6 +3,7 @@ import {
   MasterGrade,
   ProcessStage,
   ReferenceMaps,
+  RevisionRequest,
   SecondaryBomEntry,
   SecondaryProductionRecord,
   StockItem,
@@ -69,6 +70,17 @@ export interface PrimaryGrLotSummary {
   linkedFgCodes: string[];
 }
 
+export interface TobaccoMaterialSource {
+  itemCode: string;
+  itemName: string;
+  ratioPct: number;
+  lotIds: string[];
+  batchNos: string[];
+  cropYears: string[];
+  poNumbers: string[];
+  ajuNumbers: string[];
+}
+
 export interface SecondaryBridgeSummary {
   id: string;
   prodDate: string;
@@ -85,6 +97,7 @@ export interface SecondaryBridgeSummary {
   primaryProdOrder: string;
   primaryGrDate: string;
   sharedWasteCodes: string[];
+  tobaccoMaterials: TobaccoMaterialSource[];
   linkedPoAju: string[];
   status: 'CONNECTED' | 'PARTIAL_LINK' | 'UNLINKED';
 }
@@ -475,18 +488,60 @@ export function computeFifoTraceability(
       linkedFgCodes: new Set<string>(),
     }));
 
-  // Index Raw Leaf docs per Primary item via BOM raw leaves + FIFO lots
-  const primaryRawDocCache = new Map<string, string[]>();
-  const getPrimaryRawDocs = (): string[] => {
-    if (primaryRawDocCache.has('ALL')) return primaryRawDocCache.get('ALL')!;
-    const docs = new Set<string>();
-    for (const lot of lots) {
-      lot.poNumbers.forEach((p) => docs.add(`PO:${p}`));
-      lot.ajuNumbers.forEach((a) => docs.add(`AJU:${a}`));
+  // Index Raw Leaf docs & Tobacco Materials per Cut Rag via BOM raw leaves + FIFO lots
+  const rawMaterialNodesAll = (bomHierarchy ?? []).filter(
+    (n) => !n.isGroupHeader && !n.isWaste && n.uom === 'KG' && n.nodeType === 'RAW_MATERIAL'
+  );
+  const lotsByItemCode = new Map<string, InternalLot[]>();
+  for (const lot of lots) {
+    const arr = lotsByItemCode.get(lot.tx.itemCode) ?? [];
+    arr.push(lot);
+    lotsByItemCode.set(lot.tx.itemCode, arr);
+  }
+
+  const getTobaccoMaterialsForCutRag = (cutRagCode: string): TobaccoMaterialSource[] => {
+    const exactNodes = rawMaterialNodesAll.filter((n) => n.fgCode === cutRagCode);
+    const nodesToUse = exactNodes.length > 0 ? exactNodes : rawMaterialNodesAll;
+    const totalRatio =
+      nodesToUse.reduce((s, n) => s + Math.max(0, n.ratioPer100KgPct), 0) || 1;
+    const byMaterial = new Map<string, TobaccoMaterialSource>();
+
+    for (const n of nodesToUse) {
+      const matchedLots = lotsByItemCode.get(n.componentCode) ?? [];
+      const cur = byMaterial.get(n.componentCode) ?? {
+        itemCode: n.componentCode,
+        itemName: n.description,
+        ratioPct: 0,
+        lotIds: [],
+        batchNos: [],
+        cropYears: [],
+        poNumbers: [],
+        ajuNumbers: [],
+      };
+      cur.ratioPct = Number(
+        (cur.ratioPct + (Math.max(0, n.ratioPer100KgPct) / totalRatio) * 100).toFixed(2)
+      );
+      for (const l of matchedLots) {
+        if (l.lotId && l.lotId !== '-' && !cur.lotIds.includes(l.lotId)) {
+          cur.lotIds.push(l.lotId);
+        }
+        if (l.batchNo && l.batchNo !== '-' && !cur.batchNos.includes(l.batchNo)) {
+          cur.batchNos.push(l.batchNo);
+        }
+        if (l.cropYear && l.cropYear !== '-' && !cur.cropYears.includes(l.cropYear)) {
+          cur.cropYears.push(l.cropYear);
+        }
+        l.poNumbers.forEach((p) => {
+          if (!cur.poNumbers.includes(p)) cur.poNumbers.push(p);
+        });
+        l.ajuNumbers.forEach((a) => {
+          if (!cur.ajuNumbers.includes(a)) cur.ajuNumbers.push(a);
+        });
+      }
+      byMaterial.set(n.componentCode, cur);
     }
-    const arr = Array.from(docs).slice(0, 6);
-    primaryRawDocCache.set('ALL', arr);
-    return arr;
+
+    return Array.from(byMaterial.values()).sort((a, b) => b.ratioPct - a.ratioPct);
   };
 
   // Bridge Secondary Production GR -> Primary Cut Rag GR FIFO
@@ -543,6 +598,13 @@ export function computeFifoTraceability(
           .map((b) => `${b.wasteName} (${b.wasteCode})`)
       )
     );
+    const tobaccoMaterials = getTobaccoMaterialsForCutRag(rec.cutRagCode);
+    const docSet = new Set<string>();
+    tobaccoMaterials.forEach((tm) => {
+      tm.poNumbers.forEach((p) => docSet.add(`PO:${p}`));
+      tm.ajuNumbers.forEach((a) => docSet.add(`AJU:${a}`));
+    });
+    const linkedPoAju = Array.from(docSet).slice(0, 8);
     const status: SecondaryBridgeSummary['status'] =
       remainingNeed <= 0.01
         ? 'CONNECTED'
@@ -566,7 +628,8 @@ export function computeFifoTraceability(
       primaryProdOrder: matchedOrders.join(', ') || rec.primaryProdOrder || '-',
       primaryGrDate: matchedDates.join(', ') || '-',
       sharedWasteCodes,
-      linkedPoAju: getPrimaryRawDocs(),
+      tobaccoMaterials,
+      linkedPoAju,
       status,
     };
   });
@@ -639,6 +702,25 @@ export function computeFifoTraceability(
             stdWastePct: sb.stdWastePct,
           });
         }
+      }
+
+      if (secondaryLinks.length === 0 && (waste.cutRagCodeRef || waste.ppgNoRef || waste.finishedGoodCode)) {
+        const refCutRagCode = waste.cutRagCodeRef || '1000051968';
+        const linkedPrimaryLot = primaryGrPool.find(
+          (p) =>
+            p.itemCode === refCutRagCode &&
+            (!waste.ppgNoRef || p.ppgNo === waste.ppgNoRef) &&
+            p.prodDate <= waste.wasteDate
+        );
+        const cutRagItem = itemByCode.get(refCutRagCode);
+        secondaryLinks.push({
+          fgCode: waste.finishedGoodCode || '-',
+          fgName: waste.finishedGoodName || waste.finishedGoodCode || 'Secondary Finish Product',
+          viaCutRagCode: refCutRagCode,
+          viaCutRagName: linkedPrimaryLot?.itemName || cutRagItem?.name || refCutRagCode,
+          viaPrimaryPpgNo: linkedPrimaryLot?.ppgNo || waste.ppgNoRef,
+          viaPrimaryProdOrder: linkedPrimaryLot?.prodOrder,
+        });
       }
     }
 
@@ -913,4 +995,44 @@ export function computeFifoTraceability(
           : 0,
     },
   };
+}
+
+/**
+ * Matches transactions explicitly originating from Secondary Dust / Secondary Waste uploads.
+ */
+export function isSecondaryDustTransaction(tx: StockTransaction): boolean {
+  if (tx.processStage === 'SECONDARY') return true;
+  const hay = `${tx.note} ${tx.docRef ?? ''} ${tx.lotId ?? ''}`;
+  return /secondary|sec[\s_-]|dst-sec/i.test(hay);
+}
+
+/**
+ * Matches all transactions relevant to Secondary Workspace approvals & revisions:
+ * Secondary-tagged uploads as well as 8100 Dust/Scrap ledger movements connected to Primary.
+ */
+export function isSecondaryScopeTransaction(
+  tx: StockTransaction,
+  itemCategory?: string
+): boolean {
+  if (isSecondaryDustTransaction(tx)) return true;
+  if (tx.toLocation === '8100' || tx.fromLocation === '8100') return true;
+  if (itemCategory && itemCategory.toUpperCase() === 'DUST') return true;
+  return false;
+}
+
+/**
+ * Matches RevisionRequest entries relevant to Secondary Workspace.
+ */
+export function isSecondaryScopeRevision(
+  rev: RevisionRequest,
+  txMap: Map<number, StockTransaction>,
+  itemCatMap?: Map<string, string>
+): boolean {
+  const tx = txMap.get(rev.txId);
+  if (tx) {
+    const cat = itemCatMap?.get(tx.itemCode);
+    if (isSecondaryScopeTransaction(tx, cat)) return true;
+  }
+  const hay = `${rev.reason} ${rev.proposedNote ?? ''} ${rev.originalNote} ${rev.proposedLotId ?? ''}`;
+  return /secondary|dust|ntm|8100|dst-sec|\[sec\]/i.test(hay);
 }

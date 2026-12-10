@@ -3,6 +3,7 @@ import * as XLSX from 'xlsx';
 import {
   ArrowLeftRight,
   Calendar,
+  CheckCircle2,
   Download,
   Eye,
   Factory,
@@ -37,6 +38,7 @@ import {
   downloadChamberCapacityExcel,
 } from '../utils/chamberReport';
 import { computeFifoTraceability } from '../utils/fifoTraceability';
+import { computeNtmTraceability } from '../utils/ntmTraceability';
 
 interface LaporanMutasiStokPageProps {
   onNavigate: (page: PageId) => void;
@@ -73,19 +75,27 @@ export function LaporanMutasiStokPage({
   onRequestRevision,
 }: LaporanMutasiStokPageProps) {
   const {
+    activeWorkspace,
     currentUser,
     items,
     grades,
     transactions,
     auditLogs,
+    revisionRequests,
     references,
     wasteRecords,
     wasteBoms,
     bomHierarchy,
+    secondaryBoms,
+    secondaryGrRecords,
+    ntmLotMappings,
+    ntmConversionRules,
+    ntmWasteRecords,
     canViewPage,
     t,
   } = useWms();
 
+  const isSecondaryWorkspace = activeWorkspace === 'SECONDARY';
   const isAdmin = currentUser?.role === 'ADMIN';
   const isViewer = currentUser?.role === 'VIEWER';
   const canTrace = canViewPage('traceability');
@@ -123,6 +133,8 @@ export function LaporanMutasiStokPage({
   const [filterFrom, setFilterFrom] = useState('2026-07-01');
   const [filterTo, setFilterTo] = useState('2026-12-31');
   const [filterQuery, setFilterQuery] = useState('');
+  const [auditQuery, setAuditQuery] = useState('');
+  const [secPreviewTab, setSecPreviewTab] = useState<'dust' | 'bridge' | 'ntm'>('dust');
 
   const filteredTransactions = useMemo(() => {
     const q = filterQuery.toLowerCase().trim();
@@ -427,9 +439,22 @@ export function LaporanMutasiStokPage({
         items,
         wasteBoms,
         activeMonth,
-        bomHierarchy
+        bomHierarchy,
+        secondaryBoms,
+        secondaryGrRecords
       ),
-    [transactions, wasteRecords, references, grades, items, wasteBoms, activeMonth, bomHierarchy]
+    [
+      transactions,
+      wasteRecords,
+      references,
+      grades,
+      items,
+      wasteBoms,
+      activeMonth,
+      bomHierarchy,
+      secondaryBoms,
+      secondaryGrRecords,
+    ]
   );
 
   const fifoQuotaReportRows = useMemo(() => {
@@ -534,9 +559,236 @@ export function LaporanMutasiStokPage({
     }));
   }, [fifoResult.lotSummaries]);
 
+  const ntmSummary = useMemo(
+    () =>
+      computeNtmTraceability(
+        ntmLotMappings,
+        ntmConversionRules,
+        ntmWasteRecords
+      ),
+    [ntmLotMappings, ntmConversionRules, ntmWasteRecords]
+  );
+
+  const primary8100DustBalanceKg = useMemo(() => {
+    let total = 0;
+    for (const item of items) {
+      const bal = computeSlocBalances(
+        transactions,
+        item.code,
+        item.stock,
+        isDustCategoryItem(item) ? '8100' : '8000'
+      );
+      if (isDustCategoryItem(item) || bal.warehouse8100 > 0) {
+        total += bal.warehouse8100;
+      }
+    }
+    return Number(total.toFixed(2));
+  }, [items, transactions]);
+
+  const secondaryDustReportRows = useMemo(() => {
+    const itemMap = new Map(items.map((i) => [i.code, i]));
+    return transactions
+      .filter((tx) => {
+        if (tx.reversed) return false;
+        const item = itemMap.get(tx.itemCode);
+        return Boolean(
+          tx.toLocation === '8100' ||
+            tx.fromLocation === '8100' ||
+            (item && isDustCategoryItem(item))
+        );
+      })
+      .map((tx) => {
+        const isSec = /secondary|sec[\s_-]|1id4.*45.*sec/i.test(
+          `${tx.note} ${tx.docRef ?? ''} ${tx.lotId ?? ''}`
+        );
+        return {
+          ID: tx.id,
+          Timestamp: tx.time,
+          Origin_Stage: isSec ? 'SECONDARY' : 'PRIMARY',
+          Tx_Type: tx.type,
+          Item_Code: tx.itemCode,
+          Item_Name: tx.itemName,
+          SLOC_From: tx.fromLocation ? formatSlocLabel(tx.fromLocation) : '-',
+          SLOC_To: tx.toLocation ? formatSlocLabel(tx.toLocation) : '8100',
+          Qty_Kg:
+            tx.type === 'TRANSFER_WAREHOUSE'
+              ? tx.transferQty ?? 0
+              : tx.qtyDelta,
+          Closing_Bal_Kg: tx.afterStock,
+          Barcode: tx.barcode,
+          Lot_ID: tx.lotId ?? '-',
+          Doc_Ref: tx.docRef ?? '-',
+          Operator: tx.operator,
+          Notes: tx.note,
+        };
+      });
+  }, [items, transactions]);
+
+  const secondaryDustTraceRows = useMemo(() => {
+    const rows: Record<string, string | number>[] = [];
+    for (const r of fifoResult.traceRows) {
+      if (r.processStage !== 'SECONDARY') continue;
+      if (r.allocations.length === 0) {
+        rows.push({
+          Month: activeMonth,
+          Waste_Date: r.waste.wasteDate,
+          Waste_Batch_Ref: r.waste.batchRef,
+          Waste_Code: r.waste.itemCode,
+          Waste_Name: r.waste.itemName,
+          Total_Waste_Kg: r.waste.wasteQty,
+          FIFO_Lot_ID: '-',
+          PO_No: r.waste.poRef || '-',
+          AJU_Reg_No: r.waste.ajuRef || '-',
+          Allocated_Kg: 0,
+          Unallocated_Kg: r.unallocatedQty,
+          Status: r.status,
+        });
+      } else {
+        for (const alloc of r.allocations) {
+          rows.push({
+            Month: activeMonth,
+            Waste_Date: r.waste.wasteDate,
+            Waste_Batch_Ref: r.waste.batchRef,
+            Waste_Code: r.waste.itemCode,
+            Waste_Name: r.waste.itemName,
+            Total_Waste_Kg: r.waste.wasteQty,
+            FIFO_Lot_ID: alloc.lotId,
+            PO_No: alloc.poNumbers.join(', ') || '-',
+            AJU_Reg_No: alloc.ajuNumbers.join(', ') || '-',
+            Allocated_Kg: alloc.allocatedQty,
+            Unallocated_Kg: r.unallocatedQty,
+            Status: r.status,
+          });
+        }
+      }
+    }
+    return rows;
+  }, [fifoResult.traceRows, activeMonth]);
+
+  const secondaryBridgeReportRows = useMemo(
+    () =>
+      fifoResult.secondaryBridges.map((b) => ({
+        Prod_Date: b.prodDate,
+        Secondary_Order: b.prodOrder,
+        Batch_No: b.batchNo,
+        FG_Code: b.fgCode,
+        FG_Name: b.fgName,
+        FG_Qty: b.fgQty,
+        FG_Uom: b.fgUom,
+        CutRag_Code: b.cutRagCode,
+        CutRag_Name: b.cutRagName,
+        CutRag_Consumed_Kg: b.cutRagConsumedKg,
+        Primary_PPG_No: b.primaryPpgNo,
+        Primary_Prod_Order: b.primaryProdOrder,
+        Primary_GR_Date: b.primaryGrDate,
+        Shared_Waste_Codes: b.sharedWasteCodes.join(', ') || '-',
+        Linked_PO_AJU: b.linkedPoAju.join(', ') || '-',
+        Bridge_Status: b.status,
+      })),
+    [fifoResult.secondaryBridges]
+  );
+
+  const secondaryBridgeFgQtyTotal = useMemo(
+    () =>
+      Number(
+        fifoResult.secondaryBridges
+          .reduce((s, b) => s + b.fgQty, 0)
+          .toFixed(2)
+      ),
+    [fifoResult.secondaryBridges]
+  );
+
+  const ntmAuditReportRows = useMemo(
+    () =>
+      ntmSummary.traceRows.map((r) => ({
+        Waste_Date: r.waste.wasteDate,
+        Waste_Doc_No: r.waste.matDoc531 ?? '-',
+        Work_Order_Issue_Doc: r.waste.matDoc261 ?? '-',
+        Work_Order: r.waste.prodOrder || '-',
+        FG_Code: r.waste.fgCode,
+        FG_Name: r.waste.fgName,
+        Waste_Code: r.waste.wasteCode,
+        Waste_Name: r.waste.wasteName,
+        Waste_KG: r.waste.wasteKg,
+        Underlying_NTM_Code: r.resolvedNtmCode,
+        Underlying_NTM_Name: r.resolvedNtmName,
+        Conversion_Factor: r.conversionFactor,
+        Native_UOM: r.sourceUom,
+        Converted_KG: r.convertedSourceKg,
+        Converted_Units: r.convertedSourceUnits,
+        WMS_Original_Lots:
+          r.allocations.map((a) => `${a.wmsLot} / ${a.originalLot}`).join(', ') || '-',
+        AJU_Links:
+          r.allocations.map((a) => a.ajuNo || 'MISSING_AJU').join(', ') || '-',
+        PO_Links: r.allocations.map((a) => a.poNo || '-').join(', ') || '-',
+        Traced_KG: r.tracedSourceKg,
+        Untraced_KG: r.unallocatedSourceKg,
+        Status: r.status,
+      })),
+    [ntmSummary.traceRows]
+  );
+
+  const ntmLotLedgerReportRows = useMemo(
+    () =>
+      ntmSummary.lotLedger.map(({ lot, consumedKg, remainingKg }) => ({
+        WMS_Lot: lot.wmsLot,
+        Original_Lot: lot.originalLot,
+        No_AJU: lot.ajuNo || '-',
+        PO_No: lot.poNo ?? '-',
+        GR_Doc_No: lot.matDoc101 ?? '-',
+        NTM_Code: lot.ntmCode,
+        NTM_Name: lot.ntmName,
+        Native_UOM: lot.receivedUom,
+        Received_Kg: lot.receivedKg,
+        Waste_Allocated_Kg: consumedKg,
+        Remaining_Kg: remainingKg,
+        Status: lot.status,
+      })),
+    [ntmSummary.lotLedger]
+  );
+
+  const ntmRulesReportRows = useMemo(
+    () =>
+      ntmConversionRules.map((rule) => ({
+        Waste_Code: rule.wasteCode,
+        Waste_Name: rule.wasteName,
+        Underlying_NTM_Code: rule.ntmCode,
+        Underlying_NTM_Name: rule.ntmName,
+        Process: rule.processName,
+        Native_UOM: rule.sourceUom,
+        Kg_Per_Unit: rule.kgPerSourceUnit,
+        Conversion_Factor: rule.wasteToSourceFactor,
+      })),
+    [ntmConversionRules]
+  );
+
+  const pendingRevisionsCount = useMemo(
+    () =>
+      revisionRequests.filter(
+        (r) => r.status === 'PENDING_MANAGER' || r.status === 'APPROVED_FOR_ADMIN'
+      ).length,
+    [revisionRequests]
+  );
+
+  const auditUntracedTotalKg = useMemo(
+    () => Number((fifoResult.totalUnallocated + ntmSummary.totalUntracedKg).toFixed(2)),
+    [fifoResult.totalUnallocated, ntmSummary.totalUntracedKg]
+  );
+
+  const filteredAuditLogs = useMemo(() => {
+    const q = auditQuery.trim().toLowerCase();
+    if (!q) return auditLogs;
+    return auditLogs.filter((log) =>
+      [log.user, log.action, log.target, log.detail, log.time]
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [auditLogs, auditQuery]);
+
   const auditReportRows = useMemo(
     () =>
-      auditLogs.map((log) => ({
+      filteredAuditLogs.map((log) => ({
         ID: log.id,
         Timestamp: log.time,
         User: log.user,
@@ -544,7 +796,7 @@ export function LaporanMutasiStokPage({
         Target: log.target,
         Detail: log.detail,
       })),
-    [auditLogs]
+    [filteredAuditLogs]
   );
 
   const chamberReport = useMemo(
@@ -603,6 +855,20 @@ export function LaporanMutasiStokPage({
     );
   };
 
+  const handleDownloadSecondaryWorkbook = () => {
+    const sheets: SheetDef[] = [
+      { name: 'Secondary_Dust_8100', rows: secondaryDustReportRows },
+      { name: `Waste_FIFO_${activeMonth}`, rows: traceReportRows },
+      { name: 'Secondary_FG_PPG_Bridge', rows: secondaryBridgeReportRows },
+      { name: 'Secondary_NTM_Trace', rows: ntmAuditReportRows },
+      { name: 'Secondary_NTM_Lots', rows: ntmLotLedgerReportRows },
+      { name: 'NTM_Conversion_Rules', rows: ntmRulesReportRows },
+      { name: `Kuota_Stock_FIFO_${activeMonth}`, rows: fifoQuotaReportRows },
+      { name: 'Audit_Trail', rows: auditReportRows },
+    ];
+    downloadWorkbook(`wms_secondary_laporan_${activeMonth}.xlsx`, sheets);
+  };
+
   const handleDownloadFullWorkbook = () => {
     if (!isAdmin) return;
     const sheets: SheetDef[] = [
@@ -619,12 +885,17 @@ export function LaporanMutasiStokPage({
       { name: `Sales_Dispose_${activeMonth}`, rows: salesDisposeReportRows },
     ];
     if (canTrace) {
+      sheets.push({ name: 'Secondary_Dust_8100', rows: secondaryDustReportRows });
+      sheets.push({ name: 'Secondary_FG_PPG_Bridge', rows: secondaryBridgeReportRows });
       sheets.push({ name: `Waste_FIFO_${activeMonth}`, rows: traceReportRows });
       sheets.push({ name: `FIFO_Lots_${activeMonth}`, rows: fifoLotRows });
       sheets.push({
         name: `Kuota_Stock_FIFO_${activeMonth}`,
         rows: fifoQuotaReportRows,
       });
+      sheets.push({ name: 'Secondary_NTM_Trace', rows: ntmAuditReportRows });
+      sheets.push({ name: 'Secondary_NTM_Lots', rows: ntmLotLedgerReportRows });
+      sheets.push({ name: 'NTM_Conversion_Rules', rows: ntmRulesReportRows });
     }
     sheets.push({ name: 'Audit_Trail', rows: auditReportRows });
     if (isAdmin && wasteBoms.length > 0) {
@@ -666,20 +937,263 @@ export function LaporanMutasiStokPage({
     downloadWorkbook(`wms_laporan_lengkap_${activeMonth}.xlsx`, sheets);
   };
 
+  const secondaryReportsHubSection = (
+    <section
+      aria-label={t.laporan.secHubTitle}
+      className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-gutter-md">
+        <div className="flex flex-col gap-gutter-xs">
+          <h3 className="font-headline text-headline-md text-light-on-surface">
+            {t.laporan.secHubTitle}
+          </h3>
+          <p className="font-body text-body-md text-light-on-surface-variant">
+            {t.laporan.secHubSubtitle}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-gutter-sm">
+          <Calendar className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
+          <label
+            htmlFor="sec-report-hub-month"
+            className="font-label text-label-sm text-light-on-surface-variant whitespace-nowrap"
+          >
+            {t.laporan.hubMonthLabel}
+          </label>
+          <select
+            id="sec-report-hub-month"
+            value={activeMonth}
+            onChange={(e) => setSelectedMonth(e.target.value)}
+            className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+          >
+            {availableMonths.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 border border-light-outline-variant rounded-DEFAULT overflow-hidden divide-y lg:divide-y-0 lg:divide-x divide-light-outline-variant">
+        {/* Card 1: Secondary Dust -> Primary 8100 */}
+        <article className="p-gutter-md flex flex-col justify-between gap-gutter-sm">
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="flex items-center gap-gutter-xs min-w-0">
+                <Warehouse className="w-4 h-4 text-warning shrink-0" aria-hidden="true" />
+                <h4 className="font-label text-label-lg text-light-on-surface truncate">
+                  {t.laporan.repSecDustTitle}
+                </h4>
+              </div>
+              <span className="font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap shrink-0">
+                {t.laporan.rowsKgBadge(
+                  secondaryDustReportRows.length,
+                  primary8100DustBalanceKg.toLocaleString('id-ID')
+                )}
+              </span>
+            </div>
+            <p className="font-body text-body-md text-light-on-surface-variant">
+              {t.laporan.repSecDustDesc}
+            </p>
+          </div>
+          <div className="flex items-center gap-gutter-xs pt-1">
+            <button
+              type="button"
+              onClick={() =>
+                downloadWorkbook(`secondary_dust_8100_${activeMonth}.xlsx`, [
+                  { name: 'Secondary_Dust_8100', rows: secondaryDustReportRows },
+                  { name: `Waste_FIFO_${activeMonth}`, rows: secondaryDustTraceRows },
+                ])
+              }
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t.laporan.btnExcel}</span>
+            </button>
+            {!isViewer && (
+              <button
+                type="button"
+                onClick={() =>
+                  toCsvFromObjects(
+                    `secondary_dust_8100_${activeMonth}.csv`,
+                    Object.keys(
+                      secondaryDustReportRows[0] ?? {
+                        ID: '',
+                        Timestamp: '',
+                        Origin_Stage: '',
+                        Tx_Type: '',
+                        Item_Code: '',
+                        Item_Name: '',
+                        SLOC_To: '',
+                        Qty_Kg: '',
+                        Closing_Bal_Kg: '',
+                        Doc_Ref: '',
+                      }
+                    ),
+                    secondaryDustReportRows
+                  )
+                }
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.laporan.btnCsv}</span>
+              </button>
+            )}
+          </div>
+        </article>
+
+        {/* Card 2: Secondary Tobacco Bridge (FG <-> Cut Rag PPG <-> PO/AJU) */}
+        <article className="p-gutter-md flex flex-col justify-between gap-gutter-sm">
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="flex items-center gap-gutter-xs min-w-0">
+                <GitBranch className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
+                <h4 className="font-label text-label-lg text-light-on-surface truncate">
+                  {t.laporan.repSecBridgeTitle}
+                </h4>
+              </div>
+              <span className="font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap shrink-0">
+                {t.laporan.rowsKgBadge(
+                  secondaryBridgeReportRows.length,
+                  secondaryBridgeFgQtyTotal.toLocaleString('id-ID')
+                )}
+              </span>
+            </div>
+            <p className="font-body text-body-md text-light-on-surface-variant">
+              {t.laporan.repSecBridgeDesc}
+            </p>
+          </div>
+          <div className="flex items-center gap-gutter-xs pt-1">
+            <button
+              type="button"
+              onClick={() =>
+                downloadWorkbook(`secondary_fg_ppg_bridge_${activeMonth}.xlsx`, [
+                  { name: 'Secondary_FG_PPG_Bridge', rows: secondaryBridgeReportRows },
+                  { name: `Kuota_Stock_FIFO_${activeMonth}`, rows: fifoQuotaReportRows },
+                ])
+              }
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t.laporan.btnExcel}</span>
+            </button>
+            {!isViewer && (
+              <button
+                type="button"
+                onClick={() =>
+                  toCsvFromObjects(
+                    `secondary_fg_ppg_bridge_${activeMonth}.csv`,
+                    Object.keys(
+                      secondaryBridgeReportRows[0] ?? {
+                        Prod_Date: '',
+                        Secondary_Order: '',
+                        FG_Code: '',
+                        FG_Name: '',
+                        FG_Qty: '',
+                        CutRag_Code: '',
+                        Primary_PPG_No: '',
+                        Linked_PO_AJU: '',
+                        Bridge_Status: '',
+                      }
+                    ),
+                    secondaryBridgeReportRows
+                  )
+                }
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.laporan.btnCsv}</span>
+              </button>
+            )}
+          </div>
+        </article>
+
+        {/* Card 3: Secondary NTM & Bonded Zone AJU Audit */}
+        <article className="p-gutter-md flex flex-col justify-between gap-gutter-sm">
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="flex items-center gap-gutter-xs min-w-0">
+                <ShieldCheck className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
+                <h4 className="font-label text-label-lg text-light-on-surface truncate">
+                  {t.laporan.repSecNtmTitle}
+                </h4>
+              </div>
+              <span className="font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap shrink-0">
+                {t.laporan.rowsKgBadge(
+                  ntmAuditReportRows.length,
+                  ntmSummary.totalWasteKg.toLocaleString('id-ID')
+                )}
+              </span>
+            </div>
+            <p className="font-body text-body-md text-light-on-surface-variant">
+              {t.laporan.repSecNtmDesc}
+            </p>
+          </div>
+          <div className="flex items-center gap-gutter-xs pt-1">
+            <button
+              type="button"
+              onClick={() =>
+                downloadWorkbook(`secondary_ntm_aju_audit_${activeMonth}.xlsx`, [
+                  { name: 'Secondary_NTM_Trace', rows: ntmAuditReportRows },
+                  { name: 'Secondary_NTM_Lots', rows: ntmLotLedgerReportRows },
+                  { name: 'NTM_Conversion_Rules', rows: ntmRulesReportRows },
+                ])
+              }
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t.laporan.btnExcel}</span>
+            </button>
+            {!isViewer && (
+              <button
+                type="button"
+                onClick={() =>
+                  toCsvFromObjects(
+                    `secondary_ntm_aju_audit_${activeMonth}.csv`,
+                    Object.keys(
+                      ntmAuditReportRows[0] ?? {
+                        Waste_Date: '',
+                        Waste_Doc_No: '',
+                        Work_Order_Issue_Doc: '',
+                        FG_Code: '',
+                        Waste_Code: '',
+                        Waste_KG: '',
+                        Underlying_NTM_Code: '',
+                        Converted_KG: '',
+                        AJU_Links: '',
+                        Status: '',
+                      }
+                    ),
+                    ntmAuditReportRows
+                  )
+                }
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.laporan.btnCsv}</span>
+              </button>
+            )}
+          </div>
+        </article>
+      </div>
+    </section>
+  );
+
   return (
     <>
       <div className="flex flex-wrap items-end justify-between gap-gutter-md">
         <div className="flex flex-col gap-gutter-xs">
           <h2 className="font-headline text-headline-lg text-light-on-surface">
-            {t.laporan.title}
+            {isSecondaryWorkspace ? t.laporan.secondaryTitle : t.laporan.title}
           </h2>
           <p className="font-body text-body-md text-light-on-surface-variant">
-            {t.laporan.subtitle}
+            {isSecondaryWorkspace ? t.laporan.secondarySubtitle : t.laporan.subtitle}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-gutter-sm">
-          {canViewPage('pembatalan') && !isViewer && (
+          {!isSecondaryWorkspace && canViewPage('pembatalan') && !isViewer && (
             <button
               type="button"
               onClick={() => onNavigate('pembatalan')}
@@ -689,7 +1203,16 @@ export function LaporanMutasiStokPage({
               <span>{t.common.navPembatalan}</span>
             </button>
           )}
-          {isAdmin ? (
+          {isSecondaryWorkspace ? (
+            <button
+              type="button"
+              onClick={handleDownloadSecondaryWorkbook}
+              className="inline-flex items-center justify-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+            >
+              <FileSpreadsheet className="w-[18px] h-[18px]" aria-hidden="true" />
+              <span>{t.laporan.downloadSecondaryXlsx}</span>
+            </button>
+          ) : isAdmin ? (
             <button
               type="button"
               onClick={handleDownloadFullWorkbook}
@@ -717,7 +1240,335 @@ export function LaporanMutasiStokPage({
         </div>
       )}
 
-      {/* Unified Report Download Center */}
+      {/* Pre-Audit Compliance & Health Strip */}
+      <section
+        aria-label={t.laporan.auditHealthTitle}
+        className={`rounded-md border px-gutter-lg py-3 flex flex-wrap items-center justify-between gap-2 ${
+          ntmSummary.missingAjuCount === 0 &&
+          auditUntracedTotalKg <= 0.01 &&
+          pendingRevisionsCount === 0 &&
+          totalBlockStockKg <= 0.01
+            ? 'bg-success-container/35 border-success/30 text-light-on-surface'
+            : 'bg-warning-container/35 border-warning/40 text-light-on-surface'
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-2 font-body text-body-md">
+          {ntmSummary.missingAjuCount === 0 &&
+          auditUntracedTotalKg <= 0.01 &&
+          pendingRevisionsCount === 0 &&
+          totalBlockStockKg <= 0.01 ? (
+            <>
+              <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
+              <span className="font-label text-label-lg">{t.laporan.auditHealthTitle}:</span>
+              <span>{t.laporan.auditHealthPass}</span>
+            </>
+          ) : (
+            <>
+              <ShieldAlert className="w-4 h-4 text-warning shrink-0" aria-hidden="true" />
+              <span className="font-label text-label-lg">{t.laporan.auditHealthTitle}:</span>
+              <span className="text-light-on-surface-variant">{t.laporan.auditHealthReview}</span>
+              <div className="flex flex-wrap items-center gap-1.5 font-mono text-label-sm tabular-nums">
+                {ntmSummary.missingAjuCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant">
+                    {t.laporan.auditHealthMissingAju(ntmSummary.missingAjuCount)}
+                  </span>
+                )}
+                {auditUntracedTotalKg > 0.01 && (
+                  <span className="px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant">
+                    {t.laporan.auditHealthUntraced(auditUntracedTotalKg.toLocaleString('id-ID'))}
+                  </span>
+                )}
+                {pendingRevisionsCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant">
+                    {t.laporan.auditHealthPendingRev(pendingRevisionsCount)}
+                  </span>
+                )}
+                {totalBlockStockKg > 0.01 && (
+                  <span className="px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant">
+                    {t.laporan.auditHealthBlocked(totalBlockStockKg.toLocaleString('id-ID'))}
+                  </span>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+
+      {(isSecondaryWorkspace || canTrace) && secondaryReportsHubSection}
+
+      {isSecondaryWorkspace && (
+        <section
+          aria-label={t.laporan.secPreviewTitle}
+          className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
+            <h3 className="font-headline text-headline-md text-light-on-surface">
+              {t.laporan.secPreviewTitle}
+            </h3>
+            <div
+              role="tablist"
+              aria-label={t.laporan.secPreviewTitle}
+              className="inline-flex flex-wrap items-center gap-1 p-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={secPreviewTab === 'dust'}
+                onClick={() => setSecPreviewTab('dust')}
+                className={`px-3 py-1.5 rounded-sm font-label text-label-sm transition-colors duration-state-change whitespace-nowrap ${
+                  secPreviewTab === 'dust'
+                    ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+                    : 'text-light-on-surface-variant hover:text-light-on-surface'
+                }`}
+              >
+                {t.laporan.secPreviewTabDust}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={secPreviewTab === 'bridge'}
+                onClick={() => setSecPreviewTab('bridge')}
+                className={`px-3 py-1.5 rounded-sm font-label text-label-sm transition-colors duration-state-change whitespace-nowrap ${
+                  secPreviewTab === 'bridge'
+                    ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+                    : 'text-light-on-surface-variant hover:text-light-on-surface'
+                }`}
+              >
+                {t.laporan.secPreviewTabBridge}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={secPreviewTab === 'ntm'}
+                onClick={() => setSecPreviewTab('ntm')}
+                className={`px-3 py-1.5 rounded-sm font-label text-label-sm transition-colors duration-state-change whitespace-nowrap ${
+                  secPreviewTab === 'ntm'
+                    ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+                    : 'text-light-on-surface-variant hover:text-light-on-surface'
+                }`}
+              >
+                {t.laporan.secPreviewTabNtm}
+              </button>
+            </div>
+          </div>
+
+          {secPreviewTab === 'dust' && (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left">
+                <thead>
+                  <tr className="bg-light-surface-container-low border-y border-light-outline-variant">
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.laporan.colTime}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      Stage
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.laporan.colItem}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant text-right">
+                      {t.laporan.colQty}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant text-right">
+                      {t.laporan.colAfter}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.laporan.colNote}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                  {secondaryDustReportRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-3 py-6 text-center text-light-on-surface-variant">
+                        -
+                      </td>
+                    </tr>
+                  ) : (
+                    secondaryDustReportRows.map((row) => (
+                      <tr key={row.ID} className="hover:bg-light-surface-container-low/60">
+                        <td className="px-3 py-2 font-mono text-mono-sm whitespace-nowrap">
+                          {row.Timestamp}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-label-sm">
+                          <span
+                            className={`px-2 py-0.5 rounded-DEFAULT border ${
+                              row.Origin_Stage === 'SECONDARY'
+                                ? 'bg-light-primary/10 text-light-primary border-light-primary/25'
+                                : 'bg-light-surface-container-low text-light-on-surface-variant border-light-outline-variant'
+                            }`}
+                          >
+                            {row.Origin_Stage} → 8100
+                          </span>
+                        </td>
+                        <td className="px-3 py-2">
+                          {row.Item_Name} ({row.Item_Code})
+                        </td>
+                        <td className="px-3 py-2 font-mono text-mono-sm tabular-nums text-right">
+                          {Number(row.Qty_Kg) > 0
+                            ? `+${Number(row.Qty_Kg).toLocaleString('id-ID')}`
+                            : Number(row.Qty_Kg).toLocaleString('id-ID')}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-mono-sm tabular-nums text-right">
+                          {Number(row.Closing_Bal_Kg).toLocaleString('id-ID')}
+                        </td>
+                        <td className="px-3 py-2 text-light-on-surface-variant">
+                          {row.Notes}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {secPreviewTab === 'bridge' && (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left">
+                <thead>
+                  <tr className="bg-light-surface-container-low border-y border-light-outline-variant">
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.secColOrder}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.secColFg}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.secColCutRag}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.secColPrimaryPpg}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.secColRawDocs}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.secColStatus}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                  {secondaryBridgeReportRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-3 py-6 text-center text-light-on-surface-variant">
+                        {t.traceability.bridgeEmpty}
+                      </td>
+                    </tr>
+                  ) : (
+                    secondaryBridgeReportRows.map((b, i) => (
+                      <tr key={`${b.Secondary_Order}-${i}`} className="hover:bg-light-surface-container-low/60">
+                        <td className="px-3 py-2 font-mono text-mono-sm whitespace-nowrap">
+                          {b.Prod_Date} · {b.Secondary_Order}
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="font-label text-label-lg">{b.FG_Name}</div>
+                          <div className="font-mono text-label-sm text-light-on-surface-variant">
+                            {b.FG_Code} · {b.FG_Qty.toLocaleString('id-ID')} {b.FG_Uom}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2">
+                          <div>{b.CutRag_Name}</div>
+                          <div className="font-mono text-label-sm text-light-primary">
+                            {b.CutRag_Code} · {b.CutRag_Consumed_Kg.toLocaleString('id-ID')} kg
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-mono-sm">
+                          PPG {b.Primary_PPG_No} · {b.Primary_Prod_Order}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-mono-sm text-light-on-surface-variant">
+                          {b.Linked_PO_AJU}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-label-sm">
+                          <span className="px-2 py-0.5 rounded-DEFAULT bg-success-container/40 text-on-success-container">
+                            {b.Bridge_Status}
+                          </span>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {secPreviewTab === 'ntm' && (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left">
+                <thead>
+                  <tr className="bg-light-surface-container-low border-y border-light-outline-variant">
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmColWasteDoc}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmColFgOrder}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant text-right">
+                      {t.traceability.ntmColWasteKg}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmColConversion}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmColLotAju}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.colStatus}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                  {ntmAuditReportRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-3 py-6 text-center text-light-on-surface-variant">
+                        {t.traceability.ntmEmptyTrace}
+                      </td>
+                    </tr>
+                  ) : (
+                    ntmAuditReportRows.map((r, i) => (
+                      <tr key={`${r.Waste_Date}-${r.Waste_Code}-${i}`} className="hover:bg-light-surface-container-low/60">
+                        <td className="px-3 py-2 font-mono text-mono-sm whitespace-nowrap">
+                          <div>{r.Waste_Date}</div>
+                          <div className="text-label-sm text-light-on-surface-variant">
+                            Doc: {r.Waste_Doc_No} · Issue: {r.Work_Order_Issue_Doc}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="font-label text-label-lg">{r.FG_Name}</div>
+                          <div className="font-mono text-label-sm text-light-on-surface-variant">
+                            {r.FG_Code} · WO {r.Work_Order}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-mono-sm tabular-nums text-right">
+                          {Number(r.Waste_KG).toLocaleString('id-ID')} kg
+                        </td>
+                        <td className="px-3 py-2">
+                          <div>
+                            {r.Underlying_NTM_Name} ({r.Underlying_NTM_Code})
+                          </div>
+                          <div className="font-mono text-label-sm text-light-primary">
+                            {Number(r.Converted_KG).toLocaleString('id-ID')} kg ({r.Converted_Units} {r.Native_UOM})
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-mono-sm">
+                          <div>{r.WMS_Original_Lots}</div>
+                          <div className="text-label-sm text-success">AJU: {r.AJU_Links}</div>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-label-sm">
+                          {r.Status}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Unified Report Download Center (Primary Workspace) */}
+      {!isSecondaryWorkspace && (
       <section
         aria-label={t.laporan.hubTitle}
         className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
@@ -1388,8 +2239,10 @@ export function LaporanMutasiStokPage({
           )}
         </div>
       </section>
+      )}
 
-      {/* Filter Bar + Mutation Table Card */}
+      {/* Filter Bar + Mutation Table Card (Primary Workspace) */}
+      {!isSecondaryWorkspace && (
       <section
         aria-label={t.laporan.title}
         className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
@@ -1649,6 +2502,7 @@ export function LaporanMutasiStokPage({
           </table>
         </div>
       </section>
+      )}
 
       {/* Audit Trail Summary Card */}
       <section
@@ -1664,16 +2518,25 @@ export function LaporanMutasiStokPage({
               {t.laporan.auditSubtitle}
             </p>
           </div>
-          {!isViewer && (
-            <button
-              type="button"
-              onClick={handleExportAuditCsv}
-              className="inline-flex items-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant text-light-on-surface font-label text-label-lg hover:bg-light-surface-container transition-colors duration-state-change"
-            >
-              <Download className="w-4 h-4" aria-hidden="true" />
-              <span>{t.laporan.exportAuditCsv}</span>
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              value={auditQuery}
+              onChange={(e) => setAuditQuery(e.target.value)}
+              placeholder={t.laporan.auditSearchPlaceholder}
+              className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-body text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:outline-none w-64"
+            />
+            {!isViewer && (
+              <button
+                type="button"
+                onClick={handleExportAuditCsv}
+                className="inline-flex items-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant text-light-on-surface font-label text-label-lg hover:bg-light-surface-container transition-colors duration-state-change"
+              >
+                <Download className="w-4 h-4" aria-hidden="true" />
+                <span>{t.laporan.exportAuditCsv}</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -1698,19 +2561,30 @@ export function LaporanMutasiStokPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
-              {auditLogs.map((log) => (
-                <tr key={log.id}>
-                  <td className="px-3 py-2 font-mono text-mono-sm tabular-nums whitespace-nowrap">
-                    {log.time}
-                  </td>
-                  <td className="px-3 py-2">{log.user}</td>
-                  <td className="px-3 py-2 font-label text-label-sm">{log.action}</td>
-                  <td className="px-3 py-2 font-mono text-mono-sm">{log.target}</td>
-                  <td className="px-3 py-2 text-light-on-surface-variant">
-                    {log.detail}
+              {filteredAuditLogs.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={5}
+                    className="px-3 py-6 text-center text-light-on-surface-variant"
+                  >
+                    -
                   </td>
                 </tr>
-              ))}
+              ) : (
+                filteredAuditLogs.map((log) => (
+                  <tr key={log.id}>
+                    <td className="px-3 py-2 font-mono text-mono-sm tabular-nums whitespace-nowrap">
+                      {log.time}
+                    </td>
+                    <td className="px-3 py-2">{log.user}</td>
+                    <td className="px-3 py-2 font-label text-label-sm">{log.action}</td>
+                    <td className="px-3 py-2 font-mono text-mono-sm">{log.target}</td>
+                    <td className="px-3 py-2 text-light-on-surface-variant">
+                      {log.detail}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   CheckSquare,
   GitBranch,
@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useWms } from '../context/WmsContext';
 import { PageId } from '../types/wms';
+import { isSecondaryScopeRevision } from '../utils/fifoTraceability';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { ThemeSwitcher } from './ThemeSwitcher';
 
@@ -32,6 +33,8 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
     t,
     canViewPage,
     revisionRequests,
+    transactions,
+    items,
   } = useWms();
 
   const navSection: PageId =
@@ -43,10 +46,19 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
       ? 'setting'
       : activePage;
 
-  const pendingManagerCount = revisionRequests.filter(
+  const scopedRevisions = useMemo(() => {
+    if (activeWorkspace !== 'SECONDARY') return revisionRequests;
+    const txMap = new Map(transactions.map((tx) => [tx.id, tx]));
+    const itemCatMap = new Map(items.map((it) => [it.code, it.category]));
+    return revisionRequests.filter((r) =>
+      isSecondaryScopeRevision(r, txMap, itemCatMap)
+    );
+  }, [activeWorkspace, revisionRequests, transactions, items]);
+
+  const pendingManagerCount = scopedRevisions.filter(
     (r) => r.status === 'PENDING_MANAGER'
   ).length;
-  const approvedAdminCount = revisionRequests.filter(
+  const approvedAdminCount = scopedRevisions.filter(
     (r) => r.status === 'APPROVED_FOR_ADMIN'
   ).length;
 
@@ -60,7 +72,10 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
   const allNavItems: { id: PageId; label: string; icon: React.ReactNode; badge?: number }[] = [
     {
       id: 'dashboard',
-      label: t.common.navDashboard,
+      label:
+        activeWorkspace === 'SECONDARY'
+          ? t.common.navDashboardSecondary
+          : t.common.navDashboard,
       icon: <LayoutDashboard className="w-[18px] h-[18px]" aria-hidden="true" />,
     },
     {
@@ -75,7 +90,10 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
     },
     {
       id: 'laporan',
-      label: t.common.navLaporan,
+      label:
+        activeWorkspace === 'SECONDARY'
+          ? t.common.navLaporanSecondary
+          : t.common.navLaporan,
       icon: <History className="w-[18px] h-[18px]" aria-hidden="true" />,
     },
     {
@@ -91,7 +109,10 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
     },
     {
       id: 'traceability',
-      label: t.common.navTraceability,
+      label:
+        activeWorkspace === 'SECONDARY'
+          ? t.common.navTraceabilitySecondary
+          : t.common.navTraceability,
       icon: <GitBranch className="w-[18px] h-[18px]" aria-hidden="true" />,
     },
     {
@@ -101,7 +122,19 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
     },
   ];
 
-  const navItems = allNavItems.filter((item) => canViewPage(item.id));
+  const navItems = allNavItems.filter((item) => {
+    if (activeWorkspace === 'SECONDARY') {
+      return (
+        (item.id === 'dashboard' ||
+          item.id === 'traceability' ||
+          item.id === 'laporan' ||
+          item.id === 'pembatalan' ||
+          item.id === 'manual') &&
+        canViewPage(item.id)
+      );
+    }
+    return canViewPage(item.id);
+  });
   const homePage: PageId = navItems[0]?.id ?? 'dashboard';
 
   return (
@@ -220,7 +253,7 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
                 {item.icon}
                 <span>{item.label}</span>
                 {item.badge !== undefined && item.badge > 0 && (
-                  <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-warning-container text-on-warning-container font-mono text-label-sm tabular-nums">
+                  <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-DEFAULT bg-warning-container text-on-warning-container font-mono text-label-sm tabular-nums">
                     {item.badge}
                   </span>
                 )}

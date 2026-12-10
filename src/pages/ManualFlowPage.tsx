@@ -41,6 +41,7 @@ type FlowNodeId =
   | 'prod-7100'
   | 'mes-gi-consume'
   | 'sales-dispose'
+  | 'secondary-ntm'
   | 'traceability'
   | 'audit-void';
 
@@ -50,13 +51,14 @@ const NODE_TARGET_PAGE: Record<FlowNodeId, PageId> = {
   'inbound-manual': 'tambah-stok',
   'inbound-sap': 'tambah-stok',
   'inbound-mes': 'tambah-stok',
-  'inbound-dust': 'tambah-stok',
+  'inbound-dust': 'traceability',
   'chamber-storage': 'saldo',
   'warehouse-8000': 'saldo',
   'warehouse-8100': 'saldo',
   'prod-7100': 'transaksi',
   'mes-gi-consume': 'transaksi',
   'sales-dispose': 'transaksi',
+  'secondary-ntm': 'traceability',
   traceability: 'traceability',
   'audit-void': 'laporan',
 };
@@ -81,21 +83,44 @@ const SVG_NODES: SvgNodeGeom[] = [
   { id: 'prod-7100', x: 520, y: 24, w: 202, h: 100, tone: 'primary' },
   { id: 'mes-gi-consume', x: 520, y: 148, w: 202, h: 100, tone: 'warning' },
   { id: 'sales-dispose', x: 520, y: 272, w: 202, h: 104, tone: 'secondary' },
+  { id: 'secondary-ntm', x: 520, y: 404, w: 202, h: 84, tone: 'secondary' },
   { id: 'traceability', x: 764, y: 40, w: 196, h: 144, tone: 'primary' },
   { id: 'audit-void', x: 764, y: 216, w: 196, h: 144, tone: 'secondary' },
 ];
 
+const SECONDARY_NAV_PAGES: PageId[] = [
+  'dashboard',
+  'traceability',
+  'laporan',
+  'pembatalan',
+  'manual',
+];
+
 export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
-  const { items, transactions, canViewPage, t } = useWms();
+  const { activeWorkspace, items, transactions, canViewPage, t } = useWms();
+  const isSecondaryWorkspace = activeWorkspace === 'SECONDARY';
   const [selectedNode, setSelectedNode] = useState<FlowNodeId>('inbound-manual');
   const [activeTab, setActiveTab] = useState<ManualTabId>('sop');
 
   const chamberOccupancy = useMemo(
-    () => computeAllChamberOccupancy(items, transactions),
-    [items, transactions]
+    () =>
+      isSecondaryWorkspace
+        ? null
+        : computeAllChamberOccupancy(items, transactions),
+    [isSecondaryWorkspace, items, transactions]
   );
 
   const capacityTotals = useMemo(() => {
+    if (!chamberOccupancy) {
+      return {
+        totalMaxBoxes: 0,
+        totalMaxKg: 0,
+        totalUsedKg: 0,
+        totalUsedBoxes: 0,
+        totalRemainingKg: 0,
+        pct: 0,
+      };
+    }
     let totalMaxBoxes = 0;
     let totalMaxKg = 0;
     let totalUsedKg = 0;
@@ -120,7 +145,9 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
 
   const activeNodeInfo = t.manual.nodes[selectedNode];
   const targetPage = NODE_TARGET_PAGE[selectedNode];
-  const canOpenTarget = canViewPage(targetPage);
+  const canOpenTarget =
+    canViewPage(targetPage) &&
+    (!isSecondaryWorkspace || SECONDARY_NAV_PAGES.includes(targetPage));
 
   const toneAccentColor = (tone: SvgNodeGeom['tone']) => {
     switch (tone) {
@@ -176,7 +203,7 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
           {/* Interactive SVG Flowchart */}
           <div className="w-full overflow-x-auto rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-3">
             <svg
-              viewBox="0 0 980 400"
+              viewBox="0 0 980 504"
               className="w-full min-w-[820px] h-auto select-none"
               role="img"
               aria-label={t.manual.flowTitle}
@@ -325,6 +352,30 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                 strokeDasharray="5 4"
                 markerEnd="url(#wms-flow-arrow)"
               />
+              {/* Warehouse 8100 (Dust Pri & Sec) -> Traceability FIFO */}
+              <path
+                d="M462,364 L496,364 L496,392 L740,392 L740,162 L760,162"
+                fill="none"
+                stroke="var(--color-warning)"
+                strokeWidth="1.8"
+                strokeDasharray="4 3"
+                markerEnd="url(#wms-flow-arrow)"
+              />
+              {/* Secondary NTM -> Traceability & Secondary Reports / AJU Audit */}
+              <path
+                d="M722,424 L748,424 L748,176 L760,176"
+                fill="none"
+                stroke="var(--color-light-primary)"
+                strokeWidth="1.8"
+                markerEnd="url(#wms-flow-arrow-primary)"
+              />
+              <path
+                d="M722,448 L862,448 L862,364"
+                fill="none"
+                stroke="var(--color-light-secondary)"
+                strokeWidth="1.8"
+                markerEnd="url(#wms-flow-arrow)"
+              />
 
               {/* Edge labels */}
               <text
@@ -353,6 +404,24 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                 fill="var(--color-light-on-surface-variant)"
               >
                 FIFO PO/BL/AJU · PPG LINK
+              </text>
+              <text
+                x="532"
+                y="388"
+                fontSize="9"
+                fontFamily="var(--font-mono)"
+                fill="var(--color-warning)"
+              >
+                DUST SEC &amp; PRI 8100 → FIFO
+              </text>
+              <text
+                x="732"
+                y="465"
+                fontSize="9"
+                fontFamily="var(--font-mono)"
+                fill="var(--color-light-secondary)"
+              >
+                KG CONV · WMS/ORIG LOT → AJU
               </text>
 
               {/* Interactive Nodes */}
@@ -434,6 +503,17 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                         29-Col GR · PPG · 7100/7910
                       </text>
                     )}
+                    {node.id === 'inbound-dust' && (
+                      <text
+                        x={node.x + 12}
+                        y={node.y + 74}
+                        fontSize="9.2"
+                        fontFamily="var(--font-mono)"
+                        fill="var(--color-warning)"
+                      >
+                        Sec Connect ↔ Pri 8100
+                      </text>
+                    )}
                     {node.id === 'chamber-storage' && (
                       <text
                         x={node.x + 12}
@@ -498,6 +578,17 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                         fill="var(--color-light-secondary)"
                       >
                         Fumigation · Stuffing · Dust
+                      </text>
+                    )}
+                    {node.id === 'secondary-ntm' && (
+                      <text
+                        x={node.x + 12}
+                        y={node.y + 76}
+                        fontSize="9.2"
+                        fontFamily="var(--font-mono)"
+                        fill="var(--color-light-secondary)"
+                      >
+                        KG×Factor · Lot → No. AJU
                       </text>
                     )}
                     {node.id === 'traceability' && (
@@ -659,7 +750,8 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
         </article>
       </section>
 
-      {/* Section 2: Kapasitas Chamber 1-6 (Box C48 @ 200 kg) Reference Table */}
+      {/* Section 2: Kapasitas Chamber 1-6 (Box C48 @ 200 kg) Reference Table (Primary Workspace Only) */}
+      {!isSecondaryWorkspace && chamberOccupancy && (
       <section className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant shadow-sm overflow-hidden">
         <header className="px-gutter-lg py-gutter-md flex flex-wrap items-center justify-between gap-gutter-sm border-b border-light-outline-variant">
           <div className="flex flex-col gap-0.5">
@@ -811,6 +903,7 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
           </table>
         </div>
       </section>
+      )}
 
       {/* Section 3: Segmented Operational Manual & Reference Tabs */}
       <section className="flex flex-col gap-gutter-md">
@@ -1001,6 +1094,54 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                         {node.step}
                       </span>
                       {i < t.manual.traceChain.length - 1 && (
+                        <ArrowRight
+                          className="w-4 h-4 text-light-outline hidden md:block"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                    <h4 className="font-headline text-title-md text-light-on-surface">
+                      {node.title}
+                    </h4>
+                    <p className="font-body text-body-md text-light-on-surface-variant">
+                      {node.desc}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </article>
+
+            {/* Secondary NTM Traceability Chain (Waste KG -> Supervisor UOM Conv -> WMS/Orig Lot -> No. AJU) */}
+            <article className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+              <header className="flex flex-wrap items-start justify-between gap-gutter-sm">
+                <div className="flex flex-col gap-0.5">
+                  <div className="flex items-center gap-gutter-xs">
+                    <Layers className="w-4 h-4 text-light-secondary shrink-0" aria-hidden="true" />
+                    <h3 className="font-headline text-headline-md text-light-on-surface">
+                      {t.manual.ntmTraceTitle}
+                    </h3>
+                  </div>
+                  <p className="font-body text-body-md text-light-on-surface-variant">
+                    {t.manual.ntmTraceSubtitle}
+                  </p>
+                </div>
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary/10 text-light-primary border border-light-primary/25 font-label text-label-sm whitespace-nowrap">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t.manual.ntmSupRuleNote}</span>
+                </span>
+              </header>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-gutter-md">
+                {t.manual.ntmTraceChain.map((node, i) => (
+                  <div
+                    key={node.step}
+                    className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col gap-1.5 relative"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-label-sm text-light-secondary">
+                        {node.step}
+                      </span>
+                      {i < t.manual.ntmTraceChain.length - 1 && (
                         <ArrowRight
                           className="w-4 h-4 text-light-outline hidden md:block"
                           aria-hidden="true"

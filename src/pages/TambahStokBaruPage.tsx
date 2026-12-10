@@ -743,7 +743,7 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
           </div>
           <span
             role="status"
-            className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-success-container text-on-success-container font-label text-label-sm"
+            className="inline-flex items-center gap-1 px-3 py-1 rounded-DEFAULT bg-success-container text-on-success-container font-label text-label-sm"
           >
             <ArrowDownLeft className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{t.tambahStok.modeBadge}</span>
@@ -896,7 +896,7 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                       {t.tambahStok.cropYearLabel}
                     </span>
                     {isRaw21 && (
-                      <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-light-primary/10 text-light-primary font-label text-label-sm whitespace-nowrap">
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded-DEFAULT bg-light-primary/10 text-light-primary font-label text-label-sm whitespace-nowrap">
                         {t.tambahStok.cropYearRequiredBadge}
                       </span>
                     )}

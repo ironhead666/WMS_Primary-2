@@ -12,6 +12,7 @@ import {
   FileSpreadsheet,
   FlaskConical,
   GitBranch,
+  Link2,
   RotateCcw,
   Trash2,
   Upload,
@@ -20,7 +21,12 @@ import { SecondaryNtmTraceabilityPanel } from '../components/SecondaryNtmTraceab
 import { useWms } from '../context/WmsContext';
 import { INITIAL_WASTE_RECORDS } from '../data/initialData';
 import { ProcessStage, WasteRecord } from '../types/wms';
-import { exportToCsv, formatNowTimestamp } from '../utils/barcode';
+import {
+  computeSlocBalances,
+  exportToCsv,
+  formatNowTimestamp,
+  isDustCategoryItem,
+} from '../utils/barcode';
 import {
   computeWasteCodeSummaries,
   CUTRAG_BOM_BASE_KG,
@@ -29,6 +35,11 @@ import {
   CUTRAG_SAP_BOM_ROWS,
   parseBomWorkbookWithHierarchy,
 } from '../utils/bomParser';
+import {
+  downloadDustTemplate,
+  extractBoxSeqFromDustBarcode,
+  parseDustWorkbook,
+} from '../utils/dustParser';
 import { computeFifoTraceability } from '../utils/fifoTraceability';
 import {
   downloadSecondaryBomTemplate,
@@ -128,6 +139,7 @@ export function TraceabilityFifoPage() {
     secondaryGrRecords,
     uploadWasteRecords,
     clearWasteRecords,
+    connectSecondaryDustRecords,
     uploadWasteBoms,
     resetDefaultWasteBoms,
     clearWasteBoms,
@@ -143,19 +155,22 @@ export function TraceabilityFifoPage() {
   const isViewer = currentUser?.role === 'VIEWER';
 
   const [traceMode, setTraceMode] = useState<'tobacco' | 'ntm'>(() =>
-    activeWorkspace === 'SECONDARY' ? 'ntm' : 'tobacco'
+    activeWorkspace === 'SECONDARY' ? 'tobacco' : 'tobacco'
   );
 
   useEffect(() => {
-    setTraceMode(activeWorkspace === 'SECONDARY' ? 'ntm' : 'tobacco');
-    setStageFilter(activeWorkspace === 'SECONDARY' ? 'SECONDARY' : 'ALL');
+    setStageFilter('ALL');
   }, [activeWorkspace]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const dustFileInputRef = useRef<HTMLInputElement>(null);
   const bomFileInputRef = useRef<HTMLInputElement>(null);
   const secBomFileInputRef = useRef<HTMLInputElement>(null);
   const secGrFileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [pendingClearTarget, setPendingClearTarget] = useState<
+    'secBom' | 'secGr' | 'wasteBom' | 'wasteRecords' | null
+  >(null);
   const [search, setSearch] = useState('');
   const [itemFilter, setItemFilter] = useState('');
   const [docFilter, setDocFilter] = useState('');
@@ -180,6 +195,20 @@ export function TraceabilityFifoPage() {
   );
   const [showFormulas, setShowFormulas] = useState(true);
   const [showChainGuide, setShowChainGuide] = useState(true);
+
+  const primaryDust8100Kg = useMemo(() => {
+    let total = 0;
+    for (const item of items) {
+      const bal = computeSlocBalances(
+        transactions,
+        item.code,
+        item.stock,
+        isDustCategoryItem(item) ? '8100' : '8000'
+      ).warehouse8100;
+      if (bal > 0) total += bal;
+    }
+    return Number(total.toFixed(2));
+  }, [items, transactions]);
 
   const monthStats = useMemo(() => {
     const map = new Map<string, { movedLots: number; wasteRows: number }>();
@@ -487,6 +516,56 @@ export function TraceabilityFifoPage() {
     return partial || null;
   };
 
+  const handleSecondaryDustFile = async (file: File) => {
+    setFeedback(null);
+    try {
+      const buffer = await file.arrayBuffer();
+      const parsedDust = parseDustWorkbook(buffer);
+      const validDust = parsedDust.filter((r) => r.valid);
+      if (validDust.length === 0) {
+        setFeedback({ ok: false, text: t.traceability.secDustInvalidOrEmpty });
+        return;
+      }
+      const uploadedAt = formatNowTimestamp();
+      const linkedWasteRows: WasteRecord[] = validDust.map((row, idx) => {
+        const refDate = row.endDate || row.packingDate || uploadedAt.slice(0, 10);
+        const boxSeq = row.isActualPeriod
+          ? 'ACT'
+          : extractBoxSeqFromDustBarcode(row.barcodeId);
+        const packCompact = refDate.replace(/-/g, '').slice(2, 8) || '261210';
+        const lotIdRef = row.isActualPeriod
+          ? `DST-SEC-${packCompact}`
+          : `DST-${packCompact}-${boxSeq}`;
+        return {
+          id: `sec-dust-${Date.now()}-${idx}`,
+          wasteDate: refDate,
+          itemCode: row.materialId,
+          itemName: row.materialName,
+          wasteQty: row.weight,
+          lineOrReason: `Secondary Dust (${row.materialType}) → Connect Primary SLOC 8100`,
+          batchRef: row.barcodeId,
+          lotIdRef,
+          processStage: 'SECONDARY',
+          cutRagCodeRef: CUTRAG_FG_CODE,
+          uploadedAt,
+          sourceFile: file.name,
+        };
+      });
+
+      const res = connectSecondaryDustRecords(validDust, linkedWasteRows, file.name);
+      const latestMonth = linkedWasteRows
+        .map((r) => r.wasteDate.slice(0, 7))
+        .filter(Boolean)
+        .sort((a, b) => b.localeCompare(a))[0];
+      if (res.ok && latestMonth) {
+        setSelectedMonth(latestMonth);
+      }
+      setFeedback({ ok: res.ok, text: res.message });
+    } catch {
+      setFeedback({ ok: false, text: t.traceability.uploadErrorParse });
+    }
+  };
+
   const handleFile = async (file: File) => {
     setFeedback(null);
     try {
@@ -501,6 +580,18 @@ export function TraceabilityFifoPage() {
       const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
         defval: '',
       });
+
+      // Auto-detect Secondary Dust Excel when dropped in Secondary workspace
+      const firstKeys = rawRows[0] ? Object.keys(rawRows[0]).map(normalizeHeader) : [];
+      const looksLikeDustSheet =
+        firstKeys.includes('materialid') &&
+        (firstKeys.includes('barcodeid') ||
+          firstKeys.includes('actualqty') ||
+          firstKeys.includes('fromdate'));
+      if (looksLikeDustSheet && !firstKeys.includes('wasteqtykg')) {
+        await handleSecondaryDustFile(file);
+        return;
+      }
 
       const uploadedAt = formatNowTimestamp();
       const parsedRecords: WasteRecord[] = [];
@@ -1016,7 +1107,7 @@ export function TraceabilityFifoPage() {
         'B/L No.': 'BL2606000056',
         Type: 'BC 2.3',
         'Reg.Number': '005427',
-        'Movement Type': '101',
+        'Movement Type': 'GR_PUR',
         'In/Out Type': 'GR_PUR',
         Material: '1000001157',
         'Material Desc.': 'OGRKAV',
@@ -1031,7 +1122,7 @@ export function TraceabilityFifoPage() {
         'B/L No.': 'BL2606000056',
         Type: 'BC 2.3',
         'Reg.Number': '005427',
-        'Movement Type': '101',
+        'Movement Type': 'GR_PUR',
         'In/Out Type': 'GR_PUR',
         Material: '1000001276',
         'Material Desc.': 'DBRMRR',
@@ -1046,7 +1137,7 @@ export function TraceabilityFifoPage() {
         'B/L No.': 'BL2606000104',
         Type: 'BC 2.3',
         'Reg.Number': '005835',
-        'Movement Type': '101',
+        'Movement Type': 'GR_PUR',
         'In/Out Type': 'GR_PUR',
         Material: '1000001274',
         'Material Desc.': 'DPHMRR',
@@ -1061,7 +1152,7 @@ export function TraceabilityFifoPage() {
         'B/L No.': 'BL2607000076',
         Type: 'BC 2.3',
         'Reg.Number': '006348',
-        'Movement Type': '101',
+        'Movement Type': 'GR_PUR',
         'In/Out Type': 'GR_PUR',
         Material: '1000021701',
         'Material Desc.': 'FZWCRO',
@@ -1076,7 +1167,7 @@ export function TraceabilityFifoPage() {
         'B/L No.': 'BL2607000069',
         Type: 'BC 2.3',
         'Reg.Number': '006837',
-        'Movement Type': '101',
+        'Movement Type': 'GR_PUR',
         'In/Out Type': 'GR_PUR',
         Material: '1000001183',
         'Material Desc.': 'FPTBAO',
@@ -1091,7 +1182,7 @@ export function TraceabilityFifoPage() {
         'B/L No.': 'BL2609000046',
         Type: 'BC 2.3',
         'Reg.Number': '008055',
-        'Movement Type': '101',
+        'Movement Type': 'GR_PUR',
         'In/Out Type': 'GR_PUR',
         Material: '1000001183',
         'Material Desc.': 'FPTBAO',
@@ -1315,6 +1406,54 @@ export function TraceabilityFifoPage() {
         )}
       </div>
 
+      {/* Live WMS Primary Connection Strip (Shown in SECONDARY Workspace) */}
+      {activeWorkspace === 'SECONDARY' && (
+        <section
+          aria-label={t.traceability.secPrimaryConnTitle}
+          className="rounded-md bg-light-surface-container-lowest border border-light-primary/30 p-gutter-md shadow-sm flex flex-col gap-gutter-sm"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-gutter-md">
+            <div className="flex items-start gap-2.5 max-w-3xl">
+              <Link2 className="w-5 h-5 text-light-primary shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="flex flex-col gap-0.5">
+                <h3 className="font-label text-label-lg text-light-on-surface">
+                  {t.traceability.secPrimaryConnTitle}
+                </h3>
+                <p className="font-body text-body-md text-light-on-surface-variant">
+                  {t.traceability.secPrimaryConnSubtitle}
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-gutter-sm w-full lg:w-auto">
+              <div className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low px-3 py-2 flex flex-col">
+                <span className="font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                  {t.traceability.secPrimaryDustStockLabel}
+                </span>
+                <span className="font-mono text-title-md text-light-primary tabular-nums whitespace-nowrap">
+                  {primaryDust8100Kg.toLocaleString('id-ID')} kg
+                </span>
+              </div>
+              <div className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low px-3 py-2 flex flex-col">
+                <span className="font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                  {t.traceability.secPrimaryPpgLabel}
+                </span>
+                <span className="font-mono text-title-md text-light-on-surface tabular-nums whitespace-nowrap">
+                  {fifoResult.primaryGrLots.length} Lot
+                </span>
+              </div>
+              <div className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low px-3 py-2 flex flex-col">
+                <span className="font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                  {t.traceability.secSecondaryTracedLabel}
+                </span>
+                <span className="font-mono text-title-md text-success tabular-nums whitespace-nowrap">
+                  {fifoResult.secondaryWasteTotalKg.toLocaleString('id-ID')} kg
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Top Mode Switcher: Tobacco Primary<->Secondary vs Secondary NTM (WMS Lot <-> Original Lot <-> No. AJU) */}
       <div
         role="tablist"
@@ -1326,7 +1465,7 @@ export function TraceabilityFifoPage() {
           role="tab"
           aria-selected={traceMode === 'tobacco'}
           onClick={() => setTraceMode('tobacco')}
-          className={`px-4 py-2 rounded-DEFAULT font-label text-label-lg transition-colors duration-state-change ${
+          className={`px-4 py-2 rounded-DEFAULT font-label text-label-lg whitespace-nowrap shrink-0 transition-colors duration-state-change ${
             traceMode === 'tobacco'
               ? 'bg-light-primary text-light-on-primary'
               : 'text-light-on-surface-variant hover:text-light-on-surface'
@@ -1446,17 +1585,37 @@ export function TraceabilityFifoPage() {
                   <span>{t.traceability.secBomUploadBtn}</span>
                 </button>
                 {secondaryBoms.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearSecondaryBoms();
-                      setBomFeedback({ ok: true, text: t.traceability.bomClearedMsg });
-                    }}
-                    className="inline-flex items-center justify-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm hover:opacity-90 whitespace-nowrap transition-opacity duration-state-change"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{t.traceability.secBomClearBtn}</span>
-                  </button>
+                  pendingClearTarget === 'secBom' ? (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearSecondaryBoms();
+                          setPendingClearTarget(null);
+                          setBomFeedback({ ok: true, text: t.traceability.bomClearedMsg });
+                        }}
+                        className="px-2.5 py-1.5 rounded-DEFAULT bg-light-error text-light-on-error font-label text-label-sm whitespace-nowrap"
+                      >
+                        {t.common.confirmClear}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingClearTarget(null)}
+                        className="px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-label text-label-sm whitespace-nowrap"
+                      >
+                        {t.common.cancel}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setPendingClearTarget('secBom')}
+                      className="inline-flex items-center justify-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm hover:opacity-90 whitespace-nowrap transition-opacity duration-state-change"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{t.traceability.secBomClearBtn}</span>
+                    </button>
+                  )
                 )}
               </>
             ) : bomViewTab === 'secondary-gr' ? (
@@ -1478,17 +1637,37 @@ export function TraceabilityFifoPage() {
                   <span>{t.traceability.secGrUploadBtn}</span>
                 </button>
                 {secondaryGrRecords.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearSecondaryGrRecords();
-                      setBomFeedback({ ok: true, text: t.traceability.bomClearedMsg });
-                    }}
-                    className="inline-flex items-center justify-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm hover:opacity-90 whitespace-nowrap transition-opacity duration-state-change"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{t.traceability.clearData}</span>
-                  </button>
+                  pendingClearTarget === 'secGr' ? (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearSecondaryGrRecords();
+                          setPendingClearTarget(null);
+                          setBomFeedback({ ok: true, text: t.traceability.bomClearedMsg });
+                        }}
+                        className="px-2.5 py-1.5 rounded-DEFAULT bg-light-error text-light-on-error font-label text-label-sm whitespace-nowrap"
+                      >
+                        {t.common.confirmClear}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingClearTarget(null)}
+                        className="px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-label text-label-sm whitespace-nowrap"
+                      >
+                        {t.common.cancel}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setPendingClearTarget('secGr')}
+                      className="inline-flex items-center justify-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm hover:opacity-90 whitespace-nowrap transition-opacity duration-state-change"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{t.traceability.clearData}</span>
+                    </button>
+                  )
                 )}
               </>
             ) : (
@@ -1521,17 +1700,37 @@ export function TraceabilityFifoPage() {
                   <span>{t.traceability.bomUploadBtn}</span>
                 </button>
                 {(wasteBoms.length > 0 || activeHierarchy.length > 0) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearWasteBoms();
-                      setBomFeedback({ ok: true, text: t.traceability.bomClearedMsg });
-                    }}
-                    className="inline-flex items-center justify-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm hover:opacity-90 whitespace-nowrap transition-opacity duration-state-change"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{t.traceability.bomClearBtn}</span>
-                  </button>
+                  pendingClearTarget === 'wasteBom' ? (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearWasteBoms();
+                          setPendingClearTarget(null);
+                          setBomFeedback({ ok: true, text: t.traceability.bomClearedMsg });
+                        }}
+                        className="px-2.5 py-1.5 rounded-DEFAULT bg-light-error text-light-on-error font-label text-label-sm whitespace-nowrap"
+                      >
+                        {t.common.confirmClear}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingClearTarget(null)}
+                        className="px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-label text-label-sm whitespace-nowrap"
+                      >
+                        {t.common.cancel}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setPendingClearTarget('wasteBom')}
+                      className="inline-flex items-center justify-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm hover:opacity-90 whitespace-nowrap transition-opacity duration-state-change"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{t.traceability.bomClearBtn}</span>
+                    </button>
+                  )
                 )}
               </>
             )}
@@ -1697,7 +1896,14 @@ export function TraceabilityFifoPage() {
               <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
                 {filteredBomHierarchy.map((node) => {
                   const simQty = (node.compQtyPer100Kg * simBatchKgNum) / CUTRAG_BOM_BASE_KG;
-                  const indentPx = Math.max(0, node.level - 1) * 16;
+                  const indentClass =
+                    node.level <= 1
+                      ? 'pl-0'
+                      : node.level === 2
+                      ? 'pl-4'
+                      : node.level === 3
+                      ? 'pl-8'
+                      : 'pl-12';
                   return (
                     <tr
                       key={node.id}
@@ -1726,10 +1932,7 @@ export function TraceabilityFifoPage() {
                         {node.isGroupHeader ? '-' : node.parentCode}
                       </td>
                       <td className="px-3 py-2">
-                        <div
-                          className="flex flex-col"
-                          style={{ paddingLeft: `${indentPx}px` }}
-                        >
+                        <div className={`flex flex-col ${indentClass}`}>
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span
                               className={`font-mono text-mono-sm ${
@@ -2127,24 +2330,51 @@ export function TraceabilityFifoPage() {
         <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
           <div>
             <h3 className="font-headline text-headline-md text-light-on-surface">
-              {t.traceability.uploadTitle}
+              {activeWorkspace === 'SECONDARY'
+                ? t.traceability.secUploadChoiceTitle
+                : t.traceability.uploadTitle}
             </h3>
             <p className="font-body text-body-md text-light-on-surface-variant">
-              {t.traceability.uploadSubtitle}
+              {activeWorkspace === 'SECONDARY'
+                ? t.traceability.secUploadChoiceDesc
+                : t.traceability.uploadSubtitle}
             </p>
           </div>
-          {wasteRecords.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                clearWasteRecords();
-                setFeedback({ ok: true, text: t.traceability.clearedMsg });
-              }}
-              className="inline-flex items-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm hover:opacity-90 transition-opacity duration-state-change"
-            >
-              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{t.traceability.clearData}</span>
-            </button>
+          {!isViewer && wasteRecords.length > 0 && (
+            pendingClearTarget === 'wasteRecords' ? (
+              <div className="inline-flex items-center gap-1.5">
+                <span className="font-label text-label-sm text-light-error">
+                  {t.common.confirmClearPrompt}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearWasteRecords();
+                    setPendingClearTarget(null);
+                    setFeedback({ ok: true, text: t.traceability.clearedMsg });
+                  }}
+                  className="px-3 py-1.5 rounded-DEFAULT bg-light-error text-light-on-error font-label text-label-sm whitespace-nowrap"
+                >
+                  {t.common.confirmClear}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingClearTarget(null)}
+                  className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-label text-label-sm whitespace-nowrap"
+                >
+                  {t.common.cancel}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setPendingClearTarget('wasteRecords')}
+                className="inline-flex items-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm hover:opacity-90 whitespace-nowrap transition-opacity duration-state-change"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.traceability.clearData}</span>
+              </button>
+            )
           )}
         </div>
 
@@ -2160,7 +2390,7 @@ export function TraceabilityFifoPage() {
             const dropped = e.dataTransfer.files?.[0];
             if (dropped) void handleFile(dropped);
           }}
-          className={`rounded-DEFAULT border-2 border-dashed p-gutter-lg flex flex-col sm:flex-row items-center justify-between gap-gutter-md transition-colors duration-state-change ${
+          className={`rounded-DEFAULT border-2 border-dashed p-gutter-lg flex flex-col lg:flex-row lg:items-center justify-between gap-gutter-md transition-colors duration-state-change ${
             isDragging
               ? 'border-light-primary bg-light-surface-container-low'
               : 'border-light-outline-variant bg-light-surface-container-low/50'
@@ -2191,13 +2421,61 @@ export function TraceabilityFifoPage() {
               e.target.value = '';
             }}
           />
+          <input
+            ref={dustFileInputRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void handleSecondaryDustFile(f);
+              e.target.value = '';
+            }}
+          />
+          <div className="flex flex-wrap items-center gap-gutter-sm shrink-0">
+            {!isViewer && (
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center justify-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container whitespace-nowrap shrink-0 transition-colors duration-state-change"
+              >
+                <FileSpreadsheet className="w-[18px] h-[18px]" aria-hidden="true" />
+                <span>
+                  {activeWorkspace === 'SECONDARY'
+                    ? t.traceability.secUploadWasteBtn
+                    : t.traceability.selectFileBtn}
+                </span>
+              </button>
+            )}
+            {!isViewer && (
+              <button
+                type="button"
+                onClick={() => dustFileInputRef.current?.click()}
+                className="inline-flex items-center justify-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-secondary text-light-on-primary font-label text-label-lg hover:opacity-90 whitespace-nowrap shrink-0 transition-opacity duration-state-change"
+              >
+                <Link2 className="w-[18px] h-[18px]" aria-hidden="true" />
+                <span>{t.traceability.secUploadDustBtn}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-gutter-sm">
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center justify-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container whitespace-nowrap shrink-0 transition-colors duration-state-change"
+            onClick={() => downloadDustTemplate('actual')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary whitespace-nowrap"
           >
-            <FileSpreadsheet className="w-[18px] h-[18px]" aria-hidden="true" />
-            <span>{t.traceability.selectFileBtn}</span>
+            <FileSpreadsheet className="w-3.5 h-3.5 text-light-primary" aria-hidden="true" />
+            <span>{t.traceability.secDustTplActualBtn}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => downloadDustTemplate('barcode')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary whitespace-nowrap"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-light-primary" aria-hidden="true" />
+            <span>{t.traceability.secDustTplBarcodeBtn}</span>
           </button>
         </div>
 
@@ -3189,15 +3467,15 @@ export function TraceabilityFifoPage() {
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap">
                         {row.status === 'TRACED' ? (
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT bg-success-container text-on-success-container font-label text-label-sm">
                             {t.traceability.statusTraced}
                           </span>
                         ) : row.status === 'PARTIAL' ? (
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-label-sm">
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT bg-warning-container text-on-warning-container font-label text-label-sm">
                             {t.traceability.statusPartial}
                           </span>
                         ) : (
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-sm">
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm">
                             {t.traceability.statusUntraced}
                           </span>
                         )}
@@ -3302,15 +3580,15 @@ export function TraceabilityFifoPage() {
                   </td>
                   <td className="px-3 py-2.5 whitespace-nowrap">
                     {lot.status === 'CLEAN' ? (
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT bg-success-container text-on-success-container font-label text-label-sm">
                         {t.traceability.lotClean}
                       </span>
                     ) : lot.status === 'PARTIAL_WASTE' ? (
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-label-sm">
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT bg-warning-container text-on-warning-container font-label text-label-sm">
                         {t.traceability.lotPartial}
                       </span>
                     ) : (
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-sm">
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm">
                         {t.traceability.lotConsumed}
                       </span>
                     )}

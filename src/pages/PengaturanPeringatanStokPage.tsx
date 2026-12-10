@@ -200,7 +200,7 @@ export function PengaturanPeringatanStokPage({
             </div>
             <span
               role="status"
-              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-label-sm"
+              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-DEFAULT bg-warning-container text-on-warning-container font-label text-label-sm"
             >
               <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{t.peringatan.nearLimitBadge(nearLimitCount)}</span>

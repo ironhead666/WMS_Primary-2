@@ -468,7 +468,7 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
             </h2>
             <span
               role="status"
-              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-light-primary text-light-on-primary font-label text-label-sm"
+              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm"
             >
               <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{t.setting.adminOnlyBanner}</span>
@@ -572,7 +572,7 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
                           {meta.label}
                         </span>
                         {isSettingLocked && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-sm">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm">
                             <Lock className="w-3 h-3" aria-hidden="true" />
                             <span>{t.setting.viewRulesLockedAdminOnly}</span>
                           </span>
@@ -1203,7 +1203,7 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
                             }`}
                           >
                             <td className="px-2.5 py-2">
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-light-surface-container-high text-light-on-surface font-label text-label-sm whitespace-nowrap">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-high text-light-on-surface font-label text-label-sm whitespace-nowrap">
                                 {t.setting.refTypes[row.type]}
                               </span>
                             </td>
@@ -1323,7 +1323,7 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
                       </td>
                       <td className="px-3 py-2">
                         <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-full font-label text-label-sm ${
+                          className={`inline-flex items-center px-2 py-0.5 rounded-DEFAULT font-label text-label-sm ${
                             u.role === 'ADMIN'
                               ? 'bg-light-primary text-light-on-primary'
                               : u.role === 'MANAGER'

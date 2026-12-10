@@ -9,12 +9,18 @@ import {
   FileSpreadsheet,
   FlaskConical,
   Link2,
+  Lock,
+  Pencil,
+  Plus,
   RotateCcw,
+  Save,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { useWms } from '../context/WmsContext';
+import { NtmCategory, NtmConversionRule } from '../types/wms';
 import { exportToCsv } from '../utils/barcode';
 import {
   computeNtmTraceability,
@@ -42,6 +48,7 @@ export function SecondaryNtmTraceabilityPanel() {
     resetDefaultNtmLots,
     clearNtmLots,
     uploadNtmConversionRules,
+    upsertNtmConversionRule,
     resetDefaultNtmConversionRules,
     uploadNtmWasteRecords,
     loadDefaultNtmWasteRecords,
@@ -50,22 +57,38 @@ export function SecondaryNtmTraceabilityPanel() {
   } = useWms();
 
   const isViewer = currentUser?.role === 'VIEWER';
+  const isSupervisorSecondary =
+    currentUser?.role === 'MANAGER' || currentUser?.role === 'ADMIN';
 
   const lotFileRef = useRef<HTMLInputElement>(null);
   const ajuFileRef = useRef<HTMLInputElement>(null);
   const wasteFileRef = useRef<HTMLInputElement>(null);
   const ruleFileRef = useRef<HTMLInputElement>(null);
+  const converterCardRef = useRef<HTMLElement>(null);
 
   const [subTab, setSubTab] = useState<NtmSubTab>('trace');
   const [statusFilter, setStatusFilter] = useState<TraceStatusFilter>('ALL');
+  const [lotMissingAjuOnly, setLotMissingAjuOnly] = useState(false);
   const [search, setSearch] = useState('');
+  const [confirmClearNtm, setConfirmClearNtm] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Interactive Waste (KG) <-> Material Asal Calculator
+  // Interactive Waste (KG) <-> Material Asal Calculator & Supervisor Secondary Setting
   const [calcRuleId, setCalcRuleId] = useState<string>(
     ntmConversionRules[0]?.id ?? ''
   );
   const [calcWasteKg, setCalcWasteKg] = useState<string>('10');
+  const [supEditorMode, setSupEditorMode] = useState<'closed' | 'edit' | 'new'>('closed');
+  const [draftRuleId, setDraftRuleId] = useState<string | undefined>(undefined);
+  const [draftWasteCode, setDraftWasteCode] = useState('');
+  const [draftWasteName, setDraftWasteName] = useState('');
+  const [draftNtmCode, setDraftNtmCode] = useState('');
+  const [draftNtmName, setDraftNtmName] = useState('');
+  const [draftCategory, setDraftCategory] = useState<NtmCategory>('FILTER_ROD');
+  const [draftSourceUom, setDraftSourceUom] = useState('BOX');
+  const [draftKgPerUnit, setDraftKgPerUnit] = useState('14');
+  const [draftFactor, setDraftFactor] = useState('1');
+  const [draftProcess, setDraftProcess] = useState('');
 
   // Inline AJU Editor for Lot Mapping rows
   const [editingLotId, setEditingLotId] = useState<string | null>(null);
@@ -90,8 +113,72 @@ export function SecondaryNtmTraceabilityPanel() {
     );
   }, [ntmConversionRules, calcRuleId]);
 
+  const openSupervisorRuleEditor = (rule: NtmConversionRule | null, isNew = false) => {
+    if (!isSupervisorSecondary) return;
+    if (isNew || !rule) {
+      setSupEditorMode('new');
+      setDraftRuleId(undefined);
+      setDraftWasteCode('WST-NTM-');
+      setDraftWasteName('');
+      setDraftNtmCode('300001');
+      setDraftNtmName('');
+      setDraftCategory('FILTER_ROD');
+      setDraftSourceUom('BOX');
+      setDraftKgPerUnit('10');
+      setDraftFactor('1');
+      setDraftProcess('Secondary Maker / Packer');
+      return;
+    }
+    setCalcRuleId(rule.id);
+    setSupEditorMode('edit');
+    setDraftRuleId(rule.id);
+    setDraftWasteCode(rule.wasteCode);
+    setDraftWasteName(rule.wasteName);
+    setDraftNtmCode(rule.ntmCode);
+    setDraftNtmName(rule.ntmName);
+    setDraftCategory(rule.ntmCategory);
+    setDraftSourceUom(rule.sourceUom);
+    setDraftKgPerUnit(String(rule.kgPerSourceUnit));
+    setDraftFactor(String(rule.wasteToSourceFactor));
+    setDraftProcess(rule.processName);
+  };
+
+  const handleSaveSupervisorRule = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = upsertNtmConversionRule({
+      id: supEditorMode === 'edit' ? draftRuleId : undefined,
+      wasteCode: draftWasteCode,
+      wasteName: draftWasteName,
+      wasteUom: 'KG',
+      ntmCode: draftNtmCode,
+      ntmName: draftNtmName,
+      ntmCategory: draftCategory,
+      sourceUom: draftSourceUom,
+      kgPerSourceUnit: Number(draftKgPerUnit),
+      wasteToSourceFactor: Number(draftFactor),
+      processName: draftProcess,
+    });
+    setFeedback({ ok: res.ok, text: res.message });
+    if (res.ok) {
+      setSupEditorMode('closed');
+    }
+  };
+
   const calcPreview = useMemo(() => {
     const kg = Math.max(0, Number(calcWasteKg) || 0);
+    if (supEditorMode !== 'closed') {
+      const dFactor = Number(draftFactor) > 0 ? Number(draftFactor) : 1;
+      const dKgPerUnit = Number(draftKgPerUnit) > 0 ? Number(draftKgPerUnit) : 1;
+      const sourceKg = Number((kg * dFactor).toFixed(3));
+      const sourceUnits = Number((sourceKg / dKgPerUnit).toFixed(3));
+      return {
+        wasteKg: kg,
+        sourceKg,
+        sourceUnits,
+        sourceUom: draftSourceUom.trim().toUpperCase() || 'BOX',
+        factor: dFactor,
+      };
+    }
     if (!activeCalcRule) {
       return { wasteKg: kg, sourceKg: kg, sourceUnits: kg, sourceUom: 'KG', factor: 1 };
     }
@@ -108,7 +195,14 @@ export function SecondaryNtmTraceabilityPanel() {
       sourceUom: activeCalcRule.sourceUom,
       factor,
     };
-  }, [calcWasteKg, activeCalcRule]);
+  }, [
+    calcWasteKg,
+    activeCalcRule,
+    supEditorMode,
+    draftFactor,
+    draftKgPerUnit,
+    draftSourceUom,
+  ]);
 
   const filteredTraceRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -143,9 +237,10 @@ export function SecondaryNtmTraceabilityPanel() {
 
   const filteredLots = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return summary.lotLedger;
-    return summary.lotLedger.filter(({ lot }) =>
-      [
+    return summary.lotLedger.filter(({ lot }) => {
+      if (lotMissingAjuOnly && lot.ajuNo.trim()) return false;
+      if (!q) return true;
+      return [
         lot.wmsLot,
         lot.originalLot,
         lot.ajuNo,
@@ -159,9 +254,30 @@ export function SecondaryNtmTraceabilityPanel() {
       ]
         .join(' ')
         .toLowerCase()
-        .includes(q)
-    );
-  }, [summary.lotLedger, search]);
+        .includes(q);
+    });
+  }, [summary.lotLedger, lotMissingAjuOnly, search]);
+
+  const duplicateLotCount = useMemo(() => {
+    const seenWms = new Set<string>();
+    const seenOrig = new Set<string>();
+    let dupes = 0;
+    for (const lot of ntmLotMappings) {
+      const w = lot.wmsLot.trim().toUpperCase();
+      const o = lot.originalLot.trim().toUpperCase();
+      let isDup = false;
+      if (w && w !== '-') {
+        if (seenWms.has(w)) isDup = true;
+        seenWms.add(w);
+      }
+      if (o && o !== '-') {
+        if (seenOrig.has(o)) isDup = true;
+        seenOrig.add(o);
+      }
+      if (isDup) dupes += 1;
+    }
+    return dupes;
+  }, [ntmLotMappings]);
 
   const tracedPct =
     summary.totalConvertedSourceKg > 0
@@ -342,11 +458,11 @@ export function SecondaryNtmTraceabilityPanel() {
       }
     }
     exportToCsv(
-      'secondary_ntm_waste_531_261_101_traceability.csv',
+      'secondary_ntm_waste_traceability.csv',
       [
         'Waste_Date',
-        'Mat_Doc_531',
-        'GI_261',
+        'Waste_Doc_No',
+        'Work_Order_Issue_Doc',
         'FG_Code',
         'FG_Name',
         'Work_Order',
@@ -361,7 +477,7 @@ export function SecondaryNtmTraceabilityPanel() {
         'Material_UoM',
         'WMS_Lot',
         'Original_Lot',
-        'GR_101_Doc',
+        'GR_Doc_No',
         'No_AJU',
         'PO_No',
         'Traced_KG',
@@ -370,6 +486,107 @@ export function SecondaryNtmTraceabilityPanel() {
       ],
       rows
     );
+  };
+
+  const handleExportAuditWorkbook = () => {
+    const traceSheetRows: Record<string, string | number>[] = [];
+    for (const r of filteredTraceRows) {
+      if (r.allocations.length === 0) {
+        traceSheetRows.push({
+          Waste_Date: r.waste.wasteDate,
+          Waste_Doc_No: r.waste.matDoc531 ?? '-',
+          Work_Order_Issue_Doc: r.waste.matDoc261 ?? '-',
+          FG_Code: r.waste.fgCode,
+          FG_Name: r.waste.fgName,
+          Work_Order: r.waste.prodOrder ?? '-',
+          Waste_Code: r.waste.wasteCode,
+          Waste_Name: r.waste.wasteName,
+          Waste_KG: r.waste.wasteKg,
+          Conversion_Factor: r.conversionFactor,
+          Underlying_NTM_Code: r.resolvedNtmCode,
+          Underlying_NTM_Name: r.resolvedNtmName,
+          Converted_Trace_KG: r.convertedSourceKg,
+          Converted_Native_Qty: r.convertedSourceUnits,
+          Material_UoM: r.sourceUom,
+          WMS_Lot: r.waste.wmsLotRef ?? '-',
+          Original_Lot: r.waste.originalLotRef ?? '-',
+          GR_Doc_No: '-',
+          No_AJU: r.waste.ajuRef ?? '-',
+          PO_No: '-',
+          Traced_KG: 0,
+          Unallocated_KG: r.unallocatedSourceKg,
+          Status: r.status,
+        });
+      } else {
+        for (const a of r.allocations) {
+          traceSheetRows.push({
+            Waste_Date: r.waste.wasteDate,
+            Waste_Doc_No: r.waste.matDoc531 ?? '-',
+            Work_Order_Issue_Doc: r.waste.matDoc261 ?? '-',
+            FG_Code: r.waste.fgCode,
+            FG_Name: r.waste.fgName,
+            Work_Order: r.waste.prodOrder ?? '-',
+            Waste_Code: r.waste.wasteCode,
+            Waste_Name: r.waste.wasteName,
+            Waste_KG: r.waste.wasteKg,
+            Conversion_Factor: r.conversionFactor,
+            Underlying_NTM_Code: r.resolvedNtmCode,
+            Underlying_NTM_Name: r.resolvedNtmName,
+            Converted_Trace_KG: r.convertedSourceKg,
+            Converted_Native_Qty: r.convertedSourceUnits,
+            Material_UoM: r.sourceUom,
+            WMS_Lot: a.wmsLot,
+            Original_Lot: a.originalLot,
+            GR_Doc_No: a.matDoc101 ?? '-',
+            No_AJU: a.ajuNo || '-',
+            PO_No: a.poNo ?? '-',
+            Traced_KG: a.allocatedSourceKg,
+            Unallocated_KG: r.unallocatedSourceKg,
+            Status: r.status,
+          });
+        }
+      }
+    }
+
+    const lotSheetRows = summary.lotLedger.map(({ lot, consumedKg, remainingKg }) => ({
+      WMS_Lot: lot.wmsLot,
+      Original_Lot: lot.originalLot,
+      No_AJU: lot.ajuNo || '-',
+      PO_No: lot.poNo ?? '-',
+      BL_No: lot.blNo ?? '-',
+      GR_Doc_No: lot.matDoc101 ?? '-',
+      NTM_Code: lot.ntmCode,
+      NTM_Name: lot.ntmName,
+      Received_Date: lot.receivedDate,
+      Received_Qty: lot.receivedQty,
+      Received_UoM: lot.receivedUom,
+      Kg_Per_Unit: lot.kgPerUnit,
+      Received_Kg: lot.receivedKg,
+      Waste_Allocated_Kg: consumedKg,
+      Remaining_Kg: remainingKg,
+      Status: lot.status,
+    }));
+
+    const ruleSheetRows = ntmConversionRules.map((r) => ({
+      Waste_Code: r.wasteCode,
+      Waste_Name: r.wasteName,
+      Waste_UoM: r.wasteUom ?? 'KG',
+      NTM_Code: r.ntmCode,
+      NTM_Name: r.ntmName,
+      NTM_Category: r.ntmCategory,
+      Material_UoM: r.sourceUom,
+      Kg_Per_Source_Unit: r.kgPerSourceUnit,
+      Conversion_Factor: r.wasteToSourceFactor,
+      Process_Name: r.processName,
+    }));
+
+    const wb = XLSX.utils.book_new();
+    const safeSheet = (rows: Record<string, string | number>[]) =>
+      XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ Info: '-' }]);
+    XLSX.utils.book_append_sheet(wb, safeSheet(traceSheetRows), 'NTM_Traceability_AJU');
+    XLSX.utils.book_append_sheet(wb, safeSheet(lotSheetRows), 'NTM_WMS_Orig_AJU_Lots');
+    XLSX.utils.book_append_sheet(wb, safeSheet(ruleSheetRows), 'NTM_Conversion_Rules');
+    XLSX.writeFile(wb, 'ntm_bonded_zone_audit_pack.xlsx');
   };
 
   return (
@@ -394,9 +611,18 @@ export function SecondaryNtmTraceabilityPanel() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={handleExportAuditWorkbook}
+              disabled={summary.traceRows.length === 0 && ntmLotMappings.length === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container disabled:opacity-50 transition-colors duration-state-change"
+            >
+              <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
+              <span>{t.traceability.ntmExportExcel}</span>
+            </button>
+            <button
+              type="button"
               onClick={handleExportCsv}
               disabled={filteredTraceRows.length === 0}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container disabled:opacity-50 transition-colors duration-state-change"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:border-light-primary disabled:opacity-50 transition-colors duration-state-change"
             >
               <Download className="w-4 h-4" aria-hidden="true" />
               <span>{t.traceability.exportCsv}</span>
@@ -409,7 +635,7 @@ export function SecondaryNtmTraceabilityPanel() {
           <div className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low p-3 flex flex-col gap-1">
             <div className="flex items-center justify-between">
               <span className="font-mono text-label-sm font-semibold text-light-error">
-                1 · MVT 531 (START)
+                1 · WASTE (START)
               </span>
               <ArrowRight className="w-3.5 h-3.5 text-light-outline hidden xl:block" aria-hidden="true" />
             </div>
@@ -454,7 +680,7 @@ export function SecondaryNtmTraceabilityPanel() {
           <div className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low p-3 flex flex-col gap-1">
             <div className="flex items-center justify-between">
               <span className="font-mono text-label-sm font-semibold text-success">
-                4 · MVT 261 → GR 101
+                4 · WORK ORDER → AJU
               </span>
             </div>
             <span className="font-label text-label-lg text-light-on-surface">
@@ -468,9 +694,84 @@ export function SecondaryNtmTraceabilityPanel() {
 
         <div className="rounded-DEFAULT border border-light-primary/30 bg-light-primary/5 px-3.5 py-2.5 font-body text-body-md text-light-on-surface">
           <span className="font-label text-label-lg text-light-primary mr-2">
-            KEY RULE:
+            {t.traceability.keyRuleLabel}
           </span>
           <span>{t.traceability.bzKeyRule}</span>
+        </div>
+
+        {/* Bonded Zone Audit Readiness Banner */}
+        <div
+          className={`rounded-DEFAULT border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 ${
+            summary.missingAjuCount === 0 &&
+            summary.totalUntracedKg <= 0.01 &&
+            duplicateLotCount === 0
+              ? 'border-success/30 bg-success-container/40 text-light-on-surface'
+              : 'border-warning/40 bg-warning-container/40 text-light-on-surface'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2 font-body text-body-md">
+            {summary.missingAjuCount === 0 &&
+            summary.totalUntracedKg <= 0.01 &&
+            duplicateLotCount === 0 ? (
+              <>
+                <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
+                <span className="font-label text-label-lg">{t.traceability.ntmAuditTitle}:</span>
+                <span>{t.traceability.ntmAuditClean}</span>
+              </>
+            ) : (
+              <>
+                <AlertCircle className="w-4 h-4 text-warning shrink-0" aria-hidden="true" />
+                <span className="font-label text-label-lg">{t.traceability.ntmAuditTitle}:</span>
+                <div className="flex flex-wrap items-center gap-2 font-mono text-label-sm tabular-nums">
+                  {summary.missingAjuCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant">
+                      {t.traceability.ntmAuditMissingAju(summary.missingAjuCount)}
+                    </span>
+                  )}
+                  {summary.totalUntracedKg > 0.01 && (
+                    <span className="px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant">
+                      {t.traceability.ntmAuditUntraced(
+                        summary.totalUntracedKg.toLocaleString('id-ID')
+                      )}
+                    </span>
+                  )}
+                  {duplicateLotCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container">
+                      {t.traceability.ntmAuditDuplicateLots(duplicateLotCount)}
+                    </span>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+          {(summary.missingAjuCount > 0 || summary.totalUntracedKg > 0.01) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {summary.missingAjuCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSubTab('lots');
+                    setLotMissingAjuOnly(true);
+                  }}
+                  className="px-2.5 py-1 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary"
+                >
+                  {t.traceability.ntmFilterMissingAju}
+                </button>
+              )}
+              {summary.totalUntracedKg > 0.01 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSubTab('trace');
+                    setStatusFilter('UNTRACED');
+                  }}
+                  className="px-2.5 py-1 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary"
+                >
+                  {t.traceability.ntmFilterUntraced}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </section>
 
@@ -533,18 +834,27 @@ export function SecondaryNtmTraceabilityPanel() {
 
       {/* Interactive Calculator & Excel Uploads */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
-        {/* Waste (KG) <-> Material Asal Live Calculator */}
-        <article className="lg:col-span-5 rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
-          <div className="flex items-center gap-2">
-            <Calculator className="w-5 h-5 text-light-primary shrink-0" aria-hidden="true" />
-            <div className="flex flex-col">
-              <h3 className="font-headline text-headline-md text-light-on-surface">
-                {t.traceability.ntmCalcTitle}
-              </h3>
-              <p className="font-body text-label-sm text-light-on-surface-variant">
-                {t.traceability.ntmCalcSubtitle}
-              </p>
+        {/* Waste (KG) <-> Material Asal Live Calculator + Supervisor Secondary Setting */}
+        <article
+          ref={converterCardRef}
+          className="lg:col-span-5 rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Calculator className="w-5 h-5 text-light-primary shrink-0" aria-hidden="true" />
+              <div className="flex flex-col">
+                <h3 className="font-headline text-headline-md text-light-on-surface">
+                  {t.traceability.ntmCalcTitle}
+                </h3>
+                <p className="font-body text-label-sm text-light-on-surface-variant">
+                  {t.traceability.ntmCalcSubtitle}
+                </p>
+              </div>
             </div>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-DEFAULT bg-warning-container text-on-warning-container font-mono text-label-sm whitespace-nowrap">
+              <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
+              <span>{t.traceability.ntmSupSettingBadge}</span>
+            </span>
           </div>
 
           <div className="flex flex-col gap-gutter-sm">
@@ -554,7 +864,14 @@ export function SecondaryNtmTraceabilityPanel() {
               </span>
               <select
                 value={activeCalcRule?.id ?? ''}
-                onChange={(e) => setCalcRuleId(e.target.value)}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setCalcRuleId(nextId);
+                  if (supEditorMode === 'edit') {
+                    const found = ntmConversionRules.find((r) => r.id === nextId) ?? null;
+                    if (found) openSupervisorRuleEditor(found, false);
+                  }
+                }}
                 className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-body text-body-md text-light-on-surface focus:border-light-primary focus:outline-none"
               >
                 {ntmConversionRules.map((r) => (
@@ -604,6 +921,174 @@ export function SecondaryNtmTraceabilityPanel() {
                   {calcPreview.sourceUnits.toLocaleString('id-ID')} {calcPreview.sourceUom}
                 </span>
               </div>
+            </div>
+
+            {/* Supervisor Secondary Setting Control */}
+            <div className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low/70 p-3 flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-label text-label-sm text-light-on-surface flex items-center gap-1.5">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-light-primary" aria-hidden="true" />
+                  <span>{t.traceability.ntmSupSettingTitle}</span>
+                </span>
+                {isSupervisorSecondary ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (supEditorMode === 'edit') {
+                          setSupEditorMode('closed');
+                        } else {
+                          openSupervisorRuleEditor(activeCalcRule, false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-primary hover:border-light-primary"
+                    >
+                      <Pencil className="w-3 h-3" aria-hidden="true" />
+                      <span>{t.traceability.ntmSupEditToggle}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openSupervisorRuleEditor(null, true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container"
+                    >
+                      <Plus className="w-3 h-3" aria-hidden="true" />
+                      <span>{t.traceability.ntmSupAddNewBtn}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <span className="inline-flex items-center gap-1 font-body text-label-sm text-light-on-surface-variant">
+                    <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t.traceability.ntmSupLockedHint}</span>
+                  </span>
+                )}
+              </div>
+
+              {isSupervisorSecondary && supEditorMode !== 'closed' && (
+                <form
+                  onSubmit={handleSaveSupervisorRule}
+                  className="pt-2 border-t border-light-outline-variant grid grid-cols-1 sm:grid-cols-2 gap-2"
+                >
+                  <label className="flex flex-col gap-0.5">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmSupWasteCodeLabel}
+                    </span>
+                    <input
+                      type="text"
+                      value={draftWasteCode}
+                      onChange={(e) => setDraftWasteCode(e.target.value)}
+                      required
+                      className="px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmSupWasteNameLabel}
+                    </span>
+                    <input
+                      type="text"
+                      value={draftWasteName}
+                      onChange={(e) => setDraftWasteName(e.target.value)}
+                      className="px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-body text-label-sm"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmSupNtmCodeLabel}
+                    </span>
+                    <input
+                      type="text"
+                      value={draftNtmCode}
+                      onChange={(e) => setDraftNtmCode(e.target.value)}
+                      required
+                      className="px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmSupNtmNameLabel}
+                    </span>
+                    <input
+                      type="text"
+                      value={draftNtmName}
+                      onChange={(e) => setDraftNtmName(e.target.value)}
+                      className="px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-body text-label-sm"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmSupNativeUomLabel}
+                    </span>
+                    <select
+                      value={draftSourceUom}
+                      onChange={(e) => setDraftSourceUom(e.target.value)}
+                      className="px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm"
+                    >
+                      <option value="BOX">BOX</option>
+                      <option value="BOBBIN">BOBBIN</option>
+                      <option value="REEL">REEL</option>
+                      <option value="ROLL">ROLL</option>
+                      <option value="CARTON">CARTON</option>
+                      <option value="PCS">PCS</option>
+                      <option value="KG">KG</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmSupKgPerUnitLabel}
+                    </span>
+                    <input
+                      type="number"
+                      min="0.001"
+                      step="0.01"
+                      value={draftKgPerUnit}
+                      onChange={(e) => setDraftKgPerUnit(e.target.value)}
+                      required
+                      className="px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm tabular-nums"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmSupFactorLabel}
+                    </span>
+                    <input
+                      type="number"
+                      min="0.0001"
+                      step="0.01"
+                      value={draftFactor}
+                      onChange={(e) => setDraftFactor(e.target.value)}
+                      required
+                      className="px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-primary font-mono text-label-sm tabular-nums"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmSupProcessLabel}
+                    </span>
+                    <input
+                      type="text"
+                      value={draftProcess}
+                      onChange={(e) => setDraftProcess(e.target.value)}
+                      className="px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-body text-label-sm"
+                    />
+                  </label>
+                  <div className="sm:col-span-2 flex flex-wrap items-center justify-end gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setSupEditorMode('closed')}
+                      className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface"
+                    >
+                      {t.common.cancel}
+                    </button>
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container"
+                    >
+                      <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{t.traceability.ntmSupSaveBtn}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
           </div>
         </article>
@@ -675,7 +1160,7 @@ export function SecondaryNtmTraceabilityPanel() {
                   {t.traceability.ntmBtnUploadLots}
                 </div>
                 <div className="font-body text-label-sm text-light-on-surface-variant">
-                  WMS_Lot · Original_Lot · NTM_Code · Qty/UoM · GR 101
+                  WMS_Lot · Original_Lot · NTM_Code · Qty/UoM · GR Doc
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -694,7 +1179,7 @@ export function SecondaryNtmTraceabilityPanel() {
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container"
                   >
                     <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Upload Excel</span>
+                    <span>{t.traceability.uploadExcelBtn}</span>
                   </button>
                 )}
               </div>
@@ -726,20 +1211,20 @@ export function SecondaryNtmTraceabilityPanel() {
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-secondary text-light-on-primary font-label text-label-sm hover:opacity-90"
                   >
                     <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Map No. AJU</span>
+                    <span>{t.traceability.mapAjuBtn}</span>
                   </button>
                 )}
               </div>
             </div>
 
-            {/* Card 3: Upload Waste 531 (KG) */}
+            {/* Card 3: Upload Waste (KG) */}
             <div className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low p-3 flex flex-col justify-between gap-2">
               <div>
                 <div className="font-label text-label-lg text-light-on-surface">
                   {t.traceability.ntmBtnUploadWaste}
                 </div>
                 <div className="font-body text-label-sm text-light-on-surface-variant">
-                  Mat_Doc_531 · GI_261 · FG_Code · Waste_Kg · WMS/Orig Lot
+                  Waste_Doc_No · Work_Order_Issue · FG_Code · Waste_Kg · WMS/Orig Lot
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -758,7 +1243,7 @@ export function SecondaryNtmTraceabilityPanel() {
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container"
                   >
                     <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Upload Waste</span>
+                    <span>{t.traceability.uploadWasteBtn}</span>
                   </button>
                 )}
               </div>
@@ -777,20 +1262,25 @@ export function SecondaryNtmTraceabilityPanel() {
               <div className="flex flex-wrap items-center gap-1.5">
                 {!isViewer && (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => ruleFileRef.current?.click()}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary"
-                    >
-                      <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Upload Conv</span>
-                    </button>
+                    {isSupervisorSecondary && (
+                      <button
+                        type="button"
+                        onClick={() => ruleFileRef.current?.click()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary"
+                      >
+                        <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{t.traceability.uploadConvBtn}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
                         resetDefaultNtmLots();
-                        resetDefaultNtmConversionRules();
+                        if (isSupervisorSecondary) {
+                          resetDefaultNtmConversionRules();
+                        }
                         loadDefaultNtmWasteRecords();
+                        setConfirmClearNtm(false);
                         setFeedback({ ok: true, text: t.traceability.sampleLoaded });
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary"
@@ -798,18 +1288,41 @@ export function SecondaryNtmTraceabilityPanel() {
                       <FlaskConical className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>1-Cycle</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        clearNtmWasteRecords();
-                        clearNtmLots();
-                        setFeedback({ ok: true, text: t.traceability.ntmCleared });
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm hover:opacity-90"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{t.traceability.clearData}</span>
-                    </button>
+                    {confirmClearNtm ? (
+                      <div className="inline-flex items-center gap-1 rounded-DEFAULT border border-light-error bg-light-error-container/70 px-2 py-1">
+                        <span className="font-label text-label-sm text-light-on-error-container">
+                          {t.common.confirmClearPrompt}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearNtmWasteRecords();
+                            clearNtmLots();
+                            setConfirmClearNtm(false);
+                            setFeedback({ ok: true, text: t.traceability.ntmCleared });
+                          }}
+                          className="px-2 py-0.5 rounded-DEFAULT bg-light-error text-light-on-primary font-label text-label-sm"
+                        >
+                          {t.common.confirmClear}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClearNtm(false)}
+                          className="px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface"
+                        >
+                          {t.common.cancel}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearNtm(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm hover:opacity-90"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{t.traceability.clearData}</span>
+                      </button>
+                    )}
                   </>
                 )}
               </div>
@@ -884,11 +1397,24 @@ export function SecondaryNtmTraceabilityPanel() {
                 className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-label text-label-sm text-light-on-surface"
               >
                 <option value="ALL">{t.common.allTypes}</option>
-                <option value="TRACED">TRACED</option>
-                <option value="MISSING_AJU">MISSING_AJU</option>
-                <option value="PARTIAL">PARTIAL</option>
-                <option value="UNTRACED">UNTRACED</option>
+                <option value="TRACED">{t.traceability.statusTraced}</option>
+                <option value="MISSING_AJU">{t.traceability.missingAjuLabel}</option>
+                <option value="PARTIAL">{t.traceability.statusPartial}</option>
+                <option value="UNTRACED">{t.traceability.statusUntraced}</option>
               </select>
+            )}
+            {subTab === 'lots' && (
+              <button
+                type="button"
+                onClick={() => setLotMissingAjuOnly((prev) => !prev)}
+                className={`px-3 py-1.5 rounded-DEFAULT border font-label text-label-sm transition-colors duration-state-change ${
+                  lotMissingAjuOnly
+                    ? 'bg-warning-container text-on-warning-container border-warning/40'
+                    : 'bg-light-surface-container-low text-light-on-surface border-light-outline-variant hover:border-light-primary'
+                }`}
+              >
+                {lotMissingAjuOnly ? t.traceability.ntmFilterMissingAju : t.common.allTypes}
+              </button>
             )}
             <input
               type="search"
@@ -897,11 +1423,12 @@ export function SecondaryNtmTraceabilityPanel() {
               placeholder={t.traceability.ntmSearchPlaceholder}
               className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-body text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:outline-none w-64"
             />
-            {subTab === 'rules' && !isViewer && (
+            {subTab === 'rules' && isSupervisorSecondary && (
               <button
                 type="button"
                 onClick={() => {
                   resetDefaultNtmConversionRules();
+                  setSupEditorMode('closed');
                   setFeedback({ ok: true, text: t.traceability.bomResetSuccess });
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary"
@@ -964,7 +1491,7 @@ export function SecondaryNtmTraceabilityPanel() {
                         </div>
                         <div className="font-mono text-label-sm text-light-on-surface-variant">
                           {row.waste.wasteCode}
-                          {row.waste.matDoc531 ? ` · 531: ${row.waste.matDoc531}` : ''}
+                          {row.waste.matDoc531 ? ` · Doc: ${row.waste.matDoc531}` : ''}
                         </div>
                       </td>
 
@@ -975,7 +1502,7 @@ export function SecondaryNtmTraceabilityPanel() {
                         <div className="font-mono text-label-sm text-light-primary">
                           {row.waste.fgCode}
                           {row.waste.prodOrder ? ` · WO ${row.waste.prodOrder}` : ''}
-                          {row.waste.matDoc261 ? ` · 261: ${row.waste.matDoc261}` : ''}
+                          {row.waste.matDoc261 ? ` · Issue: ${row.waste.matDoc261}` : ''}
                         </div>
                         <div className="font-body text-label-sm text-light-on-surface-variant">
                           {row.waste.lineOrMachine}
@@ -1040,10 +1567,10 @@ export function SecondaryNtmTraceabilityPanel() {
                                         : 'text-light-error font-semibold'
                                     }
                                   >
-                                    {a.ajuNo || 'MISSING AJU'}
+                                    {a.ajuNo || t.traceability.missingAjuLabel}
                                   </span>
                                   {a.poNo ? ` · PO: ${a.poNo}` : ''}
-                                  {a.matDoc101 ? ` · 101: ${a.matDoc101}` : ''}
+                                  {a.matDoc101 ? ` · GR: ${a.matDoc101}` : ''}
                                   {a.supplierName ? ` · ${a.supplierName}` : ''}
                                 </div>
                               </div>
@@ -1054,19 +1581,19 @@ export function SecondaryNtmTraceabilityPanel() {
 
                       <td className="px-3 py-2.5 whitespace-nowrap">
                         {row.status === 'TRACED' ? (
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT bg-success-container text-on-success-container font-label text-label-sm">
                             {t.traceability.statusTraced}
                           </span>
                         ) : row.status === 'MISSING_AJU' ? (
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-label-sm">
-                            MISSING AJU
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT bg-warning-container text-on-warning-container font-label text-label-sm">
+                            {t.traceability.missingAjuLabel}
                           </span>
                         ) : row.status === 'PARTIAL' ? (
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-label-sm">
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT bg-warning-container text-on-warning-container font-label text-label-sm">
                             {t.traceability.statusPartial}
                           </span>
                         ) : (
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-sm">
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm">
                             {t.traceability.statusUntraced}
                           </span>
                         )}
@@ -1135,7 +1662,7 @@ export function SecondaryNtmTraceabilityPanel() {
                           </div>
                           <div className="text-label-sm text-light-on-surface-variant">
                             {lot.receivedDate}
-                            {lot.matDoc101 ? ` · GR 101: ${lot.matDoc101}` : ''}
+                            {lot.matDoc101 ? ` · GR: ${lot.matDoc101}` : ''}
                           </div>
                         </td>
 
@@ -1160,26 +1687,33 @@ export function SecondaryNtmTraceabilityPanel() {
                                 type="text"
                                 value={editAjuInput}
                                 onChange={(e) => setEditAjuInput(e.target.value)}
-                                placeholder="No. AJU (e.g. 040200-008911)"
+                                placeholder={t.traceability.ntmPlaceholderAju}
                                 className="px-2 py-1 rounded-DEFAULT border border-light-primary bg-light-surface-container-lowest font-mono text-label-sm"
                               />
                               <input
                                 type="text"
                                 value={editPoInput}
                                 onChange={(e) => setEditPoInput(e.target.value)}
-                                placeholder="PO / BL No. (opsional)"
+                                placeholder={t.traceability.ntmPlaceholderPo}
                                 className="px-2 py-1 rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-lowest font-mono text-label-sm"
                               />
                               <div className="flex items-center gap-1.5">
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    assignNtmLotAju(lot.id, editAjuInput, editPoInput);
-                                    setEditingLotId(null);
+                                    const res = assignNtmLotAju(
+                                      lot.id,
+                                      editAjuInput,
+                                      editPoInput
+                                    );
+                                    setFeedback({ ok: res.ok, text: res.message });
+                                    if (res.ok) {
+                                      setEditingLotId(null);
+                                    }
                                   }}
                                   className="px-2.5 py-1 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm"
                                 >
-                                  Simpan
+                                  {t.traceability.saveBtn}
                                 </button>
                                 <button
                                   type="button"
@@ -1201,7 +1735,7 @@ export function SecondaryNtmTraceabilityPanel() {
                                       : 'font-semibold text-light-error'
                                   }
                                 >
-                                  {lot.ajuNo || 'BELUM MAPPING'}
+                                  {lot.ajuNo || t.traceability.unmappedAjuLabel}
                                 </span>
                               </div>
                               {(lot.poNo || lot.blNo) && (
@@ -1245,11 +1779,11 @@ export function SecondaryNtmTraceabilityPanel() {
 
                         <td className="px-3 py-2.5 whitespace-nowrap">
                           {lot.status === 'MAPPED' ? (
-                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">
-                              MAPPED AJU
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT bg-success-container text-on-success-container font-label text-label-sm">
+                              {t.traceability.mappedAjuLabel}
                             </span>
                           ) : (
-                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-label-sm">
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT bg-warning-container text-on-warning-container font-label text-label-sm">
                               {lot.status}
                             </span>
                           )}
@@ -1270,23 +1804,28 @@ export function SecondaryNtmTraceabilityPanel() {
               <thead>
                 <tr className="bg-light-surface-container-low border-y border-light-outline-variant">
                   <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
-                    Waste Material (MVT 531)
+                    {t.traceability.ntmColRuleWaste}
                   </th>
                   <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
-                    Underlying NTM Material
+                    {t.traceability.ntmColRuleUnderlying}
                   </th>
                   <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
-                    Process / Machine
+                    {t.traceability.ntmColRuleProcess}
                   </th>
                   <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
-                    UoM & Kg/Unit
+                    {t.traceability.ntmColRuleUomKg}
                   </th>
                   <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
-                    Conversion Factor
+                    {t.traceability.ntmColRuleFactor}
                   </th>
                   <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
-                    10 KG Waste Eq.
+                    {t.traceability.ntmColRuleExample}
                   </th>
+                  {isSupervisorSecondary && (
+                    <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                      {t.traceability.ntmColRuleActions}
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
@@ -1328,6 +1867,24 @@ export function SecondaryNtmTraceabilityPanel() {
                       <td className="px-3 py-2.5 text-right font-mono text-mono-sm tabular-nums whitespace-nowrap">
                         {exKg} kg ({exUnit} {r.sourceUom})
                       </td>
+                      {isSupervisorSecondary && (
+                        <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              openSupervisorRuleEditor(r, false);
+                              converterCardRef.current?.scrollIntoView({
+                                behavior: 'smooth',
+                                block: 'center',
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-primary hover:border-light-primary"
+                          >
+                            <Pencil className="w-3 h-3" aria-hidden="true" />
+                            <span>{t.traceability.ntmEditInConverterBtn}</span>
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}

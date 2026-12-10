@@ -15,6 +15,10 @@ import {
 import { useWms } from '../context/WmsContext';
 import { PageId, RevisionKind, RevisionRequest, RevisionStatus } from '../types/wms';
 import { formatSlocLabel } from '../utils/barcode';
+import {
+  isSecondaryScopeRevision,
+  isSecondaryScopeTransaction,
+} from '../utils/fifoTraceability';
 
 interface PembatalanTransaksiPageProps {
   onNavigate: (page: PageId) => void;
@@ -42,6 +46,7 @@ export function PembatalanTransaksiPage({
   initialTxId = null,
 }: PembatalanTransaksiPageProps) {
   const {
+    activeWorkspace,
     currentUser,
     items,
     transactions,
@@ -52,6 +57,8 @@ export function PembatalanTransaksiPage({
     canViewPage,
     t,
   } = useWms();
+
+  const isSecondaryWorkspace = activeWorkspace === 'SECONDARY';
 
   const role = currentUser?.role ?? 'OPERATOR';
   const isViewer = role === 'VIEWER';
@@ -69,15 +76,29 @@ export function PembatalanTransaksiPage({
   const [activeTab, setActiveTab] = useState<RevisionTab>(defaultTab);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
+  const itemCatMap = useMemo(
+    () => new Map(items.map((it) => [it.code, it.category])),
+    [items]
+  );
+
+  const txMap = useMemo(() => {
+    const map = new Map<number, (typeof transactions)[number]>();
+    transactions.forEach((tx) => map.set(tx.id, tx));
+    return map;
+  }, [transactions]);
+
   const reversibleTxs = useMemo(
     () =>
-      transactions.filter(
-        (tx) =>
-          !tx.reversed &&
-          tx.type !== 'ADJUST_ADD' &&
-          tx.type !== 'ADJUST_SUB'
-      ),
-    [transactions]
+      transactions.filter((tx) => {
+        if (tx.reversed || tx.type === 'ADJUST_ADD' || tx.type === 'ADJUST_SUB') {
+          return false;
+        }
+        if (isSecondaryWorkspace) {
+          return isSecondaryScopeTransaction(tx, itemCatMap.get(tx.itemCode));
+        }
+        return true;
+      }),
+    [transactions, isSecondaryWorkspace, itemCatMap]
   );
 
   const [selectedTxId, setSelectedTxId] = useState<number>(
@@ -103,6 +124,15 @@ export function PembatalanTransaksiPage({
     }
   }, [initialTxId]);
 
+  useEffect(() => {
+    if (
+      reversibleTxs.length > 0 &&
+      !reversibleTxs.some((txItem) => txItem.id === selectedTxId)
+    ) {
+      setSelectedTxId(reversibleTxs[0].id);
+    }
+  }, [reversibleTxs, selectedTxId]);
+
   const activeTx = useMemo(
     () =>
       reversibleTxs.find((tItem) => tItem.id === selectedTxId) ??
@@ -124,23 +154,24 @@ export function PembatalanTransaksiPage({
     setProposedNote(activeTx.note ?? '');
   }, [activeTx?.id]);
 
-  const txMap = useMemo(() => {
-    const map = new Map<number, (typeof transactions)[number]>();
-    transactions.forEach((tx) => map.set(tx.id, tx));
-    return map;
-  }, [transactions]);
+  const scopedRevisionRequests = useMemo(() => {
+    if (!isSecondaryWorkspace) return revisionRequests;
+    return revisionRequests.filter((r) =>
+      isSecondaryScopeRevision(r, txMap, itemCatMap)
+    );
+  }, [isSecondaryWorkspace, revisionRequests, txMap, itemCatMap]);
 
   const pendingManagerReqs = useMemo(
-    () => revisionRequests.filter((r) => r.status === 'PENDING_MANAGER'),
-    [revisionRequests]
+    () => scopedRevisionRequests.filter((r) => r.status === 'PENDING_MANAGER'),
+    [scopedRevisionRequests]
   );
   const approvedAdminReqs = useMemo(
-    () => revisionRequests.filter((r) => r.status === 'APPROVED_FOR_ADMIN'),
-    [revisionRequests]
+    () => scopedRevisionRequests.filter((r) => r.status === 'APPROVED_FOR_ADMIN'),
+    [scopedRevisionRequests]
   );
   const executedCount = useMemo(
-    () => revisionRequests.filter((r) => r.status === 'EXECUTED').length,
-    [revisionRequests]
+    () => scopedRevisionRequests.filter((r) => r.status === 'EXECUTED').length,
+    [scopedRevisionRequests]
   );
 
   const targetItem = useMemo(
@@ -228,23 +259,31 @@ export function PembatalanTransaksiPage({
             className="inline-flex items-center gap-gutter-xs text-light-primary hover:underline font-label text-label-lg w-fit"
           >
             <ArrowLeft className="w-[18px] h-[18px]" aria-hidden="true" />
-            <span>{t.pembatalan.backToReport}</span>
+            <span>
+              {isSecondaryWorkspace
+                ? t.pembatalan.secBackToSecondary
+                : t.pembatalan.backToReport}
+            </span>
           </button>
         )}
 
         <div className="flex flex-wrap items-end justify-between gap-gutter-md">
           <div className="flex flex-col gap-gutter-xs">
             <h2 className="font-headline text-headline-lg text-light-on-surface">
-              {t.pembatalan.centerTitle}
+              {isSecondaryWorkspace
+                ? t.pembatalan.secCenterTitle
+                : t.pembatalan.centerTitle}
             </h2>
             <p className="font-body text-body-md text-light-on-surface-variant">
-              {t.pembatalan.centerSubtitle}
+              {isSecondaryWorkspace
+                ? t.pembatalan.secCenterSubtitle
+                : t.pembatalan.centerSubtitle}
             </p>
           </div>
 
           <span
             role="status"
-            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-label text-label-sm ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-DEFAULT font-label text-label-sm ${
               isAdmin
                 ? 'bg-light-primary text-light-on-primary'
                 : isManager
@@ -257,6 +296,16 @@ export function PembatalanTransaksiPage({
           </span>
         </div>
       </div>
+
+      {isSecondaryWorkspace && (
+        <div
+          role="status"
+          className="rounded-DEFAULT bg-light-primary/10 border border-light-primary/25 px-4 py-3 font-body text-body-md text-light-on-surface flex items-center gap-gutter-xs"
+        >
+          <ShieldCheck className="w-[18px] h-[18px] text-light-primary shrink-0" aria-hidden="true" />
+          <span>{t.pembatalan.secScopeNotice}</span>
+        </div>
+      )}
 
       {/* 3-Step Approval Workflow Banner */}
       <section className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-md shadow-sm">
@@ -370,7 +419,7 @@ export function PembatalanTransaksiPage({
         >
           <Clock className="w-4 h-4" aria-hidden="true" />
           <span>{t.pembatalan.tabPendingManager}</span>
-          <span className="px-1.5 py-0.5 rounded-full bg-light-surface-container-lowest/20 font-mono text-label-sm tabular-nums">
+          <span className="px-1.5 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest/20 font-mono text-label-sm tabular-nums">
             {pendingManagerReqs.length}
           </span>
         </button>
@@ -389,7 +438,7 @@ export function PembatalanTransaksiPage({
         >
           <ShieldCheck className="w-4 h-4" aria-hidden="true" />
           <span>{t.pembatalan.tabApprovedAdmin}</span>
-          <span className="px-1.5 py-0.5 rounded-full bg-light-surface-container-lowest/20 font-mono text-label-sm tabular-nums">
+          <span className="px-1.5 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest/20 font-mono text-label-sm tabular-nums">
             {approvedAdminReqs.length}
           </span>
         </button>
@@ -426,8 +475,8 @@ export function PembatalanTransaksiPage({
         >
           <History className="w-4 h-4" aria-hidden="true" />
           <span>{t.pembatalan.tabAllHistory}</span>
-          <span className="px-1.5 py-0.5 rounded-full bg-light-surface-container-lowest/20 font-mono text-label-sm tabular-nums">
-            {revisionRequests.length}
+          <span className="px-1.5 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest/20 font-mono text-label-sm tabular-nums">
+            {scopedRevisionRequests.length}
           </span>
         </button>
       </div>
@@ -459,7 +508,7 @@ export function PembatalanTransaksiPage({
                             {rev.code}
                           </span>
                           <span
-                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full font-label text-label-sm ${statusPillClasses(
+                            className={`inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT font-label text-label-sm ${statusPillClasses(
                               rev.status
                             )}`}
                           >
@@ -628,7 +677,7 @@ export function PembatalanTransaksiPage({
                             {rev.code}
                           </span>
                           <span
-                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full font-label text-label-sm ${statusPillClasses(
+                            className={`inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT font-label text-label-sm ${statusPillClasses(
                               rev.status
                             )}`}
                           >
@@ -996,7 +1045,7 @@ export function PembatalanTransaksiPage({
                 </tr>
               </thead>
               <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
-                {revisionRequests.length === 0 ? (
+                {scopedRevisionRequests.length === 0 ? (
                   <tr>
                     <td
                       colSpan={7}
@@ -1006,7 +1055,7 @@ export function PembatalanTransaksiPage({
                     </td>
                   </tr>
                 ) : (
-                  revisionRequests.map((rev) => {
+                  scopedRevisionRequests.map((rev) => {
                     const tx = txMap.get(rev.txId);
                     return (
                       <tr key={rev.id} className="hover:bg-light-surface-container-low/50">
@@ -1018,7 +1067,7 @@ export function PembatalanTransaksiPage({
                             {rev.requestedAt}
                           </div>
                           <span
-                            className={`mt-1 inline-flex items-center px-2 py-0.5 rounded-full font-label text-label-sm ${statusPillClasses(
+                            className={`mt-1 inline-flex items-center px-2 py-0.5 rounded-DEFAULT font-label text-label-sm ${statusPillClasses(
                               rev.status
                             )}`}
                           >

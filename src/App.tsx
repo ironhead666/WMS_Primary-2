@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { AppShell } from './components/AppShell';
 import { WmsProvider, useWms } from './context/WmsContext';
@@ -28,6 +28,14 @@ const FALLBACK_PAGE_ORDER: PageId[] = [
   'setting',
 ];
 
+const SECONDARY_ALLOWED_PAGES: PageId[] = [
+  'dashboard',
+  'traceability',
+  'laporan',
+  'pembatalan',
+  'manual',
+];
+
 export interface SlocNavigationPreset {
   sloc: SlocFilterKey;
   view: SaldoViewMode;
@@ -35,8 +43,9 @@ export interface SlocNavigationPreset {
 }
 
 function WmsAppContent() {
-  const { currentUser, items, canViewPage, rolePermissions, t } = useWms();
+  const { currentUser, activeWorkspace, items, canViewPage, rolePermissions, t } = useWms();
   const [activePage, setActivePage] = useState<PageId>('dashboard');
+  const prevWorkspaceRef = useRef(activeWorkspace);
   const [selectedItemCode, setSelectedItemCode] = useState<string>(
     items[0]?.code ?? '1000026302'
   );
@@ -46,36 +55,60 @@ function WmsAppContent() {
     nonce: number;
   } | null>(null);
 
+  const isPageAllowedInWorkspace = (page: PageId) =>
+    activeWorkspace === 'SECONDARY' ? SECONDARY_ALLOWED_PAGES.includes(page) : true;
+
   const firstAllowedPage = useMemo(() => {
     if (!currentUser) return 'dashboard';
+    if (activeWorkspace === 'SECONDARY') {
+      return (
+        SECONDARY_ALLOWED_PAGES.find((p) => canViewPage(p, currentUser.role)) ??
+        'traceability'
+      );
+    }
     return (
       FALLBACK_PAGE_ORDER.find((p) => canViewPage(p, currentUser.role)) ?? null
     );
-  }, [currentUser, canViewPage, rolePermissions]);
+  }, [currentUser, activeWorkspace, canViewPage, rolePermissions]);
 
   const currentAllowed = currentUser
-    ? canViewPage(activePage, currentUser.role)
+    ? canViewPage(activePage, currentUser.role) && isPageAllowedInWorkspace(activePage)
     : false;
 
   useEffect(() => {
+    const prevWs = prevWorkspaceRef.current;
+    prevWorkspaceRef.current = activeWorkspace;
+    if (currentUser && prevWs !== activeWorkspace) {
+      if (activeWorkspace === 'SECONDARY') {
+        const target = canViewPage('dashboard', currentUser.role)
+          ? 'dashboard'
+          : firstAllowedPage ?? 'laporan';
+        setActivePage(target);
+        return;
+      }
+      if (firstAllowedPage) {
+        setActivePage(firstAllowedPage);
+        return;
+      }
+    }
     if (currentUser && !currentAllowed && firstAllowedPage) {
       setActivePage(firstAllowedPage);
     }
-  }, [currentUser, currentAllowed, firstAllowedPage]);
+  }, [currentUser, activeWorkspace, currentAllowed, firstAllowedPage]);
 
   if (!currentUser) {
     return <LoginPage />;
   }
 
   const handleNavigate = (page: PageId) => {
-    if (!canViewPage(page, currentUser.role)) {
+    if (!canViewPage(page, currentUser.role) || !isPageAllowedInWorkspace(page)) {
       return;
     }
     setActivePage(page);
   };
 
   const handleOpenDetail = (itemCode: string) => {
-    if (!canViewPage('saldo', currentUser.role)) {
+    if (!canViewPage('saldo', currentUser.role) || activeWorkspace === 'SECONDARY') {
       return;
     }
     setSelectedItemCode(itemCode);
@@ -83,7 +116,7 @@ function WmsAppContent() {
   };
 
   const handleOpenSloc = (sloc: SlocFilterKey, view: SaldoViewMode = 'matrix') => {
-    if (!canViewPage('saldo', currentUser.role)) {
+    if (!canViewPage('saldo', currentUser.role) || activeWorkspace === 'SECONDARY') {
       return;
     }
     setSlocPreset({ sloc, view, nonce: Date.now() });

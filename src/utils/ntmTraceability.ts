@@ -426,12 +426,13 @@ export function parseNtmLotMappingWorkbook(
     const poNo = getField(row, ['pono', 'nopo', 'purchaseorder', 'po']);
     const blNo = getField(row, ['blno', 'nobl', 'billlading', 'bl']);
     const matDoc101 = getField(row, [
+      'grdocno',
+      'grdoc',
       'matdoc101',
       'gr101',
       'matdocument',
       'purchasereceipt',
       'mvt101',
-      'grdoc',
     ]);
     const ntmCode =
       getField(row, ['ntmcode', 'materialcode', 'itemcode', 'material', 'sku']) ||
@@ -680,8 +681,24 @@ export function parseNtmWasteWorkbook(
     const wasteDate =
       formatDateValue(getField(row, ['wastedate', 'date', 'tanggal', 'proddate'])) ||
       uploadedAt.slice(0, 10);
-    const matDoc531 = getField(row, ['matdoc531', 'wastedoc531', 'mvt531', 'doc531', 'matdoc']);
-    const matDoc261 = getField(row, ['matdoc261', 'gi261', 'mvt261', 'doc261', 'gidoc']);
+    const matDoc531 = getField(row, [
+      'wastedocno',
+      'wastedoc',
+      'matdoc531',
+      'wastedoc531',
+      'mvt531',
+      'doc531',
+      'matdoc',
+    ]);
+    const matDoc261 = getField(row, [
+      'workorderissuedoc',
+      'issuedoc',
+      'matdoc261',
+      'gi261',
+      'mvt261',
+      'doc261',
+      'gidoc',
+    ]);
     const fgCode = getField(row, ['fgcode', 'finishproductcode', 'finishedgoodcode']) || '2000081001';
     const fgName =
       getField(row, ['fgname', 'finishproductname', 'finishedgoodname']) || fgCode;
@@ -988,7 +1005,7 @@ export function downloadNtmWmsOriginalTemplate(): void {
     No_AJU: m.ajuNo,
     PO_No: m.poNo ?? '',
     BL_No: m.blNo ?? '',
-    Mat_Doc_101: m.matDoc101 ?? '',
+    GR_Doc_No: m.matDoc101 ?? '',
     NTM_Code: m.ntmCode,
     NTM_Name: m.ntmName,
     NTM_Category: m.ntmCategory,
@@ -1025,8 +1042,8 @@ export function downloadNtmWasteConversionTemplate(): void {
   const wb = XLSX.utils.book_new();
   const wasteRows = INITIAL_NTM_WASTE_RECORDS.map((w) => ({
     Waste_Date: w.wasteDate,
-    Mat_Doc_531: w.matDoc531 ?? '',
-    Mat_Doc_261: w.matDoc261 ?? '',
+    Waste_Doc_No: w.matDoc531 ?? '',
+    Work_Order_Issue_Doc: w.matDoc261 ?? '',
     FG_Code: w.fgCode,
     FG_Name: w.fgName,
     Prod_Order: w.prodOrder ?? '',
@@ -1053,7 +1070,7 @@ export function downloadNtmWasteConversionTemplate(): void {
   XLSX.utils.book_append_sheet(
     wb,
     XLSX.utils.json_to_sheet(wasteRows),
-    'NTM_Waste_531_KG'
+    'NTM_Waste_KG'
   );
   XLSX.utils.book_append_sheet(
     wb,
