@@ -13,6 +13,7 @@ import {
   computeStockStatus,
   exportToCsv,
   formatSlocLabel,
+  isDustCategoryItem,
 } from '../utils/barcode';
 
 interface SaldoStokPageProps {
@@ -47,14 +48,37 @@ export function SaldoStokPage({
     [items]
   );
 
+  const flow7100ByCode = useMemo(() => {
+    const map = new Map<string, { moved: number; giMes: number }>();
+    for (const tx of transactions) {
+      if (tx.reversed) continue;
+      if (tx.type === 'MOVE_TO_PRODUCTION') {
+        const entry = map.get(tx.itemCode) ?? { moved: 0, giMes: 0 };
+        entry.moved = Number((entry.moved + Math.abs(tx.qtyDelta)).toFixed(2));
+        map.set(tx.itemCode, entry);
+      } else if (tx.type === 'GOODS_ISSUE_MES') {
+        const entry = map.get(tx.itemCode) ?? { moved: 0, giMes: 0 };
+        entry.giMes = Number((entry.giMes + Math.abs(tx.transferQty ?? tx.qtyDelta)).toFixed(2));
+        map.set(tx.itemCode, entry);
+      }
+    }
+    return map;
+  }, [transactions]);
+
   const enrichedItems = useMemo(() => {
     return items.map((item) => {
       const status = computeStockStatus(item.stock, item.minThreshold);
-      const sloc = computeSlocBalances(transactions, item.code, item.stock);
+      const sloc = computeSlocBalances(
+        transactions,
+        item.code,
+        item.stock,
+        isDustCategoryItem(item) ? '8100' : '8000'
+      );
       const cySplits = computeCropYearBalances(transactions, item.code, references);
-      return { item, status, sloc, cySplits };
+      const flow7100 = flow7100ByCode.get(item.code) ?? { moved: 0, giMes: 0 };
+      return { item, status, sloc, cySplits, flow7100 };
     });
-  }, [items, transactions, references]);
+  }, [items, transactions, references, flow7100ByCode]);
 
   const summary = useMemo(() => {
     let totalStock = 0;
@@ -62,7 +86,10 @@ export function SaldoStokPage({
     let menipisCount = 0;
     let kritisCount = 0;
 
-    const byZone: Record<ChamberCode | '8000', { qty: number; skuCount: number }> = {
+    const byZone: Record<
+      ChamberCode | '8000' | '8100' | '7100',
+      { qty: number; skuCount: number }
+    > = {
       CHAMBER_1: { qty: 0, skuCount: 0 },
       CHAMBER_2: { qty: 0, skuCount: 0 },
       CHAMBER_3: { qty: 0, skuCount: 0 },
@@ -70,6 +97,8 @@ export function SaldoStokPage({
       CHAMBER_5: { qty: 0, skuCount: 0 },
       CHAMBER_6: { qty: 0, skuCount: 0 },
       '8000': { qty: 0, skuCount: 0 },
+      '8100': { qty: 0, skuCount: 0 },
+      '7100': { qty: 0, skuCount: 0 },
     };
 
     let chambersTotal = 0;
@@ -86,7 +115,11 @@ export function SaldoStokPage({
         chambersTotal += row.sloc.chambersTotal;
         chambersSkuCount += 1;
       }
-      shopFloor7100Total += row.sloc.shopFloor7100;
+      if (row.sloc.shopFloor7100 > 0) {
+        shopFloor7100Total += row.sloc.shopFloor7100;
+        byZone['7100'].qty = Number((byZone['7100'].qty + row.sloc.shopFloor7100).toFixed(2));
+        byZone['7100'].skuCount += 1;
+      }
 
       for (const ch of CHAMBER_CODES) {
         const q = row.sloc.chambers[ch];
@@ -99,6 +132,10 @@ export function SaldoStokPage({
         byZone['8000'].qty = Number((byZone['8000'].qty + row.sloc.warehouse8000).toFixed(2));
         byZone['8000'].skuCount += 1;
       }
+      if (row.sloc.warehouse8100 > 0) {
+        byZone['8100'].qty = Number((byZone['8100'].qty + row.sloc.warehouse8100).toFixed(2));
+        byZone['8100'].skuCount += 1;
+      }
     }
 
     return {
@@ -110,6 +147,7 @@ export function SaldoStokPage({
       chambersTotal: Number(chambersTotal.toFixed(2)),
       chambersSkuCount,
       warehouse8000Total: byZone['8000'].qty,
+      warehouse8100Total: byZone['8100'].qty,
       shopFloor7100Total: Number(shopFloor7100Total.toFixed(2)),
       byZone,
     };
@@ -128,6 +166,8 @@ export function SaldoStokPage({
       if (slocFilter === 'ALL') return true;
       if (slocFilter === 'CHAMBERS_ALL') return sloc.chambersTotal > 0;
       if (slocFilter === '8000') return sloc.warehouse8000 > 0;
+      if (slocFilter === '8100') return sloc.warehouse8100 > 0;
+      if (slocFilter === '7100') return sloc.shopFloor7100 > 0;
       return sloc.chambers[slocFilter] > 0;
     });
 
@@ -137,6 +177,8 @@ export function SaldoStokPage({
       const getLocQty = (r: (typeof list)[number]) => {
         if (slocFilter === 'CHAMBERS_ALL') return r.sloc.chambersTotal;
         if (slocFilter === '8000') return r.sloc.warehouse8000;
+        if (slocFilter === '8100') return r.sloc.warehouse8100;
+        if (slocFilter === '7100') return r.sloc.shopFloor7100;
         return r.sloc.chambers[slocFilter];
       };
       return getLocQty(b) - getLocQty(a);
@@ -154,6 +196,8 @@ export function SaldoStokPage({
     };
     let chambersSum = 0;
     let warehouse8000Sum = 0;
+    let warehouse8100Sum = 0;
+    let shopFloor7100Sum = 0;
     let totalStockSum = 0;
 
     for (const row of filteredRows) {
@@ -162,6 +206,8 @@ export function SaldoStokPage({
       }
       chambersSum = Number((chambersSum + row.sloc.chambersTotal).toFixed(2));
       warehouse8000Sum = Number((warehouse8000Sum + row.sloc.warehouse8000).toFixed(2));
+      warehouse8100Sum = Number((warehouse8100Sum + row.sloc.warehouse8100).toFixed(2));
+      shopFloor7100Sum = Number((shopFloor7100Sum + row.sloc.shopFloor7100).toFixed(2));
       totalStockSum = Number((totalStockSum + row.item.stock).toFixed(2));
     }
 
@@ -169,6 +215,8 @@ export function SaldoStokPage({
       chTotals,
       chambersSum,
       warehouse8000Sum,
+      warehouse8100Sum,
+      shopFloor7100Sum,
       totalStockSum,
     };
   }, [filteredRows]);
@@ -177,6 +225,8 @@ export function SaldoStokPage({
     if (key === 'ALL') return t.saldo.slocAll;
     if (key === 'CHAMBERS_ALL') return t.saldo.slocChambersOnly;
     if (key === '8000') return t.saldo.slocWarehouse8000;
+    if (key === '8100') return t.saldo.slocWarehouse8100;
+    if (key === '7100') return t.saldo.slocShopFloor7100;
     return formatSlocLabel(key);
   };
 
@@ -184,6 +234,8 @@ export function SaldoStokPage({
     if (slocFilter === 'ALL') return filteredTotals.totalStockSum;
     if (slocFilter === 'CHAMBERS_ALL') return filteredTotals.chambersSum;
     if (slocFilter === '8000') return filteredTotals.warehouse8000Sum;
+    if (slocFilter === '8100') return filteredTotals.warehouse8100Sum;
+    if (slocFilter === '7100') return filteredTotals.shopFloor7100Sum;
     return filteredTotals.chTotals[slocFilter];
   }, [slocFilter, filteredTotals]);
 
@@ -257,8 +309,42 @@ export function SaldoStokPage({
         skuCount: summary.byZone['8000'].skuCount,
         accentDot: 'bg-success',
       },
+      {
+        key: '8100',
+        label: t.saldo.slocWarehouse8100,
+        qty: summary.warehouse8100Total,
+        skuCount: summary.byZone['8100'].skuCount,
+        accentDot: 'bg-warning',
+      },
+      {
+        key: '7100',
+        label: t.saldo.slocShopFloor7100,
+        qty: summary.shopFloor7100Total,
+        skuCount: summary.byZone['7100'].skuCount,
+        accentDot: 'bg-light-secondary',
+      },
     ];
   }, [summary, items.length, t]);
+
+  const wip7100Rows = useMemo(
+    () =>
+      enrichedItems
+        .filter(
+          (r) =>
+            r.sloc.shopFloor7100 > 0 || r.flow7100.moved > 0 || r.flow7100.giMes > 0
+        )
+        .filter((r) => {
+          const q = search.toLowerCase().trim();
+          const matchQ =
+            !q ||
+            r.item.code.toLowerCase().includes(q) ||
+            r.item.name.toLowerCase().includes(q);
+          const matchC = !categoryFilter || r.item.category === categoryFilter;
+          return matchQ && matchC;
+        })
+        .sort((a, b) => b.sloc.shopFloor7100 - a.sloc.shopFloor7100),
+    [enrichedItems, search, categoryFilter]
+  );
 
   const hasActiveFilter = Boolean(search.trim() || categoryFilter || slocFilter !== 'ALL');
 
@@ -282,8 +368,9 @@ export function SaldoStokPage({
       'Chamber_6_kg',
       'Total_Chambers_kg',
       'Gudang_Besar_8000_kg',
+      'Gudang_Dust_8100_kg',
       'Total_Balance_kg',
-      'Shop_Floor_7100_Issued_kg',
+      'Shop_Floor_7100_Active_kg',
       'Status',
     ];
     const rows = filteredRows.map(({ item, sloc, status }) => [
@@ -299,12 +386,37 @@ export function SaldoStokPage({
       sloc.chambers.CHAMBER_6,
       sloc.chambersTotal,
       sloc.warehouse8000,
+      sloc.warehouse8100,
       item.stock,
       sloc.shopFloor7100,
       status,
     ]);
     const suffix = slocFilter === 'ALL' ? 'all' : slocFilter.toLowerCase();
     exportToCsv(`wms-stok-lokasi-${suffix}.csv`, headers, rows);
+  };
+
+  const handleExportWip7100Csv = () => {
+    exportToCsv(
+      'wms-warehouse-list-7100.csv',
+      [
+        'SAP_Code',
+        'Material_Name',
+        'Category',
+        'Grade',
+        'Masuk_7100_kg',
+        'GI_MES_Consumed_kg',
+        'Sisa_Qty_7100_kg',
+      ],
+      wip7100Rows.map(({ item, sloc, flow7100 }) => [
+        item.code,
+        item.name,
+        item.category,
+        item.grade,
+        flow7100.moved,
+        flow7100.giMes,
+        sloc.shopFloor7100,
+      ])
+    );
   };
 
   const renderNumberCell = (val: number, highlight = false) => {
@@ -420,7 +532,7 @@ export function SaldoStokPage({
           </span>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 divide-y sm:divide-y-0 sm:divide-x divide-light-outline-variant">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-11 divide-y sm:divide-y-0 sm:divide-x divide-light-outline-variant">
           {zoneTiles.map((tile) => {
             const isSelected = slocFilter === tile.key;
             const sharePct =
@@ -428,7 +540,11 @@ export function SaldoStokPage({
                 ? ((tile.qty / summary.totalStock) * 100).toFixed(0)
                 : '0';
             const chamberCap =
-              tile.key !== 'ALL' && tile.key !== 'CHAMBERS_ALL' && tile.key !== '8000'
+              tile.key !== 'ALL' &&
+              tile.key !== 'CHAMBERS_ALL' &&
+              tile.key !== '8000' &&
+              tile.key !== '8100' &&
+              tile.key !== '7100'
                 ? CHAMBER_CAPACITIES[tile.key]
                 : null;
             const boxesEq = chamberCap ? Math.round(tile.qty / C48_BOX_WEIGHT_KG) : null;
@@ -438,11 +554,14 @@ export function SaldoStokPage({
                 key={tile.key}
                 type="button"
                 aria-pressed={isSelected}
-                onClick={() =>
+                onClick={() => {
+                  if (tile.key === '7100') {
+                    setViewMode('wip-7100');
+                  }
                   setSlocFilter((prev) =>
                     prev === tile.key && tile.key !== 'ALL' ? 'ALL' : tile.key
-                  )
-                }
+                  );
+                }}
                 className={`px-3 py-3 flex flex-col justify-between gap-1 text-left transition-colors duration-state-change ${
                   isSelected
                     ? 'bg-light-primary/8'
@@ -531,6 +650,8 @@ export function SaldoStokPage({
                   </option>
                 ))}
                 <option value="8000">{t.saldo.slocWarehouse8000}</option>
+                <option value="8100">{t.saldo.slocWarehouse8100}</option>
+                <option value="7100">{t.saldo.slocShopFloor7100}</option>
               </select>
             </label>
 
@@ -550,7 +671,7 @@ export function SaldoStokPage({
             <div
               role="group"
               aria-label={t.saldo.colLocations}
-              className="inline-flex items-center gap-1 p-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant"
+              className="inline-flex flex-wrap items-center gap-1 p-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant"
             >
               <button
                 type="button"
@@ -574,15 +695,30 @@ export function SaldoStokPage({
               >
                 {t.saldo.viewMatrix}
               </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('wip-7100')}
+                className={`px-3 py-1.5 rounded-sm font-label text-label-sm transition-colors duration-state-change whitespace-nowrap shrink-0 ${
+                  viewMode === 'wip-7100'
+                    ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+                    : 'text-light-on-surface-variant hover:text-light-on-surface'
+                }`}
+              >
+                {t.saldo.viewWip7100}
+              </button>
             </div>
 
             <button
               type="button"
-              onClick={handleExportSlocCsv}
+              onClick={viewMode === 'wip-7100' ? handleExportWip7100Csv : handleExportSlocCsv}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-sm hover:bg-light-surface-container-low transition-colors duration-state-change whitespace-nowrap shrink-0"
             >
               <Download className="w-4 h-4" aria-hidden="true" />
-              <span>{t.saldo.exportLocationCsv}</span>
+              <span>
+                {viewMode === 'wip-7100'
+                  ? t.saldo.wip7100ExportCsv
+                  : t.saldo.exportLocationCsv}
+              </span>
             </button>
           </div>
         </div>
@@ -590,7 +726,9 @@ export function SaldoStokPage({
         {/* Active Count / Location Meta Line */}
         <div className="flex flex-wrap items-center justify-between gap-gutter-sm text-light-on-surface-variant font-mono text-label-sm tabular-nums">
           <span>
-            {slocFilter === 'ALL'
+            {viewMode === 'wip-7100'
+              ? t.saldo.wip7100Subtitle
+              : slocFilter === 'ALL'
               ? t.saldo.showingCount(filteredRows.length)
               : t.saldo.activeLocationSummary(
                   getSlocFilterLabel(slocFilter),
@@ -607,6 +745,10 @@ export function SaldoStokPage({
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-2 h-2 rounded-sm bg-success" aria-hidden="true" />
                 <span>{t.saldo.slocWarehouse8000}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-sm bg-warning" aria-hidden="true" />
+                <span>{t.saldo.slocWarehouse8100}</span>
               </span>
             </span>
           )}
@@ -665,6 +807,15 @@ export function SaldoStokPage({
                   >
                     {t.saldo.colWarehouse8000}
                   </th>
+                  <th
+                    className={`px-3 py-2.5 font-label text-label-sm text-right whitespace-nowrap ${
+                      slocFilter === '8100'
+                        ? 'text-light-primary bg-light-primary/8'
+                        : 'text-light-on-surface-variant'
+                    }`}
+                  >
+                    {t.saldo.colWarehouse8100}
+                  </th>
                   <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right whitespace-nowrap">
                     {t.saldo.colStock}
                   </th>
@@ -679,7 +830,7 @@ export function SaldoStokPage({
               <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
                 {filteredRows.length === 0 ? (
                   <tr>
-                    <td colSpan={13} className="px-3 py-10 text-center">
+                    <td colSpan={14} className="px-3 py-10 text-center">
                       <div className="flex flex-col items-center gap-gutter-sm">
                         <span className="text-light-on-surface-variant">
                           {t.saldo.emptyTable}
@@ -699,9 +850,13 @@ export function SaldoStokPage({
                   </tr>
                 ) : (
                   filteredRows.map(({ item, sloc }) => {
-                    const totalLoc = sloc.chambersTotal + sloc.warehouse8000;
+                    const totalLoc =
+                      sloc.chambersTotal + sloc.warehouse8000 + sloc.warehouse8100;
                     const chPct = totalLoc > 0 ? (sloc.chambersTotal / totalLoc) * 100 : 0;
-                    const whPct = totalLoc > 0 ? (sloc.warehouse8000 / totalLoc) * 100 : 0;
+                    const wh8000Pct =
+                      totalLoc > 0 ? (sloc.warehouse8000 / totalLoc) * 100 : 0;
+                    const wh8100Pct =
+                      totalLoc > 0 ? (sloc.warehouse8100 / totalLoc) * 100 : 0;
 
                     return (
                       <tr
@@ -749,6 +904,13 @@ export function SaldoStokPage({
                         >
                           {renderNumberCell(sloc.warehouse8000, slocFilter === '8000')}
                         </td>
+                        <td
+                          className={`px-3 py-2.5 text-right whitespace-nowrap ${
+                            slocFilter === '8100' ? 'bg-light-primary/5' : ''
+                          }`}
+                        >
+                          {renderNumberCell(sloc.warehouse8100, slocFilter === '8100')}
+                        </td>
                         <td className="px-3 py-2.5 font-mono text-mono-sm font-semibold tabular-nums text-right whitespace-nowrap">
                           {item.stock.toLocaleString('id-ID')} kg
                         </td>
@@ -759,9 +921,9 @@ export function SaldoStokPage({
                               preserveAspectRatio="none"
                               className="w-20 h-2 rounded-full bg-light-surface-container-high overflow-hidden shrink-0"
                               role="img"
-                              aria-label={`${item.name}: Chamber ${sloc.chambersTotal} kg, 8000 ${sloc.warehouse8000} kg`}
+                              aria-label={`${item.name}: Chamber ${sloc.chambersTotal} kg, 8000 ${sloc.warehouse8000} kg, 8100 ${sloc.warehouse8100} kg`}
                             >
-                              <title>{`Chambers: ${sloc.chambersTotal.toLocaleString('id-ID')} kg · 8000: ${sloc.warehouse8000.toLocaleString('id-ID')} kg`}</title>
+                              <title>{`Chambers: ${sloc.chambersTotal.toLocaleString('id-ID')} kg · 8000: ${sloc.warehouse8000.toLocaleString('id-ID')} kg · 8100: ${sloc.warehouse8100.toLocaleString('id-ID')} kg`}</title>
                               {chPct > 0 && (
                                 <rect
                                   x={0}
@@ -771,18 +933,27 @@ export function SaldoStokPage({
                                   className="fill-light-primary"
                                 />
                               )}
-                              {whPct > 0 && (
+                              {wh8000Pct > 0 && (
                                 <rect
                                   x={chPct}
                                   y={0}
-                                  width={whPct}
+                                  width={wh8000Pct}
                                   height={8}
                                   className="fill-success"
                                 />
                               )}
+                              {wh8100Pct > 0 && (
+                                <rect
+                                  x={chPct + wh8000Pct}
+                                  y={0}
+                                  width={wh8100Pct}
+                                  height={8}
+                                  className="fill-warning"
+                                />
+                              )}
                             </svg>
                             <span className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
-                              {Math.round(chPct)}/{Math.round(whPct)}
+                              {Math.round(chPct)}/{Math.round(wh8000Pct + wh8100Pct)}
                             </span>
                           </div>
                         </td>
@@ -834,10 +1005,108 @@ export function SaldoStokPage({
                     >
                       {filteredTotals.warehouse8000Sum.toLocaleString('id-ID')}
                     </td>
+                    <td
+                      className={`px-3 py-2.5 text-right whitespace-nowrap ${
+                        slocFilter === '8100'
+                          ? 'text-light-primary bg-light-primary/8'
+                          : ''
+                      }`}
+                    >
+                      {filteredTotals.warehouse8100Sum.toLocaleString('id-ID')}
+                    </td>
                     <td className="px-3 py-2.5 text-right whitespace-nowrap">
                       {filteredTotals.totalStockSum.toLocaleString('id-ID')} kg
                     </td>
                     <td colSpan={2} className="px-3 py-2.5" />
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          ) : viewMode === 'wip-7100' ? (
+            <table className="w-full border-collapse text-left">
+              <thead>
+                <tr className="bg-light-surface-container-low border-y border-light-outline-variant">
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                    {t.saldo.colCode}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                    {t.saldo.colName}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                    {t.saldo.colCategory}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                    {t.saldo.colMoved7100}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                    {t.saldo.colGiMesConsumed}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                    {t.saldo.colRemaining7100}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                    {t.saldo.colAction}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                {wip7100Rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-3 py-10 text-center text-light-on-surface-variant">
+                      {t.saldo.emptyTable}
+                    </td>
+                  </tr>
+                ) : (
+                  wip7100Rows.map(({ item, sloc, flow7100 }) => (
+                    <tr
+                      key={item.code}
+                      className="hover:bg-light-surface-container-low transition-colors duration-state-change"
+                    >
+                      <td className="px-3 py-2.5 font-mono text-mono-sm whitespace-nowrap">
+                        {item.code}
+                      </td>
+                      <td className="px-3 py-2.5 font-medium">{item.name}</td>
+                      <td className="px-3 py-2.5 text-light-on-surface-variant">
+                        {item.category} · {item.grade}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-mono-sm text-right tabular-nums whitespace-nowrap">
+                        +{flow7100.moved.toLocaleString('id-ID')} kg
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-mono-sm text-right tabular-nums whitespace-nowrap text-light-error">
+                        -{flow7100.giMes.toLocaleString('id-ID')} kg
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-mono-sm font-semibold text-right tabular-nums whitespace-nowrap text-light-primary">
+                        {sloc.shopFloor7100.toLocaleString('id-ID')} kg
+                      </td>
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => onOpenDetail(item.code)}
+                          className="font-label text-label-lg text-light-primary hover:underline whitespace-nowrap"
+                        >
+                          {t.saldo.viewDetail}
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+              {wip7100Rows.length > 0 && (
+                <tfoot>
+                  <tr className="bg-light-surface-container-low border-t-2 border-light-outline-variant font-mono text-mono-sm font-semibold text-light-on-surface tabular-nums">
+                    <td colSpan={3} className="px-3 py-2.5 font-label text-label-lg">
+                      {t.saldo.totalFooter(wip7100Rows.length)}
+                    </td>
+                    <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                      +{wip7100Rows.reduce((s, r) => s + r.flow7100.moved, 0).toLocaleString('id-ID')} kg
+                    </td>
+                    <td className="px-3 py-2.5 text-right whitespace-nowrap text-light-error">
+                      -{wip7100Rows.reduce((s, r) => s + r.flow7100.giMes, 0).toLocaleString('id-ID')} kg
+                    </td>
+                    <td className="px-3 py-2.5 text-right whitespace-nowrap text-light-primary">
+                      {wip7100Rows.reduce((s, r) => s + r.sloc.shopFloor7100, 0).toLocaleString('id-ID')} kg
+                    </td>
+                    <td />
                   </tr>
                 </tfoot>
               )}
@@ -926,6 +1195,12 @@ export function SaldoStokPage({
                             </span>
                             <span className="text-success">
                               8000: {sloc.warehouse8000.toLocaleString('id-ID')} kg
+                              {sloc.warehouse8100 > 0
+                                ? ` · 8100: ${sloc.warehouse8100.toLocaleString('id-ID')} kg`
+                                : ''}
+                              {sloc.shopFloor7100 > 0
+                                ? ` · 7100: ${sloc.shopFloor7100.toLocaleString('id-ID')} kg`
+                                : ''}
                             </span>
                           </div>
                         </td>

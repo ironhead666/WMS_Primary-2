@@ -17,6 +17,7 @@ import {
   computeSlocBalances,
   computeStockStatus,
   formatSlocLabel,
+  isDustCategoryItem,
   resolveTxCropYear,
 } from '../utils/barcode';
 
@@ -54,7 +55,12 @@ export function DetailStokBarangPage({
   const slocSummary = useMemo(
     () =>
       item
-        ? computeSlocBalances(transactions, item.code, item.stock)
+        ? computeSlocBalances(
+            transactions,
+            item.code,
+            item.stock,
+            isDustCategoryItem(item) ? '8100' : '8000'
+          )
         : null,
     [transactions, item]
   );
@@ -278,10 +284,11 @@ export function DetailStokBarangPage({
             </h3>
             <span className="font-mono text-mono-sm text-light-primary tabular-nums">
               {t.detail.slocChambersTotal}: {slocSummary.chambersTotal.toLocaleString('id-ID')} kg ·{' '}
-              {t.detail.slocWarehouse8000}: {slocSummary.warehouse8000.toLocaleString('id-ID')} kg
+              {t.detail.slocWarehouse8000}: {slocSummary.warehouse8000.toLocaleString('id-ID')} kg ·{' '}
+              {t.detail.slocWarehouse8100}: {slocSummary.warehouse8100.toLocaleString('id-ID')} kg
             </span>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 divide-y sm:divide-y-0 sm:divide-x divide-light-outline-variant">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 divide-y sm:divide-y-0 sm:divide-x divide-light-outline-variant">
             {CHAMBER_CODES.map((c) => {
               const bal = slocSummary.chambers[c];
               const cap = CHAMBER_CAPACITIES[c];
@@ -312,6 +319,14 @@ export function DetailStokBarangPage({
               </span>
               <span className="font-mono text-mono-sm text-light-primary tabular-nums font-semibold">
                 {slocSummary.warehouse8000.toLocaleString('id-ID')} kg
+              </span>
+            </div>
+            <div className="bg-warning-container/30 p-gutter-sm flex flex-col gap-1">
+              <span className="font-label text-label-sm text-warning">
+                {t.detail.slocWarehouse8100}
+              </span>
+              <span className="font-mono text-mono-sm text-warning tabular-nums font-semibold">
+                {slocSummary.warehouse8100.toLocaleString('id-ID')} kg
               </span>
             </div>
             <div className="bg-light-surface-container-lowest p-gutter-sm flex flex-col gap-1">
@@ -437,6 +452,7 @@ export function DetailStokBarangPage({
               >
                 <option value="ALL">{t.common.allTypes}</option>
                 <option value="MOVE_TO_PRODUCTION">MOVE_TO_PRODUCTION</option>
+                <option value="GOODS_ISSUE_MES">GOODS_ISSUE_MES</option>
                 <option value="TRANSFER_WAREHOUSE">TRANSFER_WAREHOUSE</option>
                 <option value="STOCK_IN">STOCK_IN</option>
                 <option value="STOCK_OUT">STOCK_OUT</option>
@@ -502,8 +518,11 @@ export function DetailStokBarangPage({
                         <TransactionTypeBadge type={tx.type} />
                       </td>
                       <td className="px-3 py-2.5 font-mono text-mono-sm tabular-nums text-right">
-                        {tx.type === 'TRANSFER_WAREHOUSE' && tx.transferQty
-                          ? `⇄ ${tx.transferQty.toLocaleString('id-ID')}`
+                        {(tx.type === 'TRANSFER_WAREHOUSE' || tx.type === 'GOODS_ISSUE_MES') &&
+                        tx.transferQty
+                          ? tx.type === 'GOODS_ISSUE_MES'
+                            ? `-${tx.transferQty.toLocaleString('id-ID')}`
+                            : `⇄ ${tx.transferQty.toLocaleString('id-ID')}`
                           : tx.qtyDelta > 0
                           ? `+${tx.qtyDelta.toLocaleString('id-ID')}`
                           : tx.qtyDelta.toLocaleString('id-ID')}
@@ -529,13 +548,36 @@ export function DetailStokBarangPage({
                           tx.batchNo && tx.batchNo !== '-' ? `Batch ${tx.batchNo}` : '',
                           tx.lotId && tx.lotId !== '-' ? tx.lotId : '',
                           txCy ? `CY ${txCy}` : '',
+                          tx.poNo ? `PO/BL ${tx.poNo}` : '',
+                          tx.blNo ? `BL ${tx.blNo}` : '',
+                          tx.ajuNo ? `AJU ${tx.ajuNo}` : '',
+                          tx.blockStatus ? `[${tx.blockStatus}]` : '',
                         ]
                           .filter(Boolean)
                           .join(' · ') || '-'}
                       </td>
                       <td className="px-3 py-2.5">{tx.operator}</td>
                       <td className="px-3 py-2.5 text-light-on-surface-variant">
-                        {tx.note}
+                        <div>{tx.note}</div>
+                        {(tx.chamberStartDate ||
+                          tx.chamberEndDate ||
+                          tx.fumigationStartDate ||
+                          tx.fumigationEndDate ||
+                          tx.stuffingDate ||
+                          tx.actualPeriodStart) && (
+                          <div className="font-mono text-label-sm text-light-primary mt-0.5 tabular-nums">
+                            {tx.chamberStartDate || tx.chamberEndDate
+                              ? `Chamber: ${tx.chamberStartDate || '-'} → ${tx.chamberEndDate || '-'}`
+                              : ''}
+                            {tx.fumigationStartDate || tx.fumigationEndDate
+                              ? `Fumigasi: ${tx.fumigationStartDate || '-'} → ${tx.fumigationEndDate || '-'}`
+                              : ''}
+                            {tx.stuffingDate ? ` · Stuffing: ${tx.stuffingDate}` : ''}
+                            {tx.actualPeriodStart
+                              ? `Actual Dust: ${tx.actualPeriodStart} → ${tx.actualPeriodEnd || '-'}`
+                              : ''}
+                          </div>
+                        )}
                       </td>
                     </tr>
                   );

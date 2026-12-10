@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, LogIn, Package } from 'lucide-react';
+import { Eye, EyeOff, Factory, Layers, LogIn, Package } from 'lucide-react';
 import { LanguageSwitcher } from '../components/LanguageSwitcher';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { useWms } from '../context/WmsContext';
+import { ProcessStage } from '../types/wms';
 
 export function LoginPage() {
   const { login, t } = useWms();
+  const [workspace, setWorkspace] = useState<ProcessStage>('PRIMARY');
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('admin123');
   const [showPass, setShowPass] = useState(false);
@@ -13,7 +15,7 @@ export function LoginPage() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const res = login(username, password);
+    const res = login(username, password, workspace);
     if (!res.ok) {
       setFeedback({ ok: false, text: res.message });
     } else {
@@ -41,7 +43,7 @@ export function LoginPage() {
           </div>
           <div className="flex flex-col gap-gutter-xs">
             <h1 className="font-headline text-headline-lg text-light-on-surface">
-              {t.common.brandTitle}
+              {workspace === 'SECONDARY' ? t.common.brandTitleSecondary : t.common.brandTitle}
             </h1>
             <p className="font-body text-body-md text-light-on-surface-variant">
               {t.login.brandSubtitle}
@@ -60,6 +62,50 @@ export function LoginPage() {
           </header>
 
           <form onSubmit={handleSubmit} className="flex flex-col gap-gutter-md">
+            <fieldset className="flex flex-col gap-gutter-xs">
+              <legend className="font-label text-label-lg text-light-on-surface mb-1">
+                {t.login.workspaceLabel}
+              </legend>
+              <div className="grid grid-cols-2 gap-gutter-xs">
+                <button
+                  type="button"
+                  onClick={() => setWorkspace('PRIMARY')}
+                  aria-pressed={workspace === 'PRIMARY'}
+                  className={`p-3 rounded-DEFAULT border text-left flex flex-col gap-1 transition-colors duration-state-change ${
+                    workspace === 'PRIMARY'
+                      ? 'border-light-primary bg-light-primary/10 text-light-on-surface'
+                      : 'border-light-outline-variant bg-light-surface-container-low text-light-on-surface-variant hover:border-light-primary/60'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-label text-label-lg text-light-primary">
+                    <Factory className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>{t.login.workspacePrimaryTitle}</span>
+                  </div>
+                  <span className="font-body text-label-sm leading-snug text-light-on-surface-variant">
+                    {t.login.workspacePrimaryDesc}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWorkspace('SECONDARY')}
+                  aria-pressed={workspace === 'SECONDARY'}
+                  className={`p-3 rounded-DEFAULT border text-left flex flex-col gap-1 transition-colors duration-state-change ${
+                    workspace === 'SECONDARY'
+                      ? 'border-light-primary bg-light-primary/10 text-light-on-surface'
+                      : 'border-light-outline-variant bg-light-surface-container-low text-light-on-surface-variant hover:border-light-primary/60'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-label text-label-lg text-light-secondary">
+                    <Layers className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>{t.login.workspaceSecondaryTitle}</span>
+                  </div>
+                  <span className="font-body text-label-sm leading-snug text-light-on-surface-variant">
+                    {t.login.workspaceSecondaryDesc}
+                  </span>
+                </button>
+              </div>
+            </fieldset>
+
             <label className="flex flex-col gap-gutter-xs">
               <span className="font-label text-label-lg text-light-on-surface">
                 {t.login.username}
@@ -120,7 +166,9 @@ export function LoginPage() {
               className="w-full inline-flex items-center justify-center gap-gutter-xs px-5 py-2.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-colors duration-state-change"
             >
               <LogIn className="w-[18px] h-[18px]" aria-hidden="true" />
-              <span>{t.login.submit}</span>
+              <span>
+                {workspace === 'SECONDARY' ? t.login.submitSecondary : t.login.submitPrimary}
+              </span>
             </button>
           </form>
 

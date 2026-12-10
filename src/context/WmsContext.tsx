@@ -8,6 +8,8 @@ import {
   INITIAL_REFERENCES,
   INITIAL_REVISION_REQUESTS,
   INITIAL_ROLE_PERMISSIONS,
+  INITIAL_SECONDARY_BOMS,
+  INITIAL_SECONDARY_GR_RECORDS,
   INITIAL_TRANSACTIONS,
   INITIAL_USERS,
   INITIAL_WASTE_BOM,
@@ -18,6 +20,7 @@ import {
   AlertSettings,
   AuditLogEntry,
   BulkDustStockInRow,
+  BulkMesGiRow,
   BulkProductionStockInRow,
   BulkReclaimStockInRow,
   CutragBomNode,
@@ -25,7 +28,11 @@ import {
   DustStockOutCarton,
   GuiTheme,
   MasterGrade,
+  NtmConversionRule,
+  NtmLotMapping,
+  NtmWasteRecord,
   PageId,
+  ProcessStage,
   ReclaimDispatchCarton,
   ReclaimMetadata,
   ReferenceMaps,
@@ -33,6 +40,8 @@ import {
   RevisionKind,
   RevisionRequest,
   RoleViewPermissions,
+  SecondaryBomEntry,
+  SecondaryProductionRecord,
   StockItem,
   StockOutPurpose,
   StockTransaction,
@@ -47,6 +56,14 @@ import {
 import { extractCartonFromReclaimBarcode } from '../utils/reclaimParser';
 import { addMonthsIso, extractBoxSeqFromDustBarcode } from '../utils/dustParser';
 import {
+  computeLotMappingStatus,
+  INITIAL_NTM_CONVERSION_RULES,
+  INITIAL_NTM_LOT_MAPPINGS,
+  INITIAL_NTM_WASTE_RECORDS,
+  mergeNtmLotWithAju,
+  NtmAjuLookupRow,
+} from '../utils/ntmTraceability';
+import {
   CHAMBER_CAPACITIES,
   computeAllChamberOccupancy,
   computeCropYearBalances,
@@ -55,12 +72,15 @@ import {
   formatNowTimestamp,
   formatSlocLabel,
   isChamberCode,
+  isDustCategoryItem,
   isRawMaterial21DigitItem,
+  normalizeAnySloc,
   normalizeChamberCode,
 } from '../utils/barcode';
 
 interface WmsState {
   currentUser: User | null;
+  activeWorkspace: ProcessStage;
   users: User[];
   items: StockItem[];
   grades: MasterGrade[];
@@ -72,6 +92,11 @@ interface WmsState {
   wasteRecords: WasteRecord[];
   wasteBoms: WasteBomEntry[];
   bomHierarchy: CutragBomNode[];
+  secondaryBoms: SecondaryBomEntry[];
+  secondaryGrRecords: SecondaryProductionRecord[];
+  ntmLotMappings: NtmLotMapping[];
+  ntmConversionRules: NtmConversionRule[];
+  ntmWasteRecords: NtmWasteRecord[];
   revisionRequests: RevisionRequest[];
 }
 
@@ -104,7 +129,18 @@ interface RecordTransactionInput {
   gradeCode?: string;
   cropYear?: string;
   poNo?: string;
+  blNo?: string;
   ajuNo?: string;
+  chamberStartDate?: string;
+  chamberEndDate?: string;
+  fumigationStartDate?: string;
+  fumigationEndDate?: string;
+  stuffingDate?: string;
+  actualPeriodStart?: string;
+  actualPeriodEnd?: string;
+  isBlockStock?: boolean;
+  requireTmDocs?: boolean;
+  tmDocNo?: string;
   note?: string;
   allowDuplicateCarton?: boolean;
   outflowPurpose?: StockOutPurpose;
@@ -119,8 +155,12 @@ interface RecordStockInInput {
   supplierCode: string;
   cropYear?: string;
   docNo: string;
+  blNo?: string;
   ajuNo: string;
   location: string;
+  chamberStartDate?: string;
+  chamberEndDate?: string;
+  isBlockStock?: boolean;
   note: string;
 }
 
@@ -146,20 +186,47 @@ interface BulkReferenceRow {
   label: string;
 }
 
+export function getBlockedKgAtLocation(
+  transactions: StockTransaction[],
+  itemCode: string,
+  loc: string
+): number {
+  let blocked = 0;
+  for (const tx of transactions) {
+    if (tx.reversed || tx.itemCode !== itemCode || !tx.isBlockStock || tx.blockStatus === 'RELEASED') {
+      continue;
+    }
+    const targetLoc =
+      tx.type === 'TRANSFER_WAREHOUSE' || tx.type === 'STOCK_IN' ? tx.toLocation : tx.fromLocation;
+    if (targetLoc === loc) {
+      blocked += Math.abs(tx.transferQty ?? tx.qtyDelta);
+    }
+  }
+  return Number(blocked.toFixed(2));
+}
+
 interface WmsContextValue extends WmsState {
   language: Language;
   setLanguage: (lang: Language) => void;
   theme: GuiTheme;
   setTheme: (theme: GuiTheme) => void;
   t: Translations;
-  login: (username: string, password: string) => ActionResult;
+  login: (username: string, password: string, workspace?: ProcessStage) => ActionResult;
+  setWorkspace: (workspace: ProcessStage) => void;
   logout: () => void;
   recordTransaction: (input: RecordTransactionInput) => ActionResult;
   recordStockIn: (input: RecordStockInInput) => ActionResult;
   bulkRecordProductionStockIn: (
     rows: BulkProductionStockInRow[],
     sourceFile: string,
-    skipDuplicates?: boolean
+    skipDuplicates?: boolean,
+    destLocationOverride?: StorageLocationCode | 'AUTO_SAP_SLOC',
+    chamberStartDate?: string,
+    chamberEndDate?: string
+  ) => ActionResult;
+  bulkRecordMesGiFrom7100: (
+    rows: BulkMesGiRow[],
+    sourceFile: string
   ) => ActionResult;
   bulkRecordReclaimStockIn: (
     rows: BulkReclaimStockInRow[],
@@ -182,6 +249,12 @@ interface WmsContextValue extends WmsState {
     purpose: StockOutPurpose,
     docRef: string,
     note: string
+  ) => ActionResult;
+  toggleBlockStockStatus: (
+    txId: number,
+    action: 'BLOCK' | 'RELEASE',
+    poOrBl?: string,
+    ajuNo?: string
   ) => ActionResult;
   reverseTransaction: (txId: number, reason: string) => ActionResult;
   submitRevisionRequest: (input: SubmitRevisionInput) => ActionResult;
@@ -223,6 +296,24 @@ interface WmsContextValue extends WmsState {
   ) => void;
   resetDefaultWasteBoms: () => void;
   clearWasteBoms: () => void;
+  uploadSecondaryBoms: (boms: SecondaryBomEntry[], sourceFile: string) => void;
+  resetDefaultSecondaryBoms: () => void;
+  clearSecondaryBoms: () => void;
+  uploadSecondaryGrRecords: (records: SecondaryProductionRecord[], sourceFile: string) => void;
+  clearSecondaryGrRecords: () => void;
+  uploadNtmLotMappings: (records: NtmLotMapping[], sourceFile: string) => void;
+  applyNtmAjuMappings: (
+    lookups: NtmAjuLookupRow[],
+    sourceFile: string
+  ) => { matchedCount: number; insertedCount: number };
+  assignNtmLotAju: (lotId: string, ajuNo: string, poNo?: string) => void;
+  resetDefaultNtmLots: () => void;
+  clearNtmLots: () => void;
+  uploadNtmConversionRules: (rules: NtmConversionRule[], sourceFile: string) => void;
+  resetDefaultNtmConversionRules: () => void;
+  uploadNtmWasteRecords: (records: NtmWasteRecord[], sourceFile: string) => void;
+  loadDefaultNtmWasteRecords: () => void;
+  clearNtmWasteRecords: () => void;
 }
 
 function normalizeRolePermissions(
@@ -268,7 +359,8 @@ function mapPageToPermissionKey(page: PageId): ViewPermissionKey {
   return page;
 }
 
-const STORAGE_KEY = 'wms_primary_state_v1';
+const STORAGE_KEY = 'wms_primary_state_v2';
+const LEGACY_STORAGE_KEY = 'wms_primary_state_v1';
 const LANG_STORAGE_KEY = 'wms_primary_lang_v1';
 const THEME_STORAGE_KEY = 'wms_primary_theme_v1';
 
@@ -352,116 +444,56 @@ function mergeSeedGrades(stored: MasterGrade[]): MasterGrade[] {
   return [...stored, ...missing];
 }
 
-function mergeSeedTransactions(stored: StockTransaction[]): StockTransaction[] {
-  const mergedExisting = mergeInitialDocMetadata(stored);
-  const existingIds = new Set(mergedExisting.map((t) => t.id));
-  const missing = INITIAL_TRANSACTIONS.filter((t) => !existingIds.has(t.id));
-  if (missing.length === 0) return mergedExisting;
-  return [...mergedExisting, ...missing].sort((a, b) => {
-    const cmp = b.time.localeCompare(a.time);
-    return cmp !== 0 ? cmp : b.id - a.id;
-  });
-}
-
 function loadInitialState(): WmsState {
   try {
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<WmsState>;
       if (parsed && Array.isArray(parsed.items) && Array.isArray(parsed.transactions)) {
-        const hasFullBomOctDecSeed = parsed.items.some((i) => i.code === '1000044607');
-        const hasSlocChamberFlowSeed = parsed.transactions.some(
-          (tx) => tx.type === 'TRANSFER_WAREHOUSE' || tx.toLocation === '8000'
-        );
-        const hasChamber6Seed = parsed.transactions.some(
-          (tx) => tx.toLocation === 'CHAMBER_6'
-        );
-        const hasDustAndSalesSeed =
-          parsed.items.some((i) => i.code === '1000053817') &&
-          parsed.items.some((i) => i.code === '1000051968');
-        const storedWaste = parsed.wasteRecords ?? [];
-        const isOldAutoSeed =
-          storedWaste.length === 0 ||
-          storedWaste.every(
-            (w) =>
-              w.sourceFile === 'sap_waste_fifo_reference.xlsx' ||
-              w.sourceFile === 'sap_bom_waste_fifo.xlsx'
-          );
-        const hasOldBomSeed =
-          Array.isArray(parsed.wasteBoms) &&
-          parsed.wasteBoms.length > 0 &&
-          parsed.wasteBoms.length <= 12 &&
-          parsed.wasteBoms.every((b) => b.bomBaseKg === undefined);
-
-        const resolvedWasteBoms =
-          !Array.isArray(parsed.wasteBoms) || parsed.wasteBoms.length === 0 || hasOldBomSeed
-            ? INITIAL_WASTE_BOM
-            : parsed.wasteBoms;
-
-        const resolvedHierarchy =
-          hasOldBomSeed ||
-          !Array.isArray(parsed.bomHierarchy) ||
-          parsed.bomHierarchy.length === 0
-            ? resolvedWasteBoms.length > 0
-              ? INITIAL_BOM_HIERARCHY
-              : []
-            : parsed.bomHierarchy;
-
-        // Upgrade older seeds lacking the 39 BOM items, Chamber -> 8000 -> 7100 SLOC ledger, or Chamber 6 distribution
-        if (!hasFullBomOctDecSeed || !hasSlocChamberFlowSeed || !hasChamber6Seed) {
-          const customTxs = parsed.transactions.filter((tx) => tx.id > 600);
-          return {
-            currentUser: parsed.currentUser ?? null,
-            users: mergeSeedUsers(parsed.users),
-            items: INITIAL_ITEMS,
-            grades: INITIAL_GRADES,
-            references: mergeInitialReferences(parsed.references),
-            transactions: [...customTxs, ...INITIAL_TRANSACTIONS],
-            auditLogs: parsed.auditLogs ?? INITIAL_AUDIT_LOGS,
-            alertSettings: parsed.alertSettings ?? INITIAL_ALERT_SETTINGS,
-            rolePermissions: normalizeRolePermissions(parsed.rolePermissions),
-            wasteRecords: isOldAutoSeed ? INITIAL_WASTE_RECORDS : storedWaste,
-            wasteBoms: resolvedWasteBoms,
-            bomHierarchy: resolvedHierarchy,
-            revisionRequests: Array.isArray(parsed.revisionRequests)
-              ? parsed.revisionRequests
-              : INITIAL_REVISION_REQUESTS,
-          };
-        }
-
-        const mergedItems = mergeSeedItems(parsed.items);
-        const mergedGrades = mergeSeedGrades(parsed.grades ?? INITIAL_GRADES);
-        const mergedTransactions = mergeSeedTransactions(parsed.transactions);
-        if (!hasDustAndSalesSeed) {
-          // Ensure newly seeded Dust & Semi-Product Sales items stay in sync with their seed stock
-          const existingItems = parsed.items ?? [];
-          const newSeedMap = new Map(
-            INITIAL_ITEMS.filter((i) => !existingItems.some((p) => p.code === i.code)).map((i) => [
-              i.code,
-              i,
-            ])
-          );
-          for (let idx = 0; idx < mergedItems.length; idx += 1) {
-            const seedItem = newSeedMap.get(mergedItems[idx].code);
-            if (seedItem) {
-              mergedItems[idx] = seedItem;
-            }
-          }
-        }
+        const resolvedWasteBoms = Array.isArray(parsed.wasteBoms)
+          ? parsed.wasteBoms
+          : INITIAL_WASTE_BOM;
+        const resolvedHierarchy = Array.isArray(parsed.bomHierarchy)
+          ? parsed.bomHierarchy
+          : INITIAL_BOM_HIERARCHY;
+        const resolvedSecondaryBoms = Array.isArray(parsed.secondaryBoms)
+          ? parsed.secondaryBoms
+          : INITIAL_SECONDARY_BOMS;
+        const resolvedSecondaryGr = Array.isArray(parsed.secondaryGrRecords)
+          ? parsed.secondaryGrRecords
+          : INITIAL_SECONDARY_GR_RECORDS;
+        const resolvedNtmLots = Array.isArray(parsed.ntmLotMappings)
+          ? parsed.ntmLotMappings
+          : INITIAL_NTM_LOT_MAPPINGS;
+        const resolvedNtmRules = Array.isArray(parsed.ntmConversionRules)
+          ? parsed.ntmConversionRules
+          : INITIAL_NTM_CONVERSION_RULES;
+        const resolvedNtmWaste = Array.isArray(parsed.ntmWasteRecords)
+          ? parsed.ntmWasteRecords
+          : INITIAL_NTM_WASTE_RECORDS;
 
         return {
           currentUser: parsed.currentUser ?? null,
+          activeWorkspace: parsed.activeWorkspace === 'SECONDARY' ? 'SECONDARY' : 'PRIMARY',
           users: mergeSeedUsers(parsed.users),
-          items: mergedItems,
-          grades: mergedGrades,
+          items: mergeSeedItems(parsed.items),
+          grades: mergeSeedGrades(parsed.grades ?? INITIAL_GRADES),
           references: mergeInitialReferences(parsed.references),
-          transactions: mergedTransactions,
+          transactions: mergeInitialDocMetadata(parsed.transactions),
           auditLogs: parsed.auditLogs ?? INITIAL_AUDIT_LOGS,
           alertSettings: parsed.alertSettings ?? INITIAL_ALERT_SETTINGS,
           rolePermissions: normalizeRolePermissions(parsed.rolePermissions),
-          wasteRecords: isOldAutoSeed ? INITIAL_WASTE_RECORDS : storedWaste,
+          wasteRecords: Array.isArray(parsed.wasteRecords)
+            ? parsed.wasteRecords
+            : INITIAL_WASTE_RECORDS,
           wasteBoms: resolvedWasteBoms,
           bomHierarchy: resolvedHierarchy,
+          secondaryBoms: resolvedSecondaryBoms,
+          secondaryGrRecords: resolvedSecondaryGr,
+          ntmLotMappings: resolvedNtmLots,
+          ntmConversionRules: resolvedNtmRules,
+          ntmWasteRecords: resolvedNtmWaste,
           revisionRequests: Array.isArray(parsed.revisionRequests)
             ? parsed.revisionRequests
             : INITIAL_REVISION_REQUESTS,
@@ -469,10 +501,11 @@ function loadInitialState(): WmsState {
       }
     }
   } catch {
-    // Fallback to initial seed
+    // Fallback to initial 1-cycle BOM seed
   }
   return {
     currentUser: null,
+    activeWorkspace: 'PRIMARY',
     users: INITIAL_USERS,
     items: INITIAL_ITEMS,
     grades: INITIAL_GRADES,
@@ -484,6 +517,11 @@ function loadInitialState(): WmsState {
     wasteRecords: INITIAL_WASTE_RECORDS,
     wasteBoms: INITIAL_WASTE_BOM,
     bomHierarchy: INITIAL_BOM_HIERARCHY,
+    secondaryBoms: INITIAL_SECONDARY_BOMS,
+    secondaryGrRecords: INITIAL_SECONDARY_GR_RECORDS,
+    ntmLotMappings: INITIAL_NTM_LOT_MAPPINGS,
+    ntmConversionRules: INITIAL_NTM_CONVERSION_RULES,
+    ntmWasteRecords: INITIAL_NTM_WASTE_RECORDS,
     revisionRequests: INITIAL_REVISION_REQUESTS,
   };
 }
@@ -524,7 +562,11 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [theme]);
 
-  const login = (username: string, password: string): ActionResult => {
+  const login = (
+    username: string,
+    password: string,
+    workspace: ProcessStage = 'PRIMARY'
+  ): ActionResult => {
     const cleanUser = username.trim();
     if (!cleanUser || !password) {
       return { ok: false, message: t.login.errRequired };
@@ -535,24 +577,33 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     if (!found) {
       return { ok: false, message: t.login.errInvalid };
     }
+    const targetWorkspace: ProcessStage = workspace === 'SECONDARY' ? 'SECONDARY' : 'PRIMARY';
     const timestamp = formatNowTimestamp();
     const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
     setState((prev) => ({
       ...prev,
       currentUser: found,
+      activeWorkspace: targetWorkspace,
       auditLogs: [
         {
           id: nextAuditId,
           time: timestamp,
           user: found.username,
           action: 'USER_LOGIN',
-          target: `users (${found.role})`,
-          detail: `Operator/Admin ${found.username} login WMS Primary`,
+          target: `users (${found.role}) · ${targetWorkspace}`,
+          detail: `Operator/Admin ${found.username} login WMS (${targetWorkspace})`,
         },
         ...prev.auditLogs,
       ],
     }));
     return { ok: true, message: t.login.successLogin(found.username) };
+  };
+
+  const setWorkspace = (workspace: ProcessStage) => {
+    setState((prev) => ({
+      ...prev,
+      activeWorkspace: workspace === 'SECONDARY' ? 'SECONDARY' : 'PRIMARY',
+    }));
   };
 
   const logout = () => {
@@ -623,14 +674,37 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     }
 
     const cleanPo = input.poNo?.trim() || '';
+    const cleanBl = input.blNo?.trim() || '';
+    const effectivePoOrBl = cleanPo || cleanBl;
     const cleanAju = input.ajuNo?.trim() || '';
+
     if (input.type === 'STOCK_IN') {
-      if (!cleanPo) {
+      if (!effectivePoOrBl) {
         return { ok: false, message: t.messages.poRequired };
       }
       if (!cleanAju) {
         return { ok: false, message: t.messages.ajuRequired };
       }
+    }
+
+    if ((input.isBlockStock || input.requireTmDocs) && (!effectivePoOrBl || !cleanAju)) {
+      return { ok: false, message: t.messages.tmPoAjuRequired };
+    }
+
+    if (
+      input.chamberStartDate &&
+      input.chamberEndDate &&
+      input.chamberEndDate < input.chamberStartDate
+    ) {
+      return { ok: false, message: t.messages.invalidDateRange };
+    }
+
+    if (
+      input.fumigationStartDate &&
+      input.fumigationEndDate &&
+      input.fumigationEndDate < input.fumigationStartDate
+    ) {
+      return { ok: false, message: t.messages.invalidDateRange };
     }
 
     const cleanCropYear = input.cropYear?.trim() || undefined;
@@ -644,69 +718,133 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, message: t.messages.cropYearRequired(item.name) };
     }
 
-    const slocBalances = computeSlocBalances(state.transactions, item.code, item.stock);
+    const defaultWh: '8000' | '8100' = isDustCategoryItem(item) ? '8100' : '8000';
+    const slocBalances = computeSlocBalances(state.transactions, item.code, item.stock, defaultWh);
 
     let resolvedFromLoc: string | undefined = input.fromLocation?.trim() || undefined;
     let resolvedToLoc: string | undefined = input.toLocation?.trim() || undefined;
 
     if (input.type === 'STOCK_IN') {
       resolvedFromLoc = undefined;
-      const targetChamber = normalizeChamberCode(input.toLocation, 'CHAMBER_1');
-      const occupancy = computeAllChamberOccupancy(state.items, state.transactions)[targetChamber];
-      const cap = CHAMBER_CAPACITIES[targetChamber];
-      if (occupancy && occupancy.usedKg + input.qty > cap.maxKg) {
-        return {
-          ok: false,
-          message: t.messages.chamberCapacityExceeded(
-            formatSlocLabel(targetChamber),
-            occupancy.usedKg.toLocaleString('id-ID'),
-            cap.maxKg.toLocaleString('id-ID'),
-            cap.maxBoxes.toLocaleString('id-ID'),
-            input.qty.toLocaleString('id-ID')
-          ),
-        };
-      }
-      resolvedToLoc = targetChamber;
-    } else if (input.type === 'TRANSFER_WAREHOUSE') {
-      if (!isChamberCode(resolvedFromLoc)) {
+      const targetSloc = normalizeAnySloc(
+        input.toLocation,
+        defaultWh === '8100' ? '8100' : 'CHAMBER_1'
+      );
+      if (targetSloc === '7100') {
         return { ok: false, message: t.messages.invalidTransferLocation };
       }
-      const chamberAvail = slocBalances.chambers[resolvedFromLoc] ?? 0;
-      if (chamberAvail < input.qty) {
+      if (isChamberCode(targetSloc)) {
+        const occupancy = computeAllChamberOccupancy(state.items, state.transactions)[targetSloc];
+        const cap = CHAMBER_CAPACITIES[targetSloc];
+        if (occupancy && occupancy.usedKg + input.qty > cap.maxKg) {
+          return {
+            ok: false,
+            message: t.messages.chamberCapacityExceeded(
+              formatSlocLabel(targetSloc),
+              occupancy.usedKg.toLocaleString('id-ID'),
+              cap.maxKg.toLocaleString('id-ID'),
+              cap.maxBoxes.toLocaleString('id-ID'),
+              input.qty.toLocaleString('id-ID')
+            ),
+          };
+        }
+      }
+      resolvedToLoc = targetSloc;
+    } else if (input.type === 'TRANSFER_WAREHOUSE') {
+      const fromSloc = normalizeAnySloc(resolvedFromLoc, 'CHAMBER_1');
+      const toSloc = normalizeAnySloc(resolvedToLoc, '8000');
+      if (fromSloc === '7100' || toSloc === '7100') {
+        return { ok: false, message: t.messages.invalidTransferLocation };
+      }
+      if (!input.isBlockStock && fromSloc === toSloc) {
+        return { ok: false, message: t.messages.invalidTransferSameSloc };
+      }
+      const availFrom = isChamberCode(fromSloc)
+        ? slocBalances.chambers[fromSloc] ?? 0
+        : fromSloc === '8100'
+        ? slocBalances.warehouse8100
+        : slocBalances.warehouse8000;
+      const blockedFrom = input.isBlockStock
+        ? 0
+        : getBlockedKgAtLocation(state.transactions, item.code, fromSloc);
+      const unblockedFrom = Number(Math.max(0, availFrom - blockedFrom).toFixed(2));
+      if (unblockedFrom < input.qty) {
         return {
           ok: false,
-          message: t.messages.insufficientSlocStock(
-            formatSlocLabel(resolvedFromLoc),
-            item.name,
-            chamberAvail.toLocaleString('id-ID'),
-            input.qty.toLocaleString('id-ID')
-          ),
+          message:
+            blockedFrom > 0
+              ? t.messages.blockedStockPreventsOp(
+                  formatSlocLabel(fromSloc),
+                  item.name,
+                  unblockedFrom.toLocaleString('id-ID'),
+                  blockedFrom.toLocaleString('id-ID')
+                )
+              : t.messages.insufficientSlocStock(
+                  formatSlocLabel(fromSloc),
+                  item.name,
+                  availFrom.toLocaleString('id-ID'),
+                  input.qty.toLocaleString('id-ID')
+                ),
         };
       }
-      resolvedToLoc = '8000';
+      if (isChamberCode(toSloc) && fromSloc !== toSloc) {
+        const occupancy = computeAllChamberOccupancy(state.items, state.transactions)[toSloc];
+        const cap = CHAMBER_CAPACITIES[toSloc];
+        if (occupancy && occupancy.usedKg + input.qty > cap.maxKg) {
+          return {
+            ok: false,
+            message: t.messages.chamberCapacityExceeded(
+              formatSlocLabel(toSloc),
+              occupancy.usedKg.toLocaleString('id-ID'),
+              cap.maxKg.toLocaleString('id-ID'),
+              cap.maxBoxes.toLocaleString('id-ID'),
+              input.qty.toLocaleString('id-ID')
+            ),
+          };
+        }
+      }
+      resolvedFromLoc = fromSloc;
+      resolvedToLoc = toSloc;
     } else if (input.type === 'MOVE_TO_PRODUCTION') {
       resolvedFromLoc = resolvedFromLoc || '8000';
       resolvedToLoc = '7100';
+    } else if (input.type === 'GOODS_ISSUE_MES') {
+      resolvedFromLoc = '7100';
+      resolvedToLoc = undefined;
+      if (slocBalances.shopFloor7100 < input.qty) {
+        return {
+          ok: false,
+          message: t.messages.insufficientSlocStock(
+            formatSlocLabel('7100'),
+            item.name,
+            slocBalances.shopFloor7100.toLocaleString('id-ID'),
+            input.qty.toLocaleString('id-ID')
+          ),
+        };
+      }
     } else if (input.type === 'STOCK_OUT' || input.type === 'ADJUST_SUB') {
-      resolvedFromLoc = resolvedFromLoc || '8000';
+      resolvedFromLoc = resolvedFromLoc || defaultWh;
       resolvedToLoc = undefined;
     } else if (input.type === 'ADJUST_ADD') {
       resolvedFromLoc = undefined;
-      resolvedToLoc = resolvedToLoc || '8000';
+      resolvedToLoc = resolvedToLoc || defaultWh;
     }
 
     const isTransfer = input.type === 'TRANSFER_WAREHOUSE';
+    const isGiMes = input.type === 'GOODS_ISSUE_MES';
     const isInbound = input.type === 'STOCK_IN' || input.type === 'ADJUST_ADD';
-    const qtyDelta = isTransfer ? 0 : isInbound ? input.qty : -input.qty;
-    const beforeStock = item.stock;
-    const afterStock = Number((beforeStock + qtyDelta).toFixed(2));
+    const qtyDelta = isTransfer || isGiMes ? 0 : isInbound ? input.qty : -input.qty;
+    const beforeStock = isGiMes ? slocBalances.shopFloor7100 : item.stock;
+    const afterStock = isGiMes
+      ? Number((slocBalances.shopFloor7100 - input.qty).toFixed(2))
+      : Number((item.stock + qtyDelta).toFixed(2));
 
-    if (!isInbound && !isTransfer && afterStock < 0) {
+    if (!isInbound && !isTransfer && !isGiMes && afterStock < 0) {
       return {
         ok: false,
         message: t.messages.insufficientStock(
           item.name,
-          beforeStock.toLocaleString('id-ID'),
+          item.stock.toLocaleString('id-ID'),
           input.qty.toLocaleString('id-ID')
         ),
       };
@@ -717,36 +855,40 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       input.type === 'STOCK_OUT' ||
       input.type === 'ADJUST_SUB'
     ) {
-      if (resolvedFromLoc === '8000') {
-        const avail8000 = slocBalances.warehouse8000;
-        if (avail8000 < input.qty) {
-          return {
-            ok: false,
-            message: t.messages.insufficientSlocStock(
-              formatSlocLabel('8000'),
-              item.name,
-              avail8000.toLocaleString('id-ID'),
-              input.qty.toLocaleString('id-ID')
-            ),
-          };
-        }
-      } else if (isChamberCode(resolvedFromLoc)) {
-        const availChamber = slocBalances.chambers[resolvedFromLoc] ?? 0;
-        if (availChamber < input.qty) {
-          return {
-            ok: false,
-            message: t.messages.insufficientSlocStock(
-              formatSlocLabel(resolvedFromLoc),
-              item.name,
-              availChamber.toLocaleString('id-ID'),
-              input.qty.toLocaleString('id-ID')
-            ),
-          };
-        }
+      const fromKey = resolvedFromLoc || defaultWh;
+      const availAtFrom =
+        fromKey === '8000'
+          ? slocBalances.warehouse8000
+          : fromKey === '8100'
+          ? slocBalances.warehouse8100
+          : isChamberCode(fromKey)
+          ? slocBalances.chambers[fromKey] ?? 0
+          : item.stock;
+      const blockedAtFrom = getBlockedKgAtLocation(state.transactions, item.code, fromKey);
+      const unblockedAtFrom = Number(Math.max(0, availAtFrom - blockedAtFrom).toFixed(2));
+
+      if (unblockedAtFrom < input.qty) {
+        return {
+          ok: false,
+          message:
+            blockedAtFrom > 0
+              ? t.messages.blockedStockPreventsOp(
+                  formatSlocLabel(fromKey),
+                  item.name,
+                  unblockedAtFrom.toLocaleString('id-ID'),
+                  blockedAtFrom.toLocaleString('id-ID')
+                )
+              : t.messages.insufficientSlocStock(
+                  formatSlocLabel(fromKey),
+                  item.name,
+                  availAtFrom.toLocaleString('id-ID'),
+                  input.qty.toLocaleString('id-ID')
+                ),
+        };
       }
     }
 
-    if (!isInbound && !isTransfer && cleanCropYear) {
+    if (!isInbound && !isTransfer && !isGiMes && cleanCropYear) {
       const cyBalances = computeCropYearBalances(
         state.transactions,
         item.code,
@@ -772,6 +914,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     if (
       !isInbound &&
       !isTransfer &&
+      !isGiMes &&
       state.alertSettings.blockCriticalStockOut &&
       user.role !== 'ADMIN' &&
       computeStockStatus(afterStock, item.minThreshold) === 'Kritis'
@@ -800,10 +943,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     }
 
     const timestamp = formatNowTimestamp();
-    const nextTxId = (state.transactions[0]?.id ?? 400) + 1;
+    const nextTxId = Math.max(650, state.transactions[0]?.id ?? 650) + 1;
     const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
 
-    // Manual STOCK_IN does NOT generate or require Batch No. or Lot ID
     const resolvedBatchNo =
       input.type === 'STOCK_IN' || input.type === 'TRANSFER_WAREHOUSE'
         ? input.batchNo?.trim() || undefined
@@ -821,7 +963,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       itemCode: item.code,
       itemName: item.name,
       qtyDelta,
-      transferQty: isTransfer ? input.qty : undefined,
+      transferQty: isTransfer || isGiMes ? input.qty : undefined,
       beforeStock,
       afterStock,
       fromLocation: resolvedFromLoc,
@@ -832,13 +974,26 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       cartonNo: input.cartonNo,
       gradeCode: input.gradeCode || item.grade,
       cropYear: cleanCropYear,
-      poNo: cleanPo || undefined,
+      poNo: effectivePoOrBl || undefined,
+      blNo: cleanBl || undefined,
       ajuNo: cleanAju || undefined,
+      chamberStartDate: input.chamberStartDate || undefined,
+      chamberEndDate: input.chamberEndDate || undefined,
+      fumigationStartDate: input.fumigationStartDate || undefined,
+      fumigationEndDate: input.fumigationEndDate || undefined,
+      stuffingDate: input.stuffingDate || undefined,
+      actualPeriodStart: input.actualPeriodStart || undefined,
+      actualPeriodEnd: input.actualPeriodEnd || undefined,
+      isBlockStock: Boolean(input.isBlockStock),
+      blockStatus: input.isBlockStock ? 'BLOCKED' : undefined,
+      tmDocNo: input.tmDocNo?.trim() || undefined,
       operator: user.username,
       note:
         (input.note ?? '').trim() ||
-        (isTransfer && resolvedFromLoc
-          ? `${formatSlocLabel(resolvedFromLoc)} → ${formatSlocLabel('8000')}`
+        (isTransfer && resolvedFromLoc && resolvedToLoc
+          ? `${input.isBlockStock ? 'Block Stock / TM: ' : ''}${formatSlocLabel(resolvedFromLoc)} → ${formatSlocLabel(resolvedToLoc)}`
+          : isGiMes
+          ? `GI Produksi MES dari Shop Floor (7100) · -${input.qty} kg`
           : '-'),
       outflowPurpose: input.type === 'STOCK_OUT' ? input.outflowPurpose : undefined,
       docRef: input.docRef?.trim() || undefined,
@@ -864,16 +1019,18 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       id: nextAuditId,
       time: timestamp,
       user: user.username,
-      action: 'CREATE_TXN',
+      action: input.isBlockStock ? 'TM_BLOCK_STOCK' : isGiMes ? 'MES_GI_7100' : 'CREATE_TXN',
       target: `stock_transactions (#${nextTxId})`,
-      detail: `${input.type}${purposeDetail} | Item: ${item.code}${slocDetail}${cleanCropYear ? ` | CY: ${cleanCropYear}` : ''}${resolvedBatchNo ? ` | Batch: ${resolvedBatchNo}` : ''}${resolvedLotId ? ` | Lot: ${resolvedLotId}` : ''} | Qty: ${input.qty} | Saldo: ${beforeStock} -> ${afterStock}`,
+      detail: `${input.type}${purposeDetail} | Item: ${item.code}${slocDetail}${cleanCropYear ? ` | CY: ${cleanCropYear}` : ''}${effectivePoOrBl ? ` | PO/BL: ${effectivePoOrBl}` : ''}${cleanAju ? ` | AJU: ${cleanAju}` : ''} | Qty: ${input.qty} | Saldo: ${beforeStock} -> ${afterStock}`,
     };
 
     setState((prev) => ({
       ...prev,
-      items: prev.items.map((i) =>
-        i.code === item.code ? { ...i, stock: afterStock } : i
-      ),
+      items: isGiMes
+        ? prev.items
+        : prev.items.map((i) =>
+            i.code === item.code ? { ...i, stock: afterStock } : i
+          ),
       transactions: [newTx, ...prev.transactions],
       auditLogs: [newAudit, ...prev.auditLogs],
     }));
@@ -887,16 +1044,25 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   const recordStockIn = (input: RecordStockInInput): ActionResult => {
     const supplierName = state.references.supplier[input.supplierCode] || input.supplierCode;
     const cleanPo = input.docNo.trim();
+    const cleanBl = (input.blNo ?? '').trim();
     const cleanAju = (input.ajuNo ?? '').trim();
     const cleanCy = (input.cropYear ?? '').trim();
-    const chamberCode = normalizeChamberCode(input.location, 'CHAMBER_1');
-    const chamberLabel = formatSlocLabel(chamberCode);
+    const targetItem = state.items.find((i) => i.code === input.itemCode);
+    const fallbackLoc: StorageLocationCode = isDustCategoryItem(targetItem) ? '8100' : 'CHAMBER_1';
+    const destSloc = normalizeAnySloc(input.location, fallbackLoc);
+    const slocLabel = formatSlocLabel(destSloc);
+    const dateSpan =
+      input.chamberStartDate || input.chamberEndDate
+        ? `Periode: ${input.chamberStartDate || '-'} s/d ${input.chamberEndDate || '-'}`
+        : '';
     const combinedNote = [
-      cleanPo,
+      cleanPo || cleanBl,
       cleanAju ? `AJU: ${cleanAju}` : '',
       cleanCy ? `CY ${cleanCy}` : '',
       supplierName ? `Supplier: ${supplierName}` : '',
-      chamberLabel,
+      slocLabel,
+      dateSpan,
+      input.isBlockStock ? '[BLOCK STOCK]' : '',
       input.note.trim(),
     ]
       .filter(Boolean)
@@ -906,11 +1072,15 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       type: 'STOCK_IN',
       itemCode: input.itemCode,
       qty: input.qty,
-      toLocation: chamberCode,
+      toLocation: destSloc,
       barcode: '-',
       cropYear: cleanCy || undefined,
       poNo: cleanPo || undefined,
+      blNo: cleanBl || undefined,
       ajuNo: cleanAju || undefined,
+      chamberStartDate: input.chamberStartDate || undefined,
+      chamberEndDate: input.chamberEndDate || undefined,
+      isBlockStock: Boolean(input.isBlockStock),
       note: combinedNote,
     });
   };
@@ -918,7 +1088,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   const bulkRecordProductionStockIn = (
     rows: BulkProductionStockInRow[],
     sourceFile: string,
-    skipDuplicates = true
+    skipDuplicates = true,
+    destLocationOverride?: StorageLocationCode | 'AUTO_SAP_SLOC',
+    chamberStartDate?: string,
+    chamberEndDate?: string
   ): ActionResult => {
     const user = state.currentUser;
     if (!user) {
@@ -926,6 +1099,34 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     }
     if (user.role === 'VIEWER') {
       return { ok: false, message: t.messages.readOnlyBlocked };
+    }
+
+    if (chamberStartDate && chamberEndDate && chamberEndDate < chamberStartDate) {
+      return { ok: false, message: t.messages.invalidDateRange };
+    }
+
+    const useSapSloc = destLocationOverride === 'AUTO_SAP_SLOC';
+    const defaultDest: StorageLocationCode =
+      destLocationOverride && destLocationOverride !== 'AUTO_SAP_SLOC'
+        ? destLocationOverride
+        : '8000';
+
+    if (!useSapSloc && isChamberCode(defaultDest)) {
+      const incomingTotal = rows.reduce((s, r) => s + (Number(r.qty) > 0 ? Number(r.qty) : 0), 0);
+      const occupancy = computeAllChamberOccupancy(state.items, state.transactions)[defaultDest];
+      const cap = CHAMBER_CAPACITIES[defaultDest];
+      if (occupancy && occupancy.usedKg + incomingTotal > cap.maxKg) {
+        return {
+          ok: false,
+          message: t.messages.chamberCapacityExceeded(
+            formatSlocLabel(defaultDest),
+            occupancy.usedKg.toLocaleString('id-ID'),
+            cap.maxKg.toLocaleString('id-ID'),
+            cap.maxBoxes.toLocaleString('id-ID'),
+            incomingTotal.toLocaleString('id-ID')
+          ),
+        };
+      }
     }
 
     const existingLotSet = new Set<string>();
@@ -941,7 +1142,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const itemMap = new Map<string, StockItem>();
     nextItems.forEach((item) => itemMap.set(item.code, { ...item }));
 
-    let nextTxId = (state.transactions[0]?.id ?? 400) + 1;
+    let nextTxId = Math.max(650, state.transactions[0]?.id ?? 650) + 1;
     const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
 
     const newTxs: StockTransaction[] = [];
@@ -957,6 +1158,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       const batchNo = row.batchNo.trim();
       const lotId = row.lotId.trim();
       const qty = Number(row.qty);
+      const rowDest: string = useSapSloc
+        ? row.sapStorageLocation?.trim() || row.destinationLocation || '7100'
+        : row.destinationLocation || defaultDest;
+      const srcTag = row.sourceSystem ?? 'MES';
 
       if (!sapCode || !itemName || !lotId || !qty || Number.isNaN(qty) || qty <= 0) {
         skippedCount += 1;
@@ -973,14 +1178,24 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       let item = itemMap.get(sapCode);
       if (!item) {
         newItemsCount += 1;
+        const autoGrade =
+          row.category === 'DIET'
+            ? 'DIET'
+            : row.category === 'TOAST'
+            ? 'TOAST'
+            : row.category === 'MIX TOB'
+            ? 'MIX'
+            : row.category === 'CASING FLAVOR'
+            ? 'FLV'
+            : 'CTR';
         item = {
           code: sapCode,
           name: itemName,
           category: row.category,
-          grade: row.category === 'DIET' ? 'DIET' : row.category === 'TOAST' ? 'TOAST' : 'CTR',
+          grade: autoGrade,
           stock: 0,
           minThreshold: 500,
-          qtyRule: 'MES Semi Packing Lot (Excel)',
+          qtyRule: `${srcTag} Primary GR Output (${row.matGroupDesc || row.category})`,
         };
         itemMap.set(sapCode, item);
       }
@@ -989,12 +1204,16 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       const afterStock = Number((beforeStock + qty).toFixed(2));
       item.stock = afterStock;
 
+      const sapProcStr = [row.prodProcess, row.prodProcessDesc].filter(Boolean).join(' · ');
       const noteParts = [
+        `[${srcTag}]`,
         batchNo ? `Batch ${batchNo}` : '',
+        row.ppgNo ? `PPG ${row.ppgNo}` : '',
         `Lot ${lotId}`,
-        row.workOrder ? `WO ${row.workOrder}` : '',
-        row.worker ? row.worker : '',
+        row.workOrder ? `Order ${row.workOrder}` : '',
         row.operationId ? `(${row.operationId})` : '',
+        row.sapStatus ? `STS ${row.sapStatus}` : '',
+        `SLOC ${formatSlocLabel(rowDest)}`,
       ].filter(Boolean);
 
       const txTime = row.workDate?.trim() || formatNowTimestamp();
@@ -1008,13 +1227,20 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         qtyDelta: Number(qty.toFixed(2)),
         beforeStock,
         afterStock,
-        toLocation: '8000',
+        toLocation: rowDest,
         barcode: lotId,
         batchNo: batchNo || undefined,
         lotId,
         cartonNo: lotId,
         gradeCode: item.grade,
         poNo: row.workOrder?.trim() || undefined,
+        ppgNo: row.ppgNo?.trim() || undefined,
+        sapProcess: sapProcStr || undefined,
+        machineGroup: row.operationId || row.machineGroup || undefined,
+        matGroupDesc: row.matGroupDesc || undefined,
+        processStage: row.processStage ?? 'PRIMARY',
+        chamberStartDate: row.chamberStartDate || chamberStartDate || undefined,
+        chamberEndDate: row.chamberEndDate || chamberEndDate || undefined,
         operator: user.username,
         note: noteParts.join(' · '),
       });
@@ -1040,7 +1266,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       user: user.username,
       action: 'BULK_PROD_STOCK_IN',
       target: `stock_transactions (${sourceFile})`,
-      detail: `Excel Semi-Product Stock In: +${addedCount} lots (${totalAddedKg.toLocaleString(
+      detail: `Excel Production Output Stock In (${formatSlocLabel(defaultDest)}): +${addedCount} lots (${totalAddedKg.toLocaleString(
         'id-ID'
       )} kg), ${newItemsCount} new SAP items, ${skippedCount} skipped`,
     };
@@ -1065,6 +1291,130 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         totalAddedKg.toLocaleString('id-ID'),
         newItemsCount
       ),
+    };
+  };
+
+  const bulkRecordMesGiFrom7100 = (
+    rows: BulkMesGiRow[],
+    sourceFile: string
+  ): ActionResult => {
+    const user = state.currentUser;
+    if (!user) {
+      return { ok: false, message: t.messages.sessionExpired };
+    }
+    if (user.role === 'VIEWER') {
+      return { ok: false, message: t.messages.readOnlyBlocked };
+    }
+    if (rows.length === 0) {
+      return { ok: false, message: t.messages.qtyPositiveRequired };
+    }
+
+    const reqByCode = new Map<string, number>();
+    for (const r of rows) {
+      const code = r.sapCode.trim();
+      const q = Number(r.qty);
+      if (!code || !q || Number.isNaN(q) || q <= 0) continue;
+      reqByCode.set(code, Number(((reqByCode.get(code) ?? 0) + q).toFixed(2)));
+    }
+    if (reqByCode.size === 0) {
+      return { ok: false, message: t.messages.qtyPositiveRequired };
+    }
+
+    const itemMap = new Map<string, StockItem>(state.items.map((i) => [i.code, i]));
+    const live7100Map = new Map<string, number>();
+    for (const [code, reqQty] of reqByCode.entries()) {
+      const item = itemMap.get(code);
+      if (!item) {
+        return { ok: false, message: `${t.messages.itemNotFound} (${code})` };
+      }
+      const sloc = computeSlocBalances(
+        state.transactions,
+        code,
+        item.stock,
+        isDustCategoryItem(item) ? '8100' : '8000'
+      );
+      if (sloc.shopFloor7100 < reqQty) {
+        return {
+          ok: false,
+          message: t.messages.insufficientSlocStock(
+            formatSlocLabel('7100'),
+            item.name,
+            sloc.shopFloor7100.toLocaleString('id-ID'),
+            reqQty.toLocaleString('id-ID')
+          ),
+        };
+      }
+      live7100Map.set(code, sloc.shopFloor7100);
+    }
+
+    let nextTxId = Math.max(650, state.transactions[0]?.id ?? 650) + 1;
+    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const newTxs: StockTransaction[] = [];
+    let count = 0;
+    let totalGiKg = 0;
+
+    for (const r of rows) {
+      const code = r.sapCode.trim();
+      const q = Number(r.qty);
+      if (!code || !q || Number.isNaN(q) || q <= 0) continue;
+      const item = itemMap.get(code)!;
+      const before7100 = live7100Map.get(code) ?? 0;
+      const after7100 = Number((before7100 - q).toFixed(2));
+      live7100Map.set(code, after7100);
+
+      const txTime =
+        r.giDate && /^\d{4}-\d{2}-\d{2}/.test(r.giDate.trim())
+          ? r.giDate.trim().length === 10
+            ? `${r.giDate.trim()} 14:00`
+            : r.giDate.trim()
+          : formatNowTimestamp();
+
+      newTxs.push({
+        id: nextTxId++,
+        time: txTime,
+        type: 'GOODS_ISSUE_MES',
+        itemCode: item.code,
+        itemName: item.name,
+        qtyDelta: 0,
+        transferQty: Number(q.toFixed(2)),
+        beforeStock: before7100,
+        afterStock: after7100,
+        fromLocation: '7100',
+        barcode: r.workOrder?.trim() ? `MES-${r.workOrder.trim()}` : 'MES-GI',
+        batchNo: r.batchNo?.trim() || undefined,
+        lotId: r.lotId?.trim() || undefined,
+        gradeCode: item.grade,
+        poNo: r.workOrder?.trim() || undefined,
+        operator: user.username,
+        note: `GI Produksi MES (${r.workOrder || 'MES'}) · Terpakai ${q} kg dari 7100${r.note ? ` · ${r.note}` : ''}`,
+      });
+      count += 1;
+      totalGiKg = Number((totalGiKg + q).toFixed(2));
+    }
+
+    const auditEntry: AuditLogEntry = {
+      id: nextAuditId,
+      time: formatNowTimestamp(),
+      user: user.username,
+      action: 'BULK_MES_GI_7100',
+      target: `stock_transactions (${sourceFile})`,
+      detail: `MES Goods Issue (7100): ${count} lines (${totalGiKg.toLocaleString('id-ID')} kg consumed from 7100)`,
+    };
+
+    const mergedTxs = [...newTxs.reverse(), ...state.transactions].sort((a, b) => {
+      const cmp = b.time.localeCompare(a.time);
+      return cmp !== 0 ? cmp : b.id - a.id;
+    });
+
+    setState((prev) => ({
+      ...prev,
+      transactions: mergedTxs,
+      auditLogs: [auditEntry, ...prev.auditLogs],
+    }));
+
+    return {
+      ok: true,
+      message: t.messages.mesGiSaved(count, totalGiKg.toLocaleString('id-ID')),
     };
   };
 
@@ -1383,7 +1733,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   const bulkRecordDustStockIn = (
     rows: BulkDustStockInRow[],
     sourceFile: string,
-    toLocation: StorageLocationCode = '8000',
+    toLocation: StorageLocationCode = '8100',
     skipDuplicates = true
   ): ActionResult => {
     const user = state.currentUser;
@@ -1407,7 +1757,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const itemMap = new Map<string, StockItem>();
     nextItems.forEach((item) => itemMap.set(item.code, { ...item }));
 
-    let nextTxId = Math.max(600, state.transactions[0]?.id ?? 600) + 1;
+    let nextTxId = Math.max(650, state.transactions[0]?.id ?? 650) + 1;
     const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
 
     const newTxs: StockTransaction[] = [];
@@ -1416,7 +1766,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     let newItemsCount = 0;
     let totalAddedKg = 0;
     const seenInUpload = new Set<string>();
-    const destLoc = toLocation === '7100' ? '8000' : toLocation;
+    const destLoc = toLocation === '7100' ? '8100' : toLocation;
 
     for (const row of rows) {
       const barcodeId = row.barcodeId.trim().toUpperCase();
@@ -1446,7 +1796,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
           grade: 'DST',
           stock: 0,
           minThreshold: 200,
-          qtyRule: 'Barcode Dust 29-Digit (SCRAP 200 kg)',
+          qtyRule: 'Gudang Dust/Scrap 8100 (29-Digit / Aktual Periode)',
         };
         itemMap.set(materialId, item);
       }
@@ -1455,13 +1805,19 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       const afterStock = Number((beforeStock + qty).toFixed(2));
       item.stock = afterStock;
 
-      const boxSeq = extractBoxSeqFromDustBarcode(barcodeId);
-      const packCompact = (row.packingDate || '').replace(/-/g, '').slice(2, 8) || '260302';
-      const lotId = `DST-${packCompact}-${boxSeq}`;
+      const boxSeq = row.isActualPeriod
+        ? 'ACT'
+        : extractBoxSeqFromDustBarcode(barcodeId);
+      const packCompact = (row.packingDate || row.endDate || '').replace(/-/g, '').slice(2, 8) || '261210';
+      const lotId = row.isActualPeriod ? `DST-ACT-${packCompact}` : `DST-${packCompact}-${boxSeq}`;
+      const refDate = row.endDate || row.packingDate;
       const txTime =
-        row.packingDate && /^\d{4}-\d{2}-\d{2}$/.test(row.packingDate.trim())
-          ? `${row.packingDate.trim()} 08:00`
+        refDate && /^\d{4}-\d{2}-\d{2}$/.test(refDate.trim())
+          ? `${refDate.trim()} 08:00`
           : formatNowTimestamp();
+      const periodNote = row.isActualPeriod
+        ? `Dust Aktual Periode (${row.startDate || '-'} s/d ${row.endDate || '-'} = ${qty} kg) → ${formatSlocLabel(destLoc)}`
+        : `Dust Label Print In (${destLoc}) · ${row.materialType || 'SCRAP'} ${materialId}`;
 
       newTxs.push({
         id: nextTxId++,
@@ -1474,17 +1830,24 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         afterStock,
         toLocation: destLoc,
         barcode: barcodeId,
-        batchNo: row.packingDate || undefined,
+        batchNo: row.isActualPeriod
+          ? `${row.startDate || ''}..${row.endDate || ''}`
+          : row.packingDate || undefined,
         lotId,
         cartonNo: boxSeq,
         gradeCode: item.grade,
+        actualPeriodStart: row.startDate || undefined,
+        actualPeriodEnd: row.endDate || undefined,
         operator: user.username,
-        note: `Dust Label Print In (${destLoc}) · ${row.materialType || 'SCRAP'} ${materialId}`,
+        note: periodNote,
         dustMeta: {
           unit: row.unit || 'kg',
           materialType: row.materialType || 'SCRAP',
-          packingDate: row.packingDate || undefined,
-          bestBeforeDate: row.bestBeforeDate || addMonthsIso(row.packingDate, 6) || undefined,
+          packingDate: row.packingDate || row.endDate || undefined,
+          bestBeforeDate: row.bestBeforeDate || addMonthsIso(row.packingDate || row.endDate || '', 6) || undefined,
+          startDate: row.startDate || undefined,
+          endDate: row.endDate || undefined,
+          isActualPeriod: Boolean(row.isActualPeriod),
         },
       });
 
@@ -1507,7 +1870,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       user: user.username,
       action: 'BULK_DUST_STOCK_IN',
       target: `stock_transactions (${sourceFile})`,
-      detail: `Excel Dust Stock In (${formatSlocLabel(destLoc)}): +${addedCount} box (${totalAddedKg.toLocaleString(
+      detail: `Dust Stock In (${formatSlocLabel(destLoc)}): +${addedCount} entries (${totalAddedKg.toLocaleString(
         'id-ID'
       )} kg), ${newItemsCount} new SAP items, ${skippedCount} skipped`,
     };
@@ -1584,14 +1947,16 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       if (!item) {
         return { ok: false, message: t.messages.itemNotFound };
       }
-      const sloc = computeSlocBalances(state.transactions, code, item.stock);
-      if (sloc.warehouse8000 < reqQty) {
+      const sloc = computeSlocBalances(state.transactions, code, item.stock, '8100');
+      const blocked8100 = getBlockedKgAtLocation(state.transactions, code, '8100');
+      const avail8100 = Number(Math.max(0, sloc.warehouse8100 - blocked8100).toFixed(2));
+      if (avail8100 < reqQty) {
         return {
           ok: false,
           message: t.messages.insufficientSlocStock(
-            formatSlocLabel('8000'),
+            formatSlocLabel('8100'),
             item.name,
-            sloc.warehouse8000.toLocaleString('id-ID'),
+            avail8100.toLocaleString('id-ID'),
             reqQty.toLocaleString('id-ID')
           ),
         };
@@ -1613,12 +1978,12 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     }
 
     const timestamp = formatNowTimestamp();
-    let nextTxId = Math.max(600, state.transactions[0]?.id ?? 600) + 1;
+    let nextTxId = Math.max(650, state.transactions[0]?.id ?? 650) + 1;
     const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
     const cleanDoc = docRef.trim();
     const cleanNote =
       note.trim() ||
-      `${purpose === 'SALES' ? 'Sales Dust' : purpose === 'DISPOSE' ? 'Dispose Dust' : 'Outflow Dust'}${
+      `${purpose === 'SALES' ? 'Sales Dust 8100' : purpose === 'DISPOSE' ? 'Dispose Dust 8100' : 'Outflow Dust 8100'}${
         cleanDoc ? ` (${cleanDoc})` : ''
       }`;
     const newTxs: StockTransaction[] = [];
@@ -1644,7 +2009,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         qtyDelta: -Number(c.qty.toFixed(2)),
         beforeStock,
         afterStock,
-        fromLocation: '8000',
+        fromLocation: '8100',
         barcode: bKey,
         batchNo: c.packingDate || undefined,
         lotId: `DST-${packCompact}-${boxSeq}`,
@@ -1663,8 +2028,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       time: timestamp,
       user: user.username,
       action: 'STOCK_OUT_DUST_CARTONS',
-      target: `stock_transactions (${cartons.length} box)`,
-      detail: `Dust Stock Out (${purpose}): ${cartons.length} box (${totalOutKg.toLocaleString(
+      target: `stock_transactions (${cartons.length} box · 8100)`,
+      detail: `Dust Stock Out 8100 (${purpose}): ${cartons.length} box (${totalOutKg.toLocaleString(
         'id-ID'
       )} kg)${cleanDoc ? ` | Doc: ${cleanDoc}` : ''} | ${cleanNote}`,
     };
@@ -1688,6 +2053,64 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         totalOutKg.toLocaleString('id-ID'),
         purpose
       ),
+    };
+  };
+
+  const toggleBlockStockStatus = (
+    txId: number,
+    action: 'BLOCK' | 'RELEASE',
+    poOrBl?: string,
+    ajuNo?: string
+  ): ActionResult => {
+    const user = state.currentUser;
+    if (!user) {
+      return { ok: false, message: t.messages.sessionExpired };
+    }
+    if (user.role === 'VIEWER') {
+      return { ok: false, message: t.messages.readOnlyBlocked };
+    }
+    const targetTx = state.transactions.find((tx) => tx.id === txId);
+    if (!targetTx || targetTx.reversed) {
+      return { ok: false, message: t.messages.voidTxNotFound };
+    }
+    const effectivePo = (poOrBl ?? targetTx.poNo ?? targetTx.blNo ?? '').trim();
+    const effectiveAju = (ajuNo ?? targetTx.ajuNo ?? '').trim();
+    if (!effectivePo || !effectiveAju) {
+      return { ok: false, message: t.messages.tmPoAjuRequired };
+    }
+
+    const nextStatus: 'BLOCKED' | 'RELEASED' = action === 'BLOCK' ? 'BLOCKED' : 'RELEASED';
+    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const timestamp = formatNowTimestamp();
+
+    const auditEntry: AuditLogEntry = {
+      id: nextAuditId,
+      time: timestamp,
+      user: user.username,
+      action: action === 'BLOCK' ? 'BLOCK_STOCK_TM' : 'RELEASE_BLOCK_STOCK_TM',
+      target: `stock_transactions (#${txId})`,
+      detail: `${nextStatus} batch ${targetTx.itemCode} (${targetTx.itemName}) | PO/BL: ${effectivePo} | AJU: ${effectiveAju}`,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      transactions: prev.transactions.map((tx) =>
+        tx.id === txId
+          ? {
+              ...tx,
+              isBlockStock: true,
+              blockStatus: nextStatus,
+              poNo: effectivePo,
+              ajuNo: effectiveAju,
+            }
+          : tx
+      ),
+      auditLogs: [auditEntry, ...prev.auditLogs],
+    }));
+
+    return {
+      ok: true,
+      message: t.messages.blockStatusUpdated(txId, nextStatus),
     };
   };
 
@@ -1727,18 +2150,68 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const nextTxId = (state.transactions[0]?.id ?? 400) + 1;
     const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
 
+    if (targetTx.type === 'GOODS_ISSUE_MES') {
+      const qtyRestored = Math.abs(targetTx.transferQty ?? targetTx.qtyDelta);
+      const sloc = computeSlocBalances(state.transactions, item.code, item.stock);
+      const reversalTx: StockTransaction = {
+        id: nextTxId,
+        time: timestamp,
+        type: 'ADJUST_ADD',
+        itemCode: item.code,
+        itemName: item.name,
+        qtyDelta: 0,
+        transferQty: qtyRestored,
+        beforeStock: sloc.shopFloor7100,
+        afterStock: Number((sloc.shopFloor7100 + qtyRestored).toFixed(2)),
+        toLocation: '7100',
+        barcode: targetTx.barcode,
+        batchNo: targetTx.batchNo,
+        lotId: targetTx.lotId,
+        gradeCode: targetTx.gradeCode,
+        operator: user.username,
+        note: `Void GI MES #${targetTx.id} (kembalikan ${qtyRestored} kg ke 7100): ${cleanReason}`,
+      };
+      const auditEntry: AuditLogEntry = {
+        id: nextAuditId,
+        time: timestamp,
+        user: user.username,
+        action: 'VOID_TXN',
+        target: `stock_transactions (#${targetTx.id} -> #${nextTxId})`,
+        detail: `Reversal GOODS_ISSUE_MES ${qtyRestored} kg returned to Shop Floor (7100) | Reason: ${cleanReason}`,
+      };
+      setState((prev) => ({
+        ...prev,
+        transactions: [
+          reversalTx,
+          ...prev.transactions.map((tx) =>
+            tx.id === txId ? { ...tx, reversed: true, reversedById: nextTxId } : tx
+          ),
+        ],
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      }));
+      return { ok: true, message: t.messages.voidRecorded(targetTx.id, nextTxId) };
+    }
+
     if (targetTx.type === 'TRANSFER_WAREHOUSE') {
       const qtyMoved = Math.abs(targetTx.transferQty ?? targetTx.qtyDelta);
       const fromSloc = targetTx.toLocation || '8000';
       const toSloc = targetTx.fromLocation || 'CHAMBER_1';
-      const sloc = computeSlocBalances(state.transactions, item.code, item.stock);
-      if (fromSloc === '8000' && sloc.warehouse8000 < qtyMoved) {
+      const sloc = computeSlocBalances(state.transactions, item.code, item.stock, isDustCategoryItem(item) ? '8100' : '8000');
+      const availFrom =
+        fromSloc === '8000'
+          ? sloc.warehouse8000
+          : fromSloc === '8100'
+          ? sloc.warehouse8100
+          : isChamberCode(fromSloc)
+          ? sloc.chambers[fromSloc] ?? 0
+          : 0;
+      if (availFrom < qtyMoved) {
         return {
           ok: false,
           message: t.messages.insufficientSlocStock(
-            formatSlocLabel('8000'),
+            formatSlocLabel(fromSloc),
             item.name,
-            sloc.warehouse8000.toLocaleString('id-ID'),
+            availFrom.toLocaleString('id-ID'),
             qtyMoved.toLocaleString('id-ID')
           ),
         };
@@ -1900,7 +2373,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     }
 
     const origAbsQty =
-      targetTx.type === 'TRANSFER_WAREHOUSE'
+      targetTx.type === 'TRANSFER_WAREHOUSE' || targetTx.type === 'GOODS_ISSUE_MES'
         ? Math.abs(targetTx.transferQty ?? targetTx.qtyDelta)
         : Math.abs(targetTx.qtyDelta);
 
@@ -2102,21 +2575,86 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, message: t.messages.itemNotFound };
     }
 
-    const nextTxId = Math.max(600, state.transactions[0]?.id ?? 600) + 1;
+    const nextTxId = Math.max(650, state.transactions[0]?.id ?? 650) + 1;
 
     if (rev.kind === 'VOID_REVERSAL') {
+      if (targetTx.type === 'GOODS_ISSUE_MES') {
+        const qtyRestored = Math.abs(targetTx.transferQty ?? rev.originalQty);
+        const sloc = computeSlocBalances(state.transactions, item.code, item.stock, isDustCategoryItem(item) ? '8100' : '8000');
+        const reversalTx: StockTransaction = {
+          id: nextTxId,
+          time: timestamp,
+          type: 'ADJUST_ADD',
+          itemCode: item.code,
+          itemName: item.name,
+          qtyDelta: 0,
+          transferQty: qtyRestored,
+          beforeStock: sloc.shopFloor7100,
+          afterStock: Number((sloc.shopFloor7100 + qtyRestored).toFixed(2)),
+          toLocation: '7100',
+          barcode: targetTx.barcode,
+          batchNo: targetTx.batchNo,
+          lotId: targetTx.lotId,
+          gradeCode: targetTx.gradeCode,
+          operator: user.username,
+          revisionCode: rev.code,
+          note: `Revisi ${rev.code} Void GI MES #${targetTx.id} (+${qtyRestored} kg ke 7100): ${rev.reason}`,
+        };
+        const auditEntry: AuditLogEntry = {
+          id: nextAuditId,
+          time: timestamp,
+          user: user.username,
+          action: 'EXECUTE_REVISION_VOID',
+          target: `${rev.code} (Tx #${targetTx.id} -> #${nextTxId})`,
+          detail: `Executed Manager-approved VOID GOODS_ISSUE_MES ${qtyRestored} kg returned to 7100 | Mgr: ${rev.checkedByManager ?? '-'}`,
+        };
+        setState((prev) => ({
+          ...prev,
+          transactions: [
+            reversalTx,
+            ...prev.transactions.map((tx) =>
+              tx.id === targetTx.id
+                ? { ...tx, reversed: true, reversedById: nextTxId, revisionCode: rev.code }
+                : tx
+            ),
+          ],
+          revisionRequests: prev.revisionRequests.map((r) =>
+            r.id === revId
+              ? {
+                  ...r,
+                  status: 'EXECUTED',
+                  executedByAdmin: user.username,
+                  executedAt: timestamp,
+                  adminNote: cleanAdminNote || 'Dieksekusi oleh ADMIN.',
+                  resultingTxId: nextTxId,
+                }
+              : r
+          ),
+          auditLogs: [auditEntry, ...prev.auditLogs],
+        }));
+        return { ok: true, message: t.messages.revisionExecuted(rev.code, nextTxId) };
+      }
+
       if (targetTx.type === 'TRANSFER_WAREHOUSE') {
         const qtyMoved = Math.abs(targetTx.transferQty ?? targetTx.qtyDelta);
         const fromSloc = targetTx.toLocation || '8000';
         const toSloc = targetTx.fromLocation || 'CHAMBER_1';
-        const sloc = computeSlocBalances(state.transactions, item.code, item.stock);
-        if (fromSloc === '8000' && sloc.warehouse8000 < qtyMoved) {
+        const sloc = computeSlocBalances(state.transactions, item.code, item.stock, isDustCategoryItem(item) ? '8100' : '8000');
+        const availFrom =
+          fromSloc === '8000'
+            ? sloc.warehouse8000
+            : fromSloc === '8100'
+            ? sloc.warehouse8100
+            : isChamberCode(fromSloc)
+            ? sloc.chambers[fromSloc] ?? 0
+            : 0;
+        if (availFrom < qtyMoved) {
           return {
             ok: false,
             message: t.messages.insufficientSlocStock(
-              formatSlocLabel('8000'),
+              formatSlocLabel(fromSloc),
               item.name,
-              sloc.warehouse8000.toLocaleString('id-ID'),
+              availFrom.toLocaleString('id-ID'),
               qtyMoved.toLocaleString('id-ID')
             ),
           };
@@ -2195,7 +2733,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
           : undefined;
       const revToLoc =
         targetTx.type === 'MOVE_TO_PRODUCTION' || targetTx.type === 'STOCK_OUT'
-          ? targetTx.fromLocation || '8000'
+          ? targetTx.fromLocation || (isDustCategoryItem(item) ? '8100' : '8000')
           : undefined;
 
       const reversalTx: StockTransaction = {
@@ -2322,8 +2860,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
           const adjType: TransactionType = ledgerDelta >= 0 ? 'ADJUST_ADD' : 'ADJUST_SUB';
           const affectedLoc =
             targetTx.type === 'STOCK_IN'
-              ? targetTx.toLocation || 'CHAMBER_1'
-              : targetTx.fromLocation || '8000';
+              ? targetTx.toLocation || (isDustCategoryItem(item) ? '8100' : 'CHAMBER_1')
+              : targetTx.fromLocation || (isDustCategoryItem(item) ? '8100' : '8000');
 
           resultingTx = {
             id: nextTxId,
@@ -3012,6 +3550,228 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     }));
   };
 
+  const uploadSecondaryBoms = (boms: SecondaryBomEntry[], sourceFile: string) => {
+    if (state.currentUser?.role !== 'ADMIN') return;
+    const actor = state.currentUser.username;
+    const timestamp = formatNowTimestamp();
+    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const fgCount = new Set(boms.map((b) => b.fgCode)).size;
+
+    setState((prev) => ({
+      ...prev,
+      secondaryBoms: boms,
+      auditLogs: [
+        {
+          id: nextAuditId,
+          time: timestamp,
+          user: actor,
+          action: 'UPLOAD_SECONDARY_BOM',
+          target: `secondary_bom (${sourceFile})`,
+          detail: `Upload ${boms.length} Secondary BOM rows across ${fgCount} Finish Products`,
+        },
+        ...prev.auditLogs,
+      ],
+    }));
+  };
+
+  const resetDefaultSecondaryBoms = () => {
+    if (state.currentUser?.role !== 'ADMIN') return;
+    uploadSecondaryBoms(INITIAL_SECONDARY_BOMS, 'secondary_finish_product_bom.xlsx');
+  };
+
+  const clearSecondaryBoms = () => {
+    if (state.currentUser?.role !== 'ADMIN') return;
+    setState((prev) => ({
+      ...prev,
+      secondaryBoms: [],
+    }));
+  };
+
+  const uploadSecondaryGrRecords = (
+    records: SecondaryProductionRecord[],
+    sourceFile: string
+  ) => {
+    if (state.currentUser?.role === 'VIEWER') return;
+    const actor = state.currentUser?.username ?? 'admin';
+    const timestamp = formatNowTimestamp();
+    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const totalCutRagKg = records.reduce((acc, r) => acc + r.cutRagConsumedKg, 0);
+
+    setState((prev) => ({
+      ...prev,
+      secondaryGrRecords: records,
+      auditLogs: [
+        {
+          id: nextAuditId,
+          time: timestamp,
+          user: actor,
+          action: 'UPLOAD_SECONDARY_GR',
+          target: `secondary_gr (${sourceFile})`,
+          detail: `Upload ${records.length} Secondary Finish Product GR rows (${totalCutRagKg.toLocaleString(
+            'id-ID'
+          )} kg Cut Rag consumed)`,
+        },
+        ...prev.auditLogs,
+      ],
+    }));
+  };
+
+  const clearSecondaryGrRecords = () => {
+    if (state.currentUser?.role === 'VIEWER') return;
+    setState((prev) => ({
+      ...prev,
+      secondaryGrRecords: [],
+    }));
+  };
+
+  const uploadNtmLotMappings = (records: NtmLotMapping[], sourceFile: string) => {
+    if (state.currentUser?.role === 'VIEWER') return;
+    const actor = state.currentUser?.username ?? 'admin';
+    const timestamp = formatNowTimestamp();
+    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    setState((prev) => ({
+      ...prev,
+      ntmLotMappings: records,
+      auditLogs: [
+        {
+          id: nextAuditId,
+          time: timestamp,
+          user: actor,
+          action: 'UPLOAD_NTM_LOTS',
+          target: `ntm_lots (${sourceFile})`,
+          detail: `Upload ${records.length} NTM WMS Lot <-> Original Lot rows`,
+        },
+        ...prev.auditLogs,
+      ],
+    }));
+  };
+
+  const applyNtmAjuMappings = (
+    lookups: NtmAjuLookupRow[],
+    sourceFile: string
+  ): { matchedCount: number; insertedCount: number } => {
+    if (state.currentUser?.role === 'VIEWER') {
+      return { matchedCount: 0, insertedCount: 0 };
+    }
+    const result = mergeNtmLotWithAju(state.ntmLotMappings, lookups, sourceFile);
+    const actor = state.currentUser?.username ?? 'admin';
+    const timestamp = formatNowTimestamp();
+    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    setState((prev) => {
+      const mergedLive = mergeNtmLotWithAju(prev.ntmLotMappings, lookups, sourceFile);
+      return {
+        ...prev,
+        ntmLotMappings: mergedLive.merged,
+        auditLogs: [
+          {
+            id: nextAuditId,
+            time: timestamp,
+            user: actor,
+            action: 'MAP_NTM_AJU',
+            target: `ntm_aju_map (${sourceFile})`,
+            detail: `Mapped No. AJU to NTM lots: ${mergedLive.matchedCount} matched, ${mergedLive.insertedCount} appended`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
+    return { matchedCount: result.matchedCount, insertedCount: result.insertedCount };
+  };
+
+  const assignNtmLotAju = (lotId: string, ajuNo: string, poNo?: string) => {
+    if (state.currentUser?.role === 'VIEWER') return;
+    const cleanAju = ajuNo.trim();
+    const cleanPo = poNo?.trim() || undefined;
+    setState((prev) => ({
+      ...prev,
+      ntmLotMappings: prev.ntmLotMappings.map((l) => {
+        if (l.id !== lotId) return l;
+        return {
+          ...l,
+          ajuNo: cleanAju,
+          poNo: cleanPo ?? l.poNo,
+          status: computeLotMappingStatus(l.wmsLot, l.originalLot, cleanAju),
+        };
+      }),
+    }));
+  };
+
+  const resetDefaultNtmLots = () => {
+    if (state.currentUser?.role === 'VIEWER') return;
+    uploadNtmLotMappings(INITIAL_NTM_LOT_MAPPINGS, 'ntm_1cycle_wms_original_aju.xlsx');
+  };
+
+  const clearNtmLots = () => {
+    if (state.currentUser?.role === 'VIEWER') return;
+    setState((prev) => ({
+      ...prev,
+      ntmLotMappings: [],
+    }));
+  };
+
+  const uploadNtmConversionRules = (rules: NtmConversionRule[], sourceFile: string) => {
+    if (state.currentUser?.role === 'VIEWER') return;
+    const actor = state.currentUser?.username ?? 'admin';
+    const timestamp = formatNowTimestamp();
+    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    setState((prev) => ({
+      ...prev,
+      ntmConversionRules: rules,
+      auditLogs: [
+        {
+          id: nextAuditId,
+          time: timestamp,
+          user: actor,
+          action: 'UPLOAD_NTM_CONVERSION',
+          target: `ntm_conversion (${sourceFile})`,
+          detail: `Upload ${rules.length} NTM Waste (KG) <-> Material Asal conversion rules`,
+        },
+        ...prev.auditLogs,
+      ],
+    }));
+  };
+
+  const resetDefaultNtmConversionRules = () => {
+    if (state.currentUser?.role === 'VIEWER') return;
+    uploadNtmConversionRules(INITIAL_NTM_CONVERSION_RULES, 'ntm_conversion_default.xlsx');
+  };
+
+  const uploadNtmWasteRecords = (records: NtmWasteRecord[], sourceFile: string) => {
+    if (state.currentUser?.role === 'VIEWER') return;
+    const actor = state.currentUser?.username ?? 'admin';
+    const timestamp = formatNowTimestamp();
+    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const totalKg = records.reduce((acc, r) => acc + r.wasteKg, 0);
+    setState((prev) => ({
+      ...prev,
+      ntmWasteRecords: records,
+      auditLogs: [
+        {
+          id: nextAuditId,
+          time: timestamp,
+          user: actor,
+          action: 'UPLOAD_NTM_WASTE',
+          target: `ntm_waste (${sourceFile})`,
+          detail: `Upload ${records.length} Secondary NTM waste rows (${totalKg.toLocaleString('id-ID')} kg)`,
+        },
+        ...prev.auditLogs,
+      ],
+    }));
+  };
+
+  const loadDefaultNtmWasteRecords = () => {
+    if (state.currentUser?.role === 'VIEWER') return;
+    uploadNtmWasteRecords(INITIAL_NTM_WASTE_RECORDS, 'ntm_secondary_waste_1cycle.xlsx');
+  };
+
+  const clearNtmWasteRecords = () => {
+    if (state.currentUser?.role === 'VIEWER') return;
+    setState((prev) => ({
+      ...prev,
+      ntmWasteRecords: [],
+    }));
+  };
+
   return (
     <WmsContext.Provider
       value={{
@@ -3022,14 +3782,17 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         setTheme,
         t,
         login,
+        setWorkspace,
         logout,
         recordTransaction,
         recordStockIn,
         bulkRecordProductionStockIn,
+        bulkRecordMesGiFrom7100,
         bulkRecordReclaimStockIn,
         bulkDispatchReclaimTo7100,
         bulkRecordDustStockIn,
         bulkStockOutDustCartons,
+        toggleBlockStockStatus,
         reverseTransaction,
         submitRevisionRequest,
         reviewRevisionRequest,
@@ -3050,6 +3813,21 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         uploadWasteBoms,
         resetDefaultWasteBoms,
         clearWasteBoms,
+        uploadSecondaryBoms,
+        resetDefaultSecondaryBoms,
+        clearSecondaryBoms,
+        uploadSecondaryGrRecords,
+        clearSecondaryGrRecords,
+        uploadNtmLotMappings,
+        applyNtmAjuMappings,
+        assignNtmLotAju,
+        resetDefaultNtmLots,
+        clearNtmLots,
+        uploadNtmConversionRules,
+        resetDefaultNtmConversionRules,
+        uploadNtmWasteRecords,
+        loadDefaultNtmWasteRecords,
+        clearNtmWasteRecords,
       }}
     >
       {children}

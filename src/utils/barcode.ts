@@ -39,6 +39,7 @@ export const SLOC_LABELS: Record<StorageLocationCode, string> = {
   CHAMBER_5: 'Chamber 5',
   CHAMBER_6: 'Chamber 6',
   '8000': 'Gudang Besar (8000)',
+  '8100': 'Gudang Dust/Scrap (8100)',
   '7100': 'Shop Floor (7100)',
 };
 
@@ -72,6 +73,7 @@ export interface SlocBalanceSummary {
   chambers: Record<ChamberCode, number>;
   chambersTotal: number;
   warehouse8000: number;
+  warehouse8100: number;
   shopFloor7100: number;
   totalWarehouse: number;
 }
@@ -318,13 +320,18 @@ export function computeCropYearBalances(
     .sort((a, b) => a.cropYear.localeCompare(b.cropYear, undefined, { numeric: true }));
 }
 
-function normalizeAnySloc(
+export function isDustCategoryItem(item?: StockItem | null): boolean {
+  if (!item) return false;
+  return item.category.trim().toUpperCase() === 'DUST';
+}
+
+export function normalizeAnySloc(
   loc: string | undefined,
   fallback: StorageLocationCode
 ): StorageLocationCode {
   if (!loc) return fallback;
   const trimmed = loc.trim();
-  if (trimmed === '8000' || trimmed === '7100') return trimmed;
+  if (trimmed === '8000' || trimmed === '8100' || trimmed === '7100') return trimmed;
   const upper = trimmed.toUpperCase().replace(/\s+/g, '_');
   if ((CHAMBER_CODES as string[]).includes(upper)) {
     return upper as ChamberCode;
@@ -337,7 +344,8 @@ function normalizeAnySloc(
 export function computeSlocBalances(
   transactions: StockTransaction[],
   itemCode: string,
-  currentItemStock?: number
+  currentItemStock?: number,
+  defaultWarehouse?: '8000' | '8100'
 ): SlocBalanceSummary {
   const balances: Record<StorageLocationCode, number> = {
     CHAMBER_1: 0,
@@ -347,6 +355,7 @@ export function computeSlocBalances(
     CHAMBER_5: 0,
     CHAMBER_6: 0,
     '8000': 0,
+    '8100': 0,
     '7100': 0,
   };
 
@@ -358,9 +367,15 @@ export function computeSlocBalances(
       return cmp !== 0 ? cmp : a.id - b.id;
     });
 
+  const inferredWarehouse: '8000' | '8100' =
+    defaultWarehouse ??
+    (itemTxs.some((tx) => tx.toLocation === '8100' || tx.fromLocation === '8100')
+      ? '8100'
+      : '8000');
+
   for (const tx of itemTxs) {
     if (tx.type === 'STOCK_IN') {
-      const dest = normalizeAnySloc(tx.toLocation, 'CHAMBER_1');
+      const dest = normalizeAnySloc(tx.toLocation, inferredWarehouse === '8100' ? '8100' : 'CHAMBER_1');
       balances[dest] = Number((balances[dest] + tx.qtyDelta).toFixed(2));
     } else if (tx.type === 'TRANSFER_WAREHOUSE') {
       const qty = Math.abs(tx.transferQty ?? tx.qtyDelta);
@@ -374,16 +389,25 @@ export function computeSlocBalances(
       const to = normalizeAnySloc(tx.toLocation, '7100');
       balances[from] = Number((balances[from] - qty).toFixed(2));
       balances[to] = Number((balances[to] + qty).toFixed(2));
+    } else if (tx.type === 'GOODS_ISSUE_MES') {
+      const qty = Math.abs(tx.transferQty ?? tx.qtyDelta);
+      const from = normalizeAnySloc(tx.fromLocation, '7100');
+      balances[from] = Number(Math.max(0, balances[from] - qty).toFixed(2));
     } else if (tx.type === 'ADJUST_ADD') {
-      const qty = Math.abs(tx.qtyDelta);
-      const to = normalizeAnySloc(tx.toLocation, '8000');
-      balances[to] = Number((balances[to] + qty).toFixed(2));
-      if (tx.fromLocation === '7100') {
-        balances['7100'] = Number(Math.max(0, balances['7100'] - qty).toFixed(2));
+      if (tx.toLocation === '7100' && tx.qtyDelta === 0) {
+        const restoreQty = Math.abs(tx.transferQty ?? 0);
+        balances['7100'] = Number((balances['7100'] + restoreQty).toFixed(2));
+      } else {
+        const qty = Math.abs(tx.qtyDelta);
+        const to = normalizeAnySloc(tx.toLocation, inferredWarehouse);
+        balances[to] = Number((balances[to] + qty).toFixed(2));
+        if (tx.fromLocation === '7100') {
+          balances['7100'] = Number(Math.max(0, balances['7100'] - qty).toFixed(2));
+        }
       }
     } else if (tx.type === 'STOCK_OUT' || tx.type === 'ADJUST_SUB') {
       const qty = Math.abs(tx.qtyDelta);
-      const from = normalizeAnySloc(tx.fromLocation, '8000');
+      const from = normalizeAnySloc(tx.fromLocation, inferredWarehouse);
       balances[from] = Number((balances[from] - qty).toFixed(2));
     }
   }
@@ -396,10 +420,11 @@ export function computeSlocBalances(
       balances.CHAMBER_4 +
       balances.CHAMBER_5 +
       balances.CHAMBER_6 +
-      balances['8000'];
+      balances['8000'] +
+      balances['8100'];
     const diff = Number((currentItemStock - trackedWarehouse).toFixed(2));
     if (Math.abs(diff) > 0.001) {
-      balances['8000'] = Number((balances['8000'] + diff).toFixed(2));
+      balances[inferredWarehouse] = Number((balances[inferredWarehouse] + diff).toFixed(2));
     }
   }
 
@@ -422,14 +447,16 @@ export function computeSlocBalances(
     ).toFixed(2)
   );
   const warehouse8000 = balances['8000'];
+  const warehouse8100 = balances['8100'];
   const shopFloor7100 = balances['7100'];
 
   return {
     chambers,
     chambersTotal,
     warehouse8000,
+    warehouse8100,
     shopFloor7100,
-    totalWarehouse: Number((chambersTotal + warehouse8000).toFixed(2)),
+    totalWarehouse: Number((chambersTotal + warehouse8000 + warehouse8100).toFixed(2)),
   };
 }
 

@@ -24,7 +24,15 @@ interface AppShellProps {
 }
 
 export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
-  const { currentUser, logout, t, canViewPage, revisionRequests } = useWms();
+  const {
+    currentUser,
+    activeWorkspace,
+    setWorkspace,
+    logout,
+    t,
+    canViewPage,
+    revisionRequests,
+  } = useWms();
 
   const navSection: PageId =
     activePage === 'detail'
@@ -111,15 +119,50 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
             </div>
             <div className="flex flex-col">
               <h1 className="font-headline text-title-md text-light-inverse-on-surface whitespace-nowrap">
-                {t.common.brandTitle}
+                {activeWorkspace === 'SECONDARY'
+                  ? t.common.brandTitleSecondary
+                  : t.common.brandTitle}
               </h1>
               <p className="font-label text-label-sm text-light-outline-variant truncate max-w-xs sm:max-w-md">
-                {t.common.brandSubtitle}
+                {activeWorkspace === 'SECONDARY'
+                  ? t.common.brandSubtitleSecondary
+                  : t.common.brandSubtitle}
               </p>
             </div>
           </button>
 
           <div className="flex flex-wrap items-center gap-gutter-sm">
+            <div
+              role="group"
+              aria-label={t.login.workspaceLabel}
+              className="inline-flex items-center rounded-DEFAULT bg-light-surface-container-highest/10 border border-light-outline/25 p-0.5 shrink-0"
+            >
+              <button
+                type="button"
+                onClick={() => setWorkspace('PRIMARY')}
+                aria-pressed={activeWorkspace === 'PRIMARY'}
+                className={`px-2.5 py-1 rounded-sm font-mono text-label-sm whitespace-nowrap transition-colors duration-state-change ${
+                  activeWorkspace === 'PRIMARY'
+                    ? 'bg-light-primary text-light-on-primary'
+                    : 'text-light-outline-variant hover:text-light-inverse-on-surface'
+                }`}
+              >
+                {t.common.workspacePrimaryShort}
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkspace('SECONDARY')}
+                aria-pressed={activeWorkspace === 'SECONDARY'}
+                className={`px-2.5 py-1 rounded-sm font-mono text-label-sm whitespace-nowrap transition-colors duration-state-change ${
+                  activeWorkspace === 'SECONDARY'
+                    ? 'bg-light-secondary text-light-on-primary'
+                    : 'text-light-outline-variant hover:text-light-inverse-on-surface'
+                }`}
+              >
+                {t.common.workspaceSecondaryShort}
+              </button>
+            </div>
+
             <ThemeSwitcher variant="header" />
             <LanguageSwitcher variant="header" />
 

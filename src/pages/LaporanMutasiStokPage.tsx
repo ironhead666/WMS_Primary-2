@@ -9,10 +9,12 @@ import {
   FileEdit,
   FileSpreadsheet,
   GitBranch,
+  Layers,
   Lock,
   PackageCheck,
   PackageMinus,
   PackagePlus,
+  ShieldAlert,
   ShieldCheck,
   Undo2,
   Warehouse,
@@ -22,9 +24,11 @@ import { useWms } from '../context/WmsContext';
 import { PageId } from '../types/wms';
 import {
   computeCropYearBalances,
+  computeSlocBalances,
   computeStockStatus,
   exportToCsv,
   formatSlocLabel,
+  isDustCategoryItem,
   resolveTxCropYear,
 } from '../utils/barcode';
 import {
@@ -139,7 +143,10 @@ export function LaporanMutasiStokPage({
         (tx.gradeCode ?? '').toLowerCase().includes(q) ||
         cy.toLowerCase().includes(q) ||
         (tx.poNo ?? '').toLowerCase().includes(q) ||
+        (tx.blNo ?? '').toLowerCase().includes(q) ||
         (tx.ajuNo ?? '').toLowerCase().includes(q) ||
+        (tx.tmDocNo ?? '').toLowerCase().includes(q) ||
+        (tx.docRef ?? '').toLowerCase().includes(q) ||
         (tx.fromLocation ?? '').toLowerCase().includes(q) ||
         (tx.toLocation ?? '').toLowerCase().includes(q) ||
         formatSlocLabel(tx.fromLocation).toLowerCase().includes(q) ||
@@ -196,9 +203,17 @@ export function LaporanMutasiStokPage({
       Grade: tx.gradeCode ?? '-',
       Crop_Year: resolveTxCropYear(tx, references) || '-',
       PO_No: tx.poNo ?? '-',
+      BL_No: tx.blNo ?? '-',
       AJU_Reg_No: tx.ajuNo ?? '-',
+      Chamber_Start: tx.chamberStartDate ?? '-',
+      Chamber_End: tx.chamberEndDate ?? '-',
+      Block_Status: tx.blockStatus ?? '-',
+      TM_Doc_No: tx.tmDocNo ?? '-',
       Outflow_Purpose: tx.outflowPurpose ?? '-',
       Doc_Ref: tx.docRef ?? '-',
+      Fumigation_Start: tx.fumigationStartDate ?? '-',
+      Fumigation_End: tx.fumigationEndDate ?? '-',
+      Stuffing_Date: tx.stuffingDate ?? '-',
       Operator: tx.operator,
       Notes: tx.reversed ? `${tx.note} [${t.laporan.reversedTag}]` : tx.note,
     }));
@@ -220,6 +235,9 @@ export function LaporanMutasiStokPage({
       ID: tx.id,
       Timestamp: tx.time,
       To_Location: tx.toLocation ? formatSlocLabel(tx.toLocation) : 'Chamber 1',
+      Chamber_Start: tx.chamberStartDate ?? '-',
+      Chamber_End: tx.chamberEndDate ?? '-',
+      Block_Status: tx.blockStatus ?? '-',
       Item_Code: tx.itemCode,
       Item_Name: tx.itemName,
       Batch_No: tx.batchNo ?? '-',
@@ -228,6 +246,7 @@ export function LaporanMutasiStokPage({
       Crop_Year: resolveTxCropYear(tx, references) || '-',
       Qty_In_Kg: tx.qtyDelta,
       PO_No: tx.poNo ?? '-',
+      BL_No: tx.blNo ?? '-',
       AJU_Reg_No: tx.ajuNo ?? '-',
       Operator: tx.operator,
       Notes: tx.note,
@@ -298,6 +317,9 @@ export function LaporanMutasiStokPage({
       Item_Code: tx.itemCode,
       Item_Name: tx.itemName,
       Qty_Out_Kg: Math.abs(tx.qtyDelta),
+      Fumigation_Start: tx.fumigationStartDate ?? '-',
+      Fumigation_End: tx.fumigationEndDate ?? '-',
+      Stuffing_Date: tx.stuffingDate ?? '-',
       Barcode: tx.barcode,
       Batch_No: tx.batchNo ?? '-',
       Operator: tx.operator,
@@ -308,6 +330,91 @@ export function LaporanMutasiStokPage({
   const totalSalesDisposeKg = useMemo(
     () => salesDisposeMonthTxs.reduce((s, tx) => s + Math.abs(tx.qtyDelta), 0),
     [salesDisposeMonthTxs]
+  );
+
+  const wip7100ReportRows = useMemo(() => {
+    const rows: Record<string, string | number>[] = [];
+    for (const item of items) {
+      const bal = computeSlocBalances(
+        transactions,
+        item.code,
+        item.stock,
+        isDustCategoryItem(item) ? '8100' : '8000'
+      );
+      const movedIn7100 = transactions
+        .filter(
+          (tx) =>
+            !tx.reversed &&
+            tx.itemCode === item.code &&
+            tx.type === 'MOVE_TO_PRODUCTION'
+        )
+        .reduce((s, tx) => s + (tx.transferQty ?? Math.abs(tx.qtyDelta)), 0);
+      const giMesConsumed = transactions
+        .filter(
+          (tx) =>
+            !tx.reversed &&
+            tx.itemCode === item.code &&
+            tx.type === 'GOODS_ISSUE_MES'
+        )
+        .reduce((s, tx) => s + (tx.transferQty ?? Math.abs(tx.qtyDelta)), 0);
+      if (movedIn7100 > 0 || giMesConsumed > 0 || bal.shopFloor7100 > 0) {
+        rows.push({
+          Item_Code: item.code,
+          Item_Name: item.name,
+          Category: item.category,
+          Masuk_7100_Kg: Number(movedIn7100.toFixed(2)),
+          GI_MES_Consumed_Kg: Number(giMesConsumed.toFixed(2)),
+          Sisa_Qty_7100_Kg: Number(bal.shopFloor7100.toFixed(2)),
+        });
+      }
+    }
+    return rows;
+  }, [items, transactions]);
+
+  const totalWip7100Kg = useMemo(
+    () =>
+      wip7100ReportRows.reduce(
+        (s, r) => s + Number(r.Sisa_Qty_7100_Kg || 0),
+        0
+      ),
+    [wip7100ReportRows]
+  );
+
+  const blockStockReportRows = useMemo(() => {
+    return transactions
+      .filter((tx) => !tx.reversed && (tx.isBlockStock || tx.blockStatus))
+      .map((tx) => ({
+        ID: tx.id,
+        Timestamp: tx.time,
+        Block_Status: tx.blockStatus ?? 'BLOCKED',
+        TM_Doc_No: tx.tmDocNo ?? '-',
+        Item_Code: tx.itemCode,
+        Item_Name: tx.itemName,
+        Location: tx.toLocation
+          ? formatSlocLabel(tx.toLocation)
+          : tx.fromLocation
+          ? formatSlocLabel(tx.fromLocation)
+          : '-',
+        Qty_Kg:
+          tx.type === 'TRANSFER_WAREHOUSE'
+            ? tx.transferQty ?? 0
+            : Math.abs(tx.qtyDelta),
+        PO_No: tx.poNo ?? '-',
+        BL_No: tx.blNo ?? '-',
+        AJU_Reg_No: tx.ajuNo ?? '-',
+        Chamber_Start: tx.chamberStartDate ?? '-',
+        Chamber_End: tx.chamberEndDate ?? '-',
+        Operator: tx.operator,
+        Notes: tx.note,
+      }));
+  }, [transactions]);
+
+  const totalBlockStockKg = useMemo(
+    () =>
+      blockStockReportRows
+        .filter((r) => r.Block_Status === 'BLOCKED')
+        .reduce((s, r) => s + Number(r.Qty_Kg || 0), 0),
+    [blockStockReportRows]
   );
 
   const fifoResult = useMemo(
@@ -324,6 +431,20 @@ export function LaporanMutasiStokPage({
       ),
     [transactions, wasteRecords, references, grades, items, wasteBoms, activeMonth, bomHierarchy]
   );
+
+  const fifoQuotaReportRows = useMemo(() => {
+    return fifoResult.fifoQuotas.map((q) => ({
+      Item_Code: q.itemCode,
+      Item_Name: q.itemName,
+      Lot_Count: q.lotCount,
+      Available_Quota_Kg: q.availableQuotaKg,
+      Consumed_Waste_Kg: q.consumedWasteKg,
+      Remaining_Quota_Kg: q.remainingQuotaKg,
+      Over_Quota_Kg: q.overQuotaKg,
+      Utilization_Pct: q.utilizationPct,
+      Quota_Status: q.status,
+    }));
+  }, [fifoResult.fifoQuotas]);
 
   const traceReportRows = useMemo(() => {
     const rows: Record<string, string | number>[] = [];
@@ -457,9 +578,17 @@ export function LaporanMutasiStokPage({
       'Grade',
       'Crop_Year',
       'PO_No',
+      'BL_No',
       'AJU_Reg_No',
+      'Chamber_Start',
+      'Chamber_End',
+      'Block_Status',
+      'TM_Doc_No',
       'Outflow_Purpose',
       'Doc_Ref',
+      'Fumigation_Start',
+      'Fumigation_End',
+      'Stuffing_Date',
       'Operator',
       'Notes',
     ];
@@ -482,6 +611,8 @@ export function LaporanMutasiStokPage({
         name: 'Kapasitas_Chamber_1_6',
         rows: chamberReport.summaryRows as unknown as Record<string, string | number>[],
       },
+      { name: 'Warehouse_List_7100', rows: wip7100ReportRows },
+      { name: 'Block_Stock_TM', rows: blockStockReportRows },
       { name: 'Mutasi_Stok', rows: mutasiReportRows },
       { name: `Inbound_${activeMonth}`, rows: inboundReportRows },
       { name: `Move_Prod_${activeMonth}`, rows: prodReportRows },
@@ -490,6 +621,10 @@ export function LaporanMutasiStokPage({
     if (canTrace) {
       sheets.push({ name: `Waste_FIFO_${activeMonth}`, rows: traceReportRows });
       sheets.push({ name: `FIFO_Lots_${activeMonth}`, rows: fifoLotRows });
+      sheets.push({
+        name: `Kuota_Stock_FIFO_${activeMonth}`,
+        rows: fifoQuotaReportRows,
+      });
     }
     sheets.push({ name: 'Audit_Trail', rows: auditReportRows });
     if (isAdmin && wasteBoms.length > 0) {
@@ -1055,6 +1190,202 @@ export function LaporanMutasiStokPage({
               )}
             </div>
           </article>
+
+          <article className="p-gutter-md flex flex-col justify-between gap-gutter-sm border-t border-light-outline-variant xl:border-r">
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="flex items-center gap-gutter-xs min-w-0">
+                  <Layers className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
+                  <h4 className="font-label text-label-lg text-light-on-surface truncate">
+                    {t.laporan.repWip7100Title}
+                  </h4>
+                </div>
+                <span className="font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap shrink-0">
+                  {t.laporan.rowsKgBadge(
+                    wip7100ReportRows.length,
+                    totalWip7100Kg.toLocaleString('id-ID')
+                  )}
+                </span>
+              </div>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.laporan.repWip7100Desc}
+              </p>
+            </div>
+            <div className="flex items-center gap-gutter-xs pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadWorkbook(`warehouse_list_7100_${activeMonth}.xlsx`, [
+                    { name: 'Warehouse_List_7100', rows: wip7100ReportRows },
+                  ])
+                }
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.laporan.btnExcel}</span>
+              </button>
+              {!isViewer && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    toCsvFromObjects(
+                      `warehouse_list_7100_${activeMonth}.csv`,
+                      Object.keys(
+                        wip7100ReportRows[0] ?? {
+                          Item_Code: '',
+                          Item_Name: '',
+                          Category: '',
+                          Masuk_7100_Kg: '',
+                          GI_MES_Consumed_Kg: '',
+                          Sisa_Qty_7100_Kg: '',
+                        }
+                      ),
+                      wip7100ReportRows
+                    )
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t.laporan.btnCsv}</span>
+                </button>
+              )}
+            </div>
+          </article>
+
+          <article className="p-gutter-md flex flex-col justify-between gap-gutter-sm border-t border-light-outline-variant md:border-r xl:border-r">
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="flex items-center gap-gutter-xs min-w-0">
+                  <ShieldAlert className="w-4 h-4 text-warning shrink-0" aria-hidden="true" />
+                  <h4 className="font-label text-label-lg text-light-on-surface truncate">
+                    {t.laporan.repBlockStockTitle}
+                  </h4>
+                </div>
+                <span className="font-mono text-label-sm text-warning tabular-nums whitespace-nowrap shrink-0">
+                  {t.laporan.rowsKgBadge(
+                    blockStockReportRows.length,
+                    totalBlockStockKg.toLocaleString('id-ID')
+                  )}
+                </span>
+              </div>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.laporan.repBlockStockDesc}
+              </p>
+            </div>
+            <div className="flex items-center gap-gutter-xs pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadWorkbook(`block_stock_tm_${activeMonth}.xlsx`, [
+                    { name: 'Block_Stock_TM', rows: blockStockReportRows },
+                  ])
+                }
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.laporan.btnExcel}</span>
+              </button>
+              {!isViewer && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    toCsvFromObjects(
+                      `block_stock_tm_${activeMonth}.csv`,
+                      Object.keys(
+                        blockStockReportRows[0] ?? {
+                          ID: '',
+                          Timestamp: '',
+                          Block_Status: '',
+                          TM_Doc_No: '',
+                          Item_Code: '',
+                          Item_Name: '',
+                          Location: '',
+                          Qty_Kg: '',
+                          PO_No: '',
+                          BL_No: '',
+                          AJU_Reg_No: '',
+                        }
+                      ),
+                      blockStockReportRows
+                    )
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t.laporan.btnCsv}</span>
+                </button>
+              )}
+            </div>
+          </article>
+
+          {canTrace && (
+            <article className="p-gutter-md flex flex-col justify-between gap-gutter-sm border-t border-light-outline-variant">
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-baseline justify-between gap-2">
+                  <div className="flex items-center gap-gutter-xs min-w-0">
+                    <GitBranch className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
+                    <h4 className="font-label text-label-lg text-light-on-surface truncate">
+                      {t.laporan.repFifoQuotaTitle}
+                    </h4>
+                  </div>
+                  <span className="font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap shrink-0">
+                    {t.laporan.rowsKgBadge(
+                      fifoQuotaReportRows.length,
+                      fifoResult.quotaTotals.availableQuotaKg.toLocaleString('id-ID')
+                    )}
+                  </span>
+                </div>
+                <p className="font-body text-body-md text-light-on-surface-variant">
+                  {t.laporan.repFifoQuotaDesc}
+                </p>
+              </div>
+              <div className="flex items-center gap-gutter-xs pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadWorkbook(`kuota_stock_fifo_${activeMonth}.xlsx`, [
+                      {
+                        name: `Kuota_Stock_FIFO_${activeMonth}`,
+                        rows: fifoQuotaReportRows,
+                      },
+                    ])
+                  }
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t.laporan.btnExcel}</span>
+                </button>
+                {!isViewer && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      toCsvFromObjects(
+                        `kuota_stock_fifo_${activeMonth}.csv`,
+                        Object.keys(
+                          fifoQuotaReportRows[0] ?? {
+                            Item_Code: '',
+                            Item_Name: '',
+                            Lot_Count: '',
+                            Available_Quota_Kg: '',
+                            Consumed_Waste_Kg: '',
+                            Remaining_Quota_Kg: '',
+                            Over_Quota_Kg: '',
+                            Utilization_Pct: '',
+                            Quota_Status: '',
+                          }
+                        ),
+                        fifoQuotaReportRows
+                      )
+                    }
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t.laporan.btnCsv}</span>
+                  </button>
+                )}
+              </div>
+            </article>
+          )}
         </div>
       </section>
 
@@ -1078,6 +1409,7 @@ export function LaporanMutasiStokPage({
               <option value="TRANSFER_WAREHOUSE">TRANSFER_WAREHOUSE</option>
               <option value="STOCK_OUT">STOCK_OUT</option>
               <option value="MOVE_TO_PRODUCTION">MOVE_TO_PRODUCTION</option>
+              <option value="GOODS_ISSUE_MES">GOODS_ISSUE_MES</option>
               <option value="ADJUST_ADD">ADJUST_ADD</option>
               <option value="ADJUST_SUB">ADJUST_SUB</option>
             </select>
@@ -1194,6 +1526,8 @@ export function LaporanMutasiStokPage({
                       <td className="px-3 py-2.5 font-mono text-mono-sm tabular-nums text-right">
                         {tx.type === 'TRANSFER_WAREHOUSE' && tx.transferQty
                           ? `⇄ ${tx.transferQty.toLocaleString('id-ID')}`
+                          : tx.type === 'GOODS_ISSUE_MES'
+                          ? `-${(tx.transferQty ?? Math.abs(tx.qtyDelta)).toLocaleString('id-ID')}`
                           : tx.qtyDelta > 0
                           ? `+${tx.qtyDelta.toLocaleString('id-ID')}`
                           : tx.qtyDelta.toLocaleString('id-ID')}
@@ -1241,9 +1575,49 @@ export function LaporanMutasiStokPage({
                           {tx.note}
                           {tx.reversed ? ` [${t.laporan.reversedTag}]` : ''}
                         </div>
-                        {(tx.poNo || tx.ajuNo) && (
+                        {(tx.poNo || tx.blNo || tx.ajuNo || tx.tmDocNo) && (
                           <div className="font-mono text-label-sm text-light-primary mt-0.5">
-                            {[tx.poNo, tx.ajuNo].filter(Boolean).join(' · ')}
+                            {[
+                              tx.poNo,
+                              tx.blNo ? `BL: ${tx.blNo}` : undefined,
+                              tx.ajuNo,
+                              tx.tmDocNo ? `TM: ${tx.tmDocNo}` : undefined,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        )}
+                        {tx.blockStatus && (
+                          <div
+                            className={`font-mono text-label-sm mt-0.5 ${
+                              tx.blockStatus === 'BLOCKED'
+                                ? 'text-error'
+                                : 'text-success'
+                            }`}
+                          >
+                            Block: {tx.blockStatus}
+                          </div>
+                        )}
+                        {(tx.chamberStartDate || tx.chamberEndDate) && (
+                          <div className="font-mono text-label-sm text-light-on-surface-variant mt-0.5">
+                            Chamber: {tx.chamberStartDate || '-'} →{' '}
+                            {tx.chamberEndDate || '-'}
+                          </div>
+                        )}
+                        {(tx.fumigationStartDate ||
+                          tx.fumigationEndDate ||
+                          tx.stuffingDate) && (
+                          <div className="font-mono text-label-sm text-warning mt-0.5">
+                            {[
+                              tx.fumigationStartDate || tx.fumigationEndDate
+                                ? `Fumigasi: ${tx.fumigationStartDate || '-'}→${tx.fumigationEndDate || '-'}`
+                                : undefined,
+                              tx.stuffingDate
+                                ? `Stuffing: ${tx.stuffingDate}`
+                                : undefined,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
                           </div>
                         )}
                         {(tx.outflowPurpose || tx.docRef) && (

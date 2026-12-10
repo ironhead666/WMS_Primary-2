@@ -48,6 +48,13 @@ export function TransactionTypeBadge({ type }: { type: TransactionType }) {
       </span>
     );
   }
+  if (type === 'GOODS_ISSUE_MES') {
+    return (
+      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-200 font-label text-label-sm whitespace-nowrap">
+        {type}
+      </span>
+    );
+  }
   if (type === 'TRANSFER_WAREHOUSE') {
     return (
       <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-light-primary/10 text-light-primary border border-light-primary/20 font-label text-label-sm whitespace-nowrap">

@@ -40,16 +40,17 @@ export type ChamberCode =
   | 'CHAMBER_5'
   | 'CHAMBER_6';
 
-export type StorageLocationCode = ChamberCode | '8000' | '7100';
+export type StorageLocationCode = ChamberCode | '8000' | '8100' | '7100';
 
-export type SlocFilterKey = 'ALL' | 'CHAMBERS_ALL' | ChamberCode | '8000';
+export type SlocFilterKey = 'ALL' | 'CHAMBERS_ALL' | ChamberCode | '8000' | '8100' | '7100';
 
-export type SaldoViewMode = 'summary' | 'matrix';
+export type SaldoViewMode = 'summary' | 'matrix' | 'wip-7100';
 
 export type GuiTheme = 'light' | 'dark' | 'industrial';
 
 export type TransactionType =
   | 'MOVE_TO_PRODUCTION'
+  | 'GOODS_ISSUE_MES'
   | 'TRANSFER_WAREHOUSE'
   | 'STOCK_IN'
   | 'STOCK_OUT'
@@ -103,7 +104,12 @@ export interface DustMetadata {
   materialType?: string;
   packingDate?: string;
   bestBeforeDate?: string;
+  startDate?: string;
+  endDate?: string;
+  isActualPeriod?: boolean;
 }
+
+export type ProcessStage = 'PRIMARY' | 'SECONDARY';
 
 export interface StockTransaction {
   id: number;
@@ -124,7 +130,23 @@ export interface StockTransaction {
   gradeCode?: string;
   cropYear?: string;
   poNo?: string;
+  blNo?: string;
   ajuNo?: string;
+  ppgNo?: string;
+  sapProcess?: string;
+  machineGroup?: string;
+  matGroupDesc?: string;
+  processStage?: ProcessStage;
+  chamberStartDate?: string;
+  chamberEndDate?: string;
+  fumigationStartDate?: string;
+  fumigationEndDate?: string;
+  stuffingDate?: string;
+  actualPeriodStart?: string;
+  actualPeriodEnd?: string;
+  isBlockStock?: boolean;
+  blockStatus?: 'BLOCKED' | 'RELEASED';
+  tmDocNo?: string;
   operator: string;
   note: string;
   reversed?: boolean;
@@ -151,7 +173,12 @@ export interface AlertSettings {
   blockCriticalStockOut: boolean;
 }
 
-export type SemiProductCategory = 'CUTRAG PRODUKSI' | 'DIET' | 'TOAST';
+export type SemiProductCategory =
+  | 'CUTRAG PRODUKSI'
+  | 'DIET'
+  | 'TOAST'
+  | 'MIX TOB'
+  | 'CASING FLAVOR';
 
 export interface BulkProductionStockInRow {
   sapCode: string;
@@ -160,10 +187,27 @@ export interface BulkProductionStockInRow {
   lotId: string;
   qty: number;
   category: SemiProductCategory;
+  sourceSystem?: 'MES' | 'SAP';
+  destinationLocation?: StorageLocationCode | '7910';
+  chamberStartDate?: string;
+  chamberEndDate?: string;
   workOrder?: string;
   workDate?: string;
   worker?: string;
   operationId?: string;
+  plant?: string;
+  prodProcess?: string;
+  prodProcessDesc?: string;
+  machineGroup?: string;
+  materialGroup?: string;
+  matGroupDesc?: string;
+  ppgNo?: string;
+  sapStorageLocation?: string;
+  orderEndDate?: string;
+  postingDate?: string;
+  sapStatus?: string;
+  trialProduct?: string;
+  processStage?: ProcessStage;
 }
 
 export interface BulkReclaimStockInRow {
@@ -209,6 +253,20 @@ export interface BulkDustStockInRow {
   packingDate: string;
   bestBeforeDate?: string;
   location?: string;
+  startDate?: string;
+  endDate?: string;
+  isActualPeriod?: boolean;
+}
+
+export interface BulkMesGiRow {
+  workOrder: string;
+  sapCode: string;
+  itemName: string;
+  qty: number;
+  giDate: string;
+  lotId?: string;
+  batchNo?: string;
+  note?: string;
 }
 
 export interface DustStockOutCarton {
@@ -233,6 +291,11 @@ export interface WasteRecord {
   cropYearRef?: string;
   poRef?: string;
   ajuRef?: string;
+  processStage?: ProcessStage;
+  finishedGoodCode?: string;
+  finishedGoodName?: string;
+  cutRagCodeRef?: string;
+  ppgNoRef?: string;
   uploadedAt: string;
   sourceFile: string;
 }
@@ -278,6 +341,106 @@ export interface WasteBomEntry {
   uom?: string;
   bomBaseKg?: number;
   ratioPer100KgPct?: number;
+}
+
+export interface SecondaryBomEntry {
+  id: string;
+  fgCode: string;
+  fgName: string;
+  cutRagCode: string;
+  cutRagName: string;
+  cutRagQtyPerUnitKg: number;
+  cutRagShareRatio: number;
+  wasteCode: string;
+  wasteName: string;
+  processName: string;
+  stdWastePct: number;
+}
+
+export interface SecondaryProductionRecord {
+  id: string;
+  prodDate: string;
+  prodOrder: string;
+  batchNo: string;
+  fgCode: string;
+  fgName: string;
+  fgQty: number;
+  fgUom: string;
+  cutRagCode: string;
+  cutRagName: string;
+  cutRagConsumedKg: number;
+  primaryPpgNo?: string;
+  primaryProdOrder?: string;
+  uploadedAt?: string;
+  sourceFile: string;
+}
+
+export type NtmCategory =
+  | 'FILTER_ROD'
+  | 'CIGARETTE_PAPER'
+  | 'TIPPING_PAPER'
+  | 'INNER_LINER_FOIL'
+  | 'PACK_BLANK'
+  | 'BOPP_FILM'
+  | 'TEAR_TAPE'
+  | 'CARTON_BOX';
+
+export interface NtmLotMapping {
+  id: string;
+  wmsLot: string;
+  originalLot: string;
+  ajuNo: string;
+  poNo?: string;
+  blNo?: string;
+  matDoc101?: string;
+  ntmCode: string;
+  ntmName: string;
+  ntmCategory: NtmCategory;
+  receivedDate: string;
+  receivedQty: number;
+  receivedUom: string;
+  kgPerUnit: number;
+  receivedKg: number;
+  supplierName?: string;
+  originCountry?: string;
+  status: 'MAPPED' | 'MISSING_AJU' | 'MISSING_WMS_LOT';
+  uploadedAt: string;
+  sourceFile: string;
+}
+
+export interface NtmConversionRule {
+  id: string;
+  wasteCode: string;
+  wasteName: string;
+  wasteUom?: string;
+  ntmCode: string;
+  ntmName: string;
+  ntmCategory: NtmCategory;
+  sourceUom: string;
+  kgPerSourceUnit: number;
+  wasteToSourceFactor: number;
+  processName: string;
+}
+
+export interface NtmWasteRecord {
+  id: string;
+  wasteDate: string;
+  matDoc531?: string;
+  matDoc261?: string;
+  fgCode: string;
+  fgName: string;
+  prodOrder?: string;
+  wasteCode: string;
+  wasteName: string;
+  ntmCode?: string;
+  ntmName?: string;
+  wasteKg: number;
+  wmsLotRef?: string;
+  originalLotRef?: string;
+  ajuRef?: string;
+  lineOrMachine: string;
+  uploadedAt: string;
+  sourceFile: string;
 }
 
 export type RevisionKind = 'VOID_REVERSAL' | 'QTY_REVISION' | 'METADATA_REVISION';

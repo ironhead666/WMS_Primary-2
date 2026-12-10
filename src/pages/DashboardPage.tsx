@@ -31,9 +31,11 @@ import {
   computeSlocBalances,
   computeStockStatus,
   formatSlocLabel,
+  isDustCategoryItem,
   resolveTxCropYear,
 } from '../utils/barcode';
 import { computeFifoTraceability } from '../utils/fifoTraceability';
+import { computeNtmTraceability } from '../utils/ntmTraceability';
 import {
   downloadChamberCapacityCsv,
   downloadChamberCapacityExcel,
@@ -54,6 +56,7 @@ export function DashboardPage({
 }: DashboardPageProps) {
   const {
     currentUser,
+    activeWorkspace,
     items,
     grades,
     transactions,
@@ -61,6 +64,9 @@ export function DashboardPage({
     wasteRecords,
     wasteBoms,
     bomHierarchy,
+    ntmLotMappings,
+    ntmConversionRules,
+    ntmWasteRecords,
     canViewPage,
     t,
   } = useWms();
@@ -161,9 +167,9 @@ export function DashboardPage({
 
   const slocOverview = useMemo(() => {
     const zoneAcc: Record<
-      ChamberCode | '8000',
+      ChamberCode | '8000' | '8100',
       {
-        key: ChamberCode | '8000';
+        key: ChamberCode | '8000' | '8100';
         label: string;
         qty: number;
         skuCount: number;
@@ -178,16 +184,24 @@ export function DashboardPage({
       CHAMBER_5: { key: 'CHAMBER_5', label: 'Chamber 5', qty: 0, skuCount: 0, topItemName: '', topItemQty: 0 },
       CHAMBER_6: { key: 'CHAMBER_6', label: 'Chamber 6', qty: 0, skuCount: 0, topItemName: '', topItemQty: 0 },
       '8000': { key: '8000', label: 'Gudang Besar (8000)', qty: 0, skuCount: 0, topItemName: '', topItemQty: 0 },
+      '8100': { key: '8100', label: 'Gudang Dust/Scrap (8100)', qty: 0, skuCount: 0, topItemName: '', topItemQty: 0 },
     };
 
     let chambersTotal = 0;
     let warehouse8000Total = 0;
+    let warehouse8100Total = 0;
     let shopFloor7100Total = 0;
 
     for (const item of items) {
-      const sloc = computeSlocBalances(transactions, item.code, item.stock);
+      const sloc = computeSlocBalances(
+        transactions,
+        item.code,
+        item.stock,
+        isDustCategoryItem(item) ? '8100' : '8000'
+      );
       chambersTotal += sloc.chambersTotal;
       warehouse8000Total += sloc.warehouse8000;
+      warehouse8100Total += sloc.warehouse8100;
       shopFloor7100Total += sloc.shopFloor7100;
 
       for (const ch of CHAMBER_CODES) {
@@ -210,10 +224,21 @@ export function DashboardPage({
           zoneAcc['8000'].topItemName = item.name;
         }
       }
+
+      if (sloc.warehouse8100 > 0) {
+        zoneAcc['8100'].qty = Number((zoneAcc['8100'].qty + sloc.warehouse8100).toFixed(2));
+        zoneAcc['8100'].skuCount += 1;
+        if (sloc.warehouse8100 > zoneAcc['8100'].topItemQty) {
+          zoneAcc['8100'].topItemQty = sloc.warehouse8100;
+          zoneAcc['8100'].topItemName = item.name;
+        }
+      }
     }
 
-    const totalWarehouse = Number((chambersTotal + warehouse8000Total).toFixed(2));
-    const zones = [...CHAMBER_CODES, '8000' as const].map((k) => {
+    const totalWarehouse = Number(
+      (chambersTotal + warehouse8000Total + warehouse8100Total).toFixed(2)
+    );
+    const zones = [...CHAMBER_CODES, '8000' as const, '8100' as const].map((k) => {
       const z = zoneAcc[k];
       const sharePct =
         totalWarehouse > 0 ? ((z.qty / totalWarehouse) * 100).toFixed(1) : '0.0';
@@ -227,15 +252,19 @@ export function DashboardPage({
       totalWarehouse > 0 ? ((chambersTotal / totalWarehouse) * 100).toFixed(1) : '0.0';
     const warehouse8000Pct =
       totalWarehouse > 0 ? ((warehouse8000Total / totalWarehouse) * 100).toFixed(1) : '0.0';
+    const warehouse8100Pct =
+      totalWarehouse > 0 ? ((warehouse8100Total / totalWarehouse) * 100).toFixed(1) : '0.0';
 
     return {
       zones,
       chambersTotal: Number(chambersTotal.toFixed(2)),
       warehouse8000Total: Number(warehouse8000Total.toFixed(2)),
+      warehouse8100Total: Number(warehouse8100Total.toFixed(2)),
       shopFloor7100Total: Number(shopFloor7100Total.toFixed(2)),
       totalWarehouse,
       chambersPct,
       warehouse8000Pct,
+      warehouse8100Pct,
     };
   }, [items, transactions]);
 
@@ -416,6 +445,16 @@ export function DashboardPage({
     return { ...result, pct };
   }, [transactions, wasteRecords, references, grades, items, wasteBoms, wasteTraceMonth, bomHierarchy]);
 
+  const ntmSnapshot = useMemo(
+    () =>
+      computeNtmTraceability(
+        ntmLotMappings,
+        ntmConversionRules,
+        ntmWasteRecords
+      ),
+    [ntmLotMappings, ntmConversionRules, ntmWasteRecords]
+  );
+
   const recentTransactions = useMemo(() => {
     return transactions
       .filter((tx) => {
@@ -425,6 +464,7 @@ export function DashboardPage({
         if (txFilter === 'OTHER') {
           return (
             tx.type === 'TRANSFER_WAREHOUSE' ||
+            tx.type === 'GOODS_ISSUE_MES' ||
             tx.type === 'STOCK_OUT' ||
             tx.type === 'ADJUST_ADD' ||
             tx.type === 'ADJUST_SUB'
@@ -441,10 +481,14 @@ export function DashboardPage({
       <div className="flex flex-wrap items-end justify-between gap-gutter-md">
         <div className="flex flex-col gap-gutter-xs max-w-2xl">
           <h2 className="font-headline text-headline-lg text-light-on-surface [text-wrap:balance]">
-            {t.dashboard.title}
+            {activeWorkspace === 'SECONDARY'
+              ? t.dashboard.secondaryTitle
+              : t.dashboard.title}
           </h2>
           <p className="font-body text-body-md text-light-on-surface-variant">
-            {t.dashboard.subtitle}
+            {activeWorkspace === 'SECONDARY'
+              ? t.dashboard.secondarySubtitle
+              : t.dashboard.subtitle}
           </p>
         </div>
 
@@ -492,6 +536,41 @@ export function DashboardPage({
           )}
         </div>
       </div>
+
+      {/* Secondary Workspace NTM & Bonded Zone Highlight Banner */}
+      {activeWorkspace === 'SECONDARY' && (
+        <section
+          aria-label={t.dashboard.secondaryNtmCardTitle}
+          className="rounded-md bg-light-surface-container-lowest border border-light-secondary/40 p-gutter-lg shadow-sm flex flex-wrap items-center justify-between gap-gutter-md"
+        >
+          <div className="flex flex-col gap-1 max-w-2xl">
+            <div className="flex items-center gap-2">
+              <GitBranch className="w-5 h-5 text-light-secondary shrink-0" aria-hidden="true" />
+              <h3 className="font-headline text-headline-md text-light-on-surface">
+                {t.dashboard.secondaryNtmCardTitle}
+              </h3>
+            </div>
+            <p className="font-body text-body-md text-light-on-surface-variant">
+              {t.dashboard.secondaryNtmCardDesc(
+                ntmSnapshot.totalWasteKg.toLocaleString('id-ID'),
+                ntmSnapshot.totalConvertedSourceKg.toLocaleString('id-ID'),
+                ntmSnapshot.totalMappedLots,
+                ntmLotMappings.length
+              )}
+            </p>
+          </div>
+          {canTrace && (
+            <button
+              type="button"
+              onClick={() => onNavigate('traceability')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-DEFAULT bg-light-secondary text-light-on-primary font-label text-label-lg hover:opacity-90 transition-opacity duration-state-change whitespace-nowrap shrink-0"
+            >
+              <span>{t.dashboard.secondaryNtmOpenBtn}</span>
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
+        </section>
+      )}
 
       {/* Section 1: 4-Column Executive KPI Strip */}
       <section
@@ -619,6 +698,16 @@ export function DashboardPage({
                   )}
                 </span>
               </span>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1.5 text-light-on-surface">
+                <span className="w-2.5 h-2.5 rounded-sm bg-warning shrink-0" aria-hidden="true" />
+                <span>
+                  {t.dashboard.slocWarehouse8100(
+                    slocOverview.warehouse8100Total.toLocaleString('id-ID'),
+                    slocOverview.warehouse8100Pct
+                  )}
+                </span>
+              </span>
             </div>
             <span className="text-light-on-surface-variant">
               {t.dashboard.slocShopFloor7100(
@@ -636,7 +725,7 @@ export function DashboardPage({
           >
             {(() => {
               const total = slocOverview.totalWarehouse || 1;
-              const fills: Record<ChamberCode | '8000', string> = {
+              const fills: Record<ChamberCode | '8000' | '8100', string> = {
                 CHAMBER_1: 'fill-light-primary',
                 CHAMBER_2: 'fill-light-primary/85',
                 CHAMBER_3: 'fill-light-primary/70',
@@ -644,6 +733,7 @@ export function DashboardPage({
                 CHAMBER_5: 'fill-light-primary/40',
                 CHAMBER_6: 'fill-light-primary/25',
                 '8000': 'fill-success',
+                '8100': 'fill-warning',
               };
               let cursor = 0;
               return slocOverview.zones.map((zone) => {
@@ -668,11 +758,13 @@ export function DashboardPage({
           </svg>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 divide-y sm:divide-y-0 sm:divide-x divide-light-outline-variant border border-light-outline-variant rounded-DEFAULT overflow-hidden">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 divide-y sm:divide-y-0 sm:divide-x divide-light-outline-variant border border-light-outline-variant rounded-DEFAULT overflow-hidden">
           {slocOverview.zones.map((zone) => {
             const swatchClass =
               zone.key === '8000'
                 ? 'bg-success'
+                : zone.key === '8100'
+                ? 'bg-warning'
                 : zone.key === 'CHAMBER_1'
                 ? 'bg-light-primary'
                 : zone.key === 'CHAMBER_2'
@@ -685,7 +777,10 @@ export function DashboardPage({
                 ? 'bg-light-primary/40'
                 : 'bg-light-primary/25';
 
-            const cap = zone.key !== '8000' ? CHAMBER_CAPACITIES[zone.key] : null;
+            const cap =
+              zone.key !== '8000' && zone.key !== '8100'
+                ? CHAMBER_CAPACITIES[zone.key]
+                : null;
             const boxesEq = cap ? Math.round(zone.qty / C48_BOX_WEIGHT_KG) : null;
             const capPct = cap ? Math.min(100, (zone.qty / cap.maxKg) * 100) : null;
 
@@ -1566,11 +1661,15 @@ export function DashboardPage({
                   const refParts = [
                     slocTag,
                     cy ? `CY ${cy}` : '',
-                    tx.poNo ? `PO ${tx.poNo}` : '',
+                    tx.poNo ? `PO/BL ${tx.poNo}` : '',
+                    tx.blNo ? `BL ${tx.blNo}` : '',
+                    tx.blockStatus === 'BLOCKED' ? 'BLOCKED (TM)' : '',
                     batchLabel,
                     lotLabel,
                   ].filter(Boolean);
-                  const isTransfer = tx.type === 'TRANSFER_WAREHOUSE' && Boolean(tx.transferQty);
+                  const isTransfer =
+                    (tx.type === 'TRANSFER_WAREHOUSE' || tx.type === 'GOODS_ISSUE_MES') &&
+                    Boolean(tx.transferQty);
                   const isPositive = tx.qtyDelta >= 0;
 
                   return (

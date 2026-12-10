@@ -32,11 +32,15 @@ interface ManualFlowPageProps {
 
 type FlowNodeId =
   | 'inbound-manual'
+  | 'inbound-sap'
   | 'inbound-mes'
-  | 'inbound-reclaim'
+  | 'inbound-dust'
   | 'chamber-storage'
   | 'warehouse-8000'
+  | 'warehouse-8100'
   | 'prod-7100'
+  | 'mes-gi-consume'
+  | 'sales-dispose'
   | 'traceability'
   | 'audit-void';
 
@@ -44,11 +48,15 @@ type ManualTabId = 'sop' | 'barcode' | 'trace_rbac';
 
 const NODE_TARGET_PAGE: Record<FlowNodeId, PageId> = {
   'inbound-manual': 'tambah-stok',
+  'inbound-sap': 'tambah-stok',
   'inbound-mes': 'tambah-stok',
-  'inbound-reclaim': 'tambah-stok',
+  'inbound-dust': 'tambah-stok',
   'chamber-storage': 'saldo',
   'warehouse-8000': 'saldo',
+  'warehouse-8100': 'saldo',
   'prod-7100': 'transaksi',
+  'mes-gi-consume': 'transaksi',
+  'sales-dispose': 'transaksi',
   traceability: 'traceability',
   'audit-void': 'laporan',
 };
@@ -63,14 +71,18 @@ interface SvgNodeGeom {
 }
 
 const SVG_NODES: SvgNodeGeom[] = [
-  { id: 'inbound-manual', x: 24, y: 28, w: 196, h: 76, tone: 'primary' },
-  { id: 'inbound-mes', x: 24, y: 136, w: 196, h: 76, tone: 'secondary' },
-  { id: 'inbound-reclaim', x: 24, y: 244, w: 196, h: 76, tone: 'secondary' },
-  { id: 'chamber-storage', x: 268, y: 28, w: 192, h: 86, tone: 'primary' },
-  { id: 'warehouse-8000', x: 268, y: 158, w: 192, h: 120, tone: 'success' },
-  { id: 'prod-7100', x: 508, y: 136, w: 192, h: 98, tone: 'warning' },
-  { id: 'traceability', x: 736, y: 42, w: 164, h: 112, tone: 'primary' },
-  { id: 'audit-void', x: 736, y: 198, w: 164, h: 112, tone: 'secondary' },
+  { id: 'inbound-manual', x: 20, y: 18, w: 192, h: 82, tone: 'primary' },
+  { id: 'inbound-sap', x: 20, y: 110, w: 192, h: 86, tone: 'secondary' },
+  { id: 'inbound-mes', x: 20, y: 206, w: 192, h: 82, tone: 'secondary' },
+  { id: 'inbound-dust', x: 20, y: 298, w: 192, h: 82, tone: 'warning' },
+  { id: 'chamber-storage', x: 264, y: 20, w: 198, h: 98, tone: 'primary' },
+  { id: 'warehouse-8000', x: 264, y: 140, w: 198, h: 102, tone: 'success' },
+  { id: 'warehouse-8100', x: 264, y: 264, w: 198, h: 112, tone: 'warning' },
+  { id: 'prod-7100', x: 520, y: 24, w: 202, h: 100, tone: 'primary' },
+  { id: 'mes-gi-consume', x: 520, y: 148, w: 202, h: 100, tone: 'warning' },
+  { id: 'sales-dispose', x: 520, y: 272, w: 202, h: 104, tone: 'secondary' },
+  { id: 'traceability', x: 764, y: 40, w: 196, h: 144, tone: 'primary' },
+  { id: 'audit-void', x: 764, y: 216, w: 196, h: 144, tone: 'secondary' },
 ];
 
 export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
@@ -164,8 +176,8 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
           {/* Interactive SVG Flowchart */}
           <div className="w-full overflow-x-auto rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-3">
             <svg
-              viewBox="0 0 924 350"
-              className="w-full min-w-[760px] h-auto select-none"
+              viewBox="0 0 980 400"
+              className="w-full min-w-[820px] h-auto select-none"
               role="img"
               aria-label={t.manual.flowTitle}
             >
@@ -195,63 +207,118 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
               {/* Connectors */}
               {/* Inbound Manual -> Chamber 1-6 */}
               <path
-                d="M220,66 L264,66"
+                d="M212,58 L260,58"
                 fill="none"
                 stroke="var(--color-light-primary)"
                 strokeWidth="2"
                 markerEnd="url(#wms-flow-arrow-primary)"
               />
-              {/* Chamber 1-6 -> Warehouse 8000 */}
+              {/* Inbound SAP -> Chamber 1-6, Warehouse 8000 & Direct GR 7100/7910 */}
               <path
-                d="M364,114 L364,154"
+                d="M212,134 L236,134 L236,88 L260,88"
+                fill="none"
+                stroke="var(--color-light-outline)"
+                strokeWidth="1.6"
+                markerEnd="url(#wms-flow-arrow)"
+              />
+              <path
+                d="M212,162 L260,168"
                 fill="none"
                 stroke="var(--color-light-primary)"
                 strokeWidth="2"
                 markerEnd="url(#wms-flow-arrow-primary)"
               />
-              {/* Inbound MES -> Warehouse 8000 */}
               <path
-                d="M220,174 L264,195"
+                d="M212,126 L478,126 L478,104 L516,104"
+                fill="none"
+                stroke="var(--color-light-secondary)"
+                strokeWidth="1.5"
+                strokeDasharray="4 3"
+                markerEnd="url(#wms-flow-arrow)"
+              />
+              {/* Inbound MES/Reclaim -> Warehouse 8000 */}
+              <path
+                d="M212,246 L236,246 L236,214 L260,214"
                 fill="none"
                 stroke="var(--color-light-outline)"
+                strokeWidth="1.8"
+                markerEnd="url(#wms-flow-arrow)"
+              />
+              {/* Inbound Dust -> Warehouse 8100 */}
+              <path
+                d="M212,338 L260,322"
+                fill="none"
+                stroke="var(--color-warning)"
                 strokeWidth="2"
                 markerEnd="url(#wms-flow-arrow)"
               />
-              {/* Inbound Reclaim -> Warehouse 8000 */}
+              {/* Chamber 1-6 <-> Warehouse 8000 (Re-Chamber / Staging) */}
               <path
-                d="M220,282 L264,248"
+                d="M363,118 L363,136"
                 fill="none"
-                stroke="var(--color-light-outline)"
+                stroke="var(--color-light-primary)"
                 strokeWidth="2"
-                markerEnd="url(#wms-flow-arrow)"
+                markerEnd="url(#wms-flow-arrow-primary)"
               />
               {/* Warehouse 8000 -> Shop Floor 7100 */}
               <path
-                d="M460,218 L484,218 L484,185 L504,185"
+                d="M462,174 L490,174 L490,74 L516,74"
                 fill="none"
                 stroke="var(--color-light-primary)"
                 strokeWidth="2.2"
                 markerEnd="url(#wms-flow-arrow-primary)"
               />
-              {/* Shop Floor 7100 -> Waste & Traceability FIFO */}
+              {/* Warehouse 8000 -> Sales & Dispose */}
               <path
-                d="M700,165 L718,165 L718,98 L732,98"
+                d="M462,216 L490,216 L490,308 L516,308"
                 fill="none"
                 stroke="var(--color-light-outline)"
+                strokeWidth="1.8"
+                markerEnd="url(#wms-flow-arrow)"
+              />
+              {/* Warehouse 8100 -> Sales & Dispose */}
+              <path
+                d="M462,334 L516,334"
+                fill="none"
+                stroke="var(--color-warning)"
                 strokeWidth="2"
                 markerEnd="url(#wms-flow-arrow)"
               />
-              {/* Shop Floor 7100 -> Audit & Void */}
+              {/* Shop Floor 7100 -> MES GI (7100) */}
               <path
-                d="M700,205 L718,205 L718,254 L732,254"
+                d="M621,124 L621,144"
                 fill="none"
-                stroke="var(--color-light-outline)"
+                stroke="var(--color-warning)"
                 strokeWidth="2"
                 markerEnd="url(#wms-flow-arrow)"
               />
-              {/* Chamber -> Traceability PO/AJU reference dashed line */}
+              {/* Shop Floor 7100 -> FIFO Traceability & Quota */}
               <path
-                d="M460,64 L718,64 L718,80 L732,80"
+                d="M722,74 L760,88"
+                fill="none"
+                stroke="var(--color-light-primary)"
+                strokeWidth="2"
+                markerEnd="url(#wms-flow-arrow-primary)"
+              />
+              {/* MES GI -> FIFO Traceability & Quota */}
+              <path
+                d="M722,198 L742,198 L742,136 L760,136"
+                fill="none"
+                stroke="var(--color-light-outline)"
+                strokeWidth="1.8"
+                markerEnd="url(#wms-flow-arrow)"
+              />
+              {/* Sales & Dispose -> Audit & Approval */}
+              <path
+                d="M722,324 L760,302"
+                fill="none"
+                stroke="var(--color-light-outline)"
+                strokeWidth="1.8"
+                markerEnd="url(#wms-flow-arrow)"
+              />
+              {/* Chamber -> Traceability PO/BL/AJU reference dashed line */}
+              <path
+                d="M462,36 L498,12 L744,12 L760,64"
                 fill="none"
                 stroke="var(--color-light-outline)"
                 strokeWidth="1.5"
@@ -261,31 +328,31 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
 
               {/* Edge labels */}
               <text
-                x="374"
-                y="141"
-                fontSize="10"
+                x="372"
+                y="136"
+                fontSize="9"
                 fontFamily="var(--font-mono)"
                 fill="var(--color-light-on-surface-variant)"
               >
-                TRANSFER
+                RE-CHAMBER
               </text>
               <text
                 x="466"
-                y="175"
-                fontSize="10"
+                y="64"
+                fontSize="9.5"
                 fontFamily="var(--font-mono)"
                 fill="var(--color-light-primary)"
               >
-                SCAN / 8000→7100
+                SCAN / NON-SCAN
               </text>
               <text
-                x="560"
-                y="56"
-                fontSize="10"
+                x="536"
+                y="18"
+                fontSize="9.5"
                 fontFamily="var(--font-mono)"
                 fill="var(--color-light-on-surface-variant)"
               >
-                FIFO PO / AJU LINK
+                FIFO PO/BL/AJU · PPG LINK
               </text>
 
               {/* Interactive Nodes */}
@@ -314,40 +381,33 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                       width={node.w}
                       height={node.h}
                       rx="8"
-                      fill={
-                        isSelected
-                          ? 'var(--color-light-surface-container-lowest)'
-                          : 'var(--color-light-surface-container-lowest)'
-                      }
+                      fill="var(--color-light-surface-container-lowest)"
                       stroke={isSelected ? accent : 'var(--color-light-outline-variant)'}
                       strokeWidth={isSelected ? 2.5 : 1.25}
                     />
-                    {/* Top accent bar */}
                     <rect
                       x={node.x + 1}
                       y={node.y + 1}
                       width={node.w - 2}
-                      height="6"
-                      rx="4"
+                      height="5"
+                      rx="3"
                       fill={accent}
                       opacity={isSelected ? 1 : 0.72}
                     />
-                    {/* Code tag */}
                     <text
                       x={node.x + 12}
-                      y={node.y + 26}
-                      fontSize="10.5"
+                      y={node.y + 24}
+                      fontSize="10"
                       fontWeight="700"
                       fontFamily="var(--font-mono)"
                       fill={accent}
                     >
                       {info.code}
                     </text>
-                    {/* Short title (wrap manually across 2 lines if long) */}
                     <text
                       x={node.x + 12}
-                      y={node.y + 45}
-                      fontSize="12.5"
+                      y={node.y + 42}
+                      fontSize="12"
                       fontWeight="700"
                       fontFamily="var(--font-headline)"
                       fill="var(--color-light-on-surface)"
@@ -356,67 +416,142 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                     </text>
                     <text
                       x={node.x + 12}
-                      y={node.y + 63}
-                      fontSize="10.5"
+                      y={node.y + 59}
+                      fontSize="10"
                       fontFamily="var(--font-body)"
                       fill="var(--color-light-on-surface-variant)"
                     >
                       {info.targetPageLabel}
                     </text>
+                    {node.id === 'inbound-sap' && (
+                      <text
+                        x={node.x + 12}
+                        y={node.y + 76}
+                        fontSize="9.2"
+                        fontFamily="var(--font-mono)"
+                        fill="var(--color-light-secondary)"
+                      >
+                        29-Col GR · PPG · 7100/7910
+                      </text>
+                    )}
                     {node.id === 'chamber-storage' && (
                       <text
                         x={node.x + 12}
-                        y={node.y + 78}
-                        fontSize="10"
+                        y={node.y + 80}
+                        fontSize="9.5"
                         fontFamily="var(--font-mono)"
                         fill="var(--color-light-primary)"
                       >
-                        6 Ch · 6.400 C48
+                        6 Ch · Start/End · Block TM
                       </text>
                     )}
                     {node.id === 'warehouse-8000' && (
                       <text
                         x={node.x + 12}
-                        y={node.y + 92}
-                        fontSize="10"
+                        y={node.y + 82}
+                        fontSize="9.5"
                         fontFamily="var(--font-mono)"
                         fill="var(--color-success)"
                       >
-                        SLOC 8000 Staging
+                        SLOC 8000 · Non-Scan Ready
+                      </text>
+                    )}
+                    {node.id === 'warehouse-8100' && (
+                      <text
+                        x={node.x + 12}
+                        y={node.y + 86}
+                        fontSize="9.5"
+                        fontFamily="var(--font-mono)"
+                        fill="var(--color-warning)"
+                      >
+                        SLOC 8100 · Dust Pri &amp; Sec
                       </text>
                     )}
                     {node.id === 'prod-7100' && (
                       <text
                         x={node.x + 12}
-                        y={node.y + 82}
-                        fontSize="10"
-                        fontFamily="var(--font-mono)"
-                        fill="var(--color-warning)"
-                      >
-                        21D · 16D · 18D · 29D
-                      </text>
-                    )}
-                    {node.id === 'traceability' && (
-                      <text
-                        x={node.x + 12}
-                        y={node.y + 88}
-                        fontSize="10"
+                        y={node.y + 80}
+                        fontSize="9.5"
                         fontFamily="var(--font-mono)"
                         fill="var(--color-light-primary)"
                       >
-                        BOM [ADMIN] → PO/AJU
+                        21D·16D·18D·29D · List 7100
                       </text>
                     )}
-                    {node.id === 'audit-void' && (
+                    {node.id === 'mes-gi-consume' && (
                       <text
                         x={node.x + 12}
-                        y={node.y + 88}
-                        fontSize="10"
+                        y={node.y + 80}
+                        fontSize="9.5"
+                        fontFamily="var(--font-mono)"
+                        fill="var(--color-warning)"
+                      >
+                        GOODS_ISSUE_MES (7100)
+                      </text>
+                    )}
+                    {node.id === 'sales-dispose' && (
+                      <text
+                        x={node.x + 12}
+                        y={node.y + 82}
+                        fontSize="9.5"
                         fontFamily="var(--font-mono)"
                         fill="var(--color-light-secondary)"
                       >
-                        Append-Only + Void
+                        Fumigation · Stuffing · Dust
                       </text>
+                    )}
+                    {node.id === 'traceability' && (
+                      <>
+                        <text
+                          x={node.x + 12}
+                          y={node.y + 88}
+                          fontSize="9.5"
+                          fontFamily="var(--font-mono)"
+                          fill="var(--color-light-primary)"
+                        >
+                          Primary ↔ Secondary FG
+                        </text>
+                        <text
+                          x={node.x + 12}
+                          y={node.y + 106}
+                          fontSize="9.5"
+                          fontFamily="var(--font-mono)"
+                          fill="var(--color-light-on-surface-variant)"
+                        >
+                          Kuota FIFO + BOM [ADMIN]
+                        </text>
+                        <text
+                          x={node.x + 12}
+                          y={node.y + 124}
+                          fontSize="9.2"
+                          fontFamily="var(--font-mono)"
+                          fill="var(--color-success)"
+                        >
+                          1-Cycle BOM · PO/BL &amp; AJU
+                        </text>
+                      </>
+                    )}
+                    {node.id === 'audit-void' && (
+                      <>
+                        <text
+                          x={node.x + 12}
+                          y={node.y + 92}
+                          fontSize="9.5"
+                          fontFamily="var(--font-mono)"
+                          fill="var(--color-light-secondary)"
+                        >
+                          Viewer · Mgr→Admin · Void
+                        </text>
+                        <text
+                          x={node.x + 12}
+                          y={node.y + 112}
+                          fontSize="9.2"
+                          fontFamily="var(--font-mono)"
+                          fill="var(--color-light-on-surface-variant)"
+                        >
+                          Append-Only · Excel/CSV
+                        </text>
+                      </>
                     )}
                   </g>
                 );
@@ -617,18 +752,27 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                     </td>
                     <td className="px-gutter-lg py-3">
                       <div className="flex items-center gap-2">
-                        <div className="flex-1 h-2 rounded-sm bg-light-surface-container overflow-hidden">
-                          <div
-                            className={`h-full ${
+                        <svg
+                          viewBox="0 0 100 8"
+                          preserveAspectRatio="none"
+                          className="flex-1 h-2 rounded-sm bg-light-surface-container overflow-hidden"
+                          aria-hidden="true"
+                        >
+                          <rect
+                            x="0"
+                            y="0"
+                            width={Math.min(100, occ.occupancyPct)}
+                            height="8"
+                            rx="2"
+                            fill={
                               occ.occupancyPct >= 90
-                                ? 'bg-light-error'
+                                ? 'var(--color-light-error)'
                                 : occ.occupancyPct >= 75
-                                ? 'bg-warning'
-                                : 'bg-light-primary'
-                            }`}
-                            style={{ width: `${Math.min(100, occ.occupancyPct)}%` }}
+                                ? 'var(--color-warning)'
+                                : 'var(--color-light-primary)'
+                            }
                           />
-                        </div>
+                        </svg>
                         <span className="font-mono text-label-sm tabular-nums w-12 text-right">
                           {occ.occupancyPct}%
                         </span>
@@ -846,7 +990,7 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                 </span>
               </header>
 
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-gutter-md">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-gutter-md">
                 {t.manual.traceChain.map((node, i) => (
                   <div
                     key={node.step}

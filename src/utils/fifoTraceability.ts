@@ -1,7 +1,10 @@
 import {
   CutragBomNode,
   MasterGrade,
+  ProcessStage,
   ReferenceMaps,
+  SecondaryBomEntry,
+  SecondaryProductionRecord,
   StockItem,
   StockTransaction,
   WasteBomEntry,
@@ -41,13 +44,60 @@ export interface BomBreakdownItem {
   tracedViaParentCode?: string;
 }
 
+export interface SecondaryTraceLink {
+  fgCode: string;
+  fgName: string;
+  viaCutRagCode: string;
+  viaCutRagName: string;
+  viaPrimaryPpgNo?: string;
+  viaPrimaryProdOrder?: string;
+  stdWastePct?: number;
+}
+
+export interface PrimaryGrLotSummary {
+  txId: number;
+  prodDate: string;
+  itemCode: string;
+  itemName: string;
+  ppgNo: string;
+  prodOrder: string;
+  batchNo: string;
+  sapStorageLocation: string;
+  grQtyKg: number;
+  consumedBySecondaryKg: number;
+  remainingKg: number;
+  linkedFgCodes: string[];
+}
+
+export interface SecondaryBridgeSummary {
+  id: string;
+  prodDate: string;
+  prodOrder: string;
+  batchNo: string;
+  fgCode: string;
+  fgName: string;
+  fgQty: number;
+  fgUom: string;
+  cutRagCode: string;
+  cutRagName: string;
+  cutRagConsumedKg: number;
+  primaryPpgNo: string;
+  primaryProdOrder: string;
+  primaryGrDate: string;
+  sharedWasteCodes: string[];
+  linkedPoAju: string[];
+  status: 'CONNECTED' | 'PARTIAL_LINK' | 'UNLINKED';
+}
+
 export interface TraceRow {
   waste: WasteRecord;
+  processStage: ProcessStage;
   tracedQty: number;
   unallocatedQty: number;
   status: 'TRACED' | 'PARTIAL' | 'UNTRACED';
   bomExploded?: boolean;
   bomBreakdown?: BomBreakdownItem[];
+  secondaryLinks?: SecondaryTraceLink[];
   allocations: FifoAllocation[];
 }
 
@@ -69,13 +119,37 @@ export interface LotSummary {
   status: 'CLEAN' | 'PARTIAL_WASTE' | 'FULLY_CONSUMED';
 }
 
+export interface FifoQuotaItemSummary {
+  itemCode: string;
+  itemName: string;
+  availableQuotaKg: number;
+  consumedWasteKg: number;
+  remainingQuotaKg: number;
+  overQuotaKg: number;
+  utilizationPct: number;
+  lotCount: number;
+  status: 'WITHIN_QUOTA' | 'NEAR_LIMIT' | 'OVER_QUOTA';
+}
+
 export interface FifoTraceabilityResult {
   totalWaste: number;
   totalTraced: number;
   totalUnallocated: number;
+  primaryWasteTotalKg: number;
+  secondaryWasteTotalKg: number;
   impactedCartonsCount: number;
   traceRows: TraceRow[];
   lotSummaries: LotSummary[];
+  fifoQuotas: FifoQuotaItemSummary[];
+  primaryGrLots: PrimaryGrLotSummary[];
+  secondaryBridges: SecondaryBridgeSummary[];
+  quotaTotals: {
+    availableQuotaKg: number;
+    consumedWasteKg: number;
+    remainingQuotaKg: number;
+    overQuotaKg: number;
+    utilizationPct: number;
+  };
 }
 
 interface InternalLot {
@@ -142,6 +216,28 @@ function apportionWasteTargets(
   }));
 }
 
+function resolveWasteStage(waste: WasteRecord): ProcessStage {
+  if (waste.processStage === 'PRIMARY' || waste.processStage === 'SECONDARY') {
+    return waste.processStage;
+  }
+  if (waste.finishedGoodCode) {
+    return 'SECONDARY';
+  }
+  if (/(secondary|maker|packer|finish\s*good|cigarette|esse)/i.test(waste.lineOrReason || '')) {
+    return 'SECONDARY';
+  }
+  return 'PRIMARY';
+}
+
+function extractPpgFromTx(tx: StockTransaction): string {
+  if (tx.ppgNo) return tx.ppgNo;
+  const lotMatch = (tx.lotId || '').match(/^([A-Z]\d{6})-/i);
+  if (lotMatch) return lotMatch[1].toUpperCase();
+  const batchMatch = (tx.batchNo || '').match(/\(([A-Z]\d{6})\)/i);
+  if (batchMatch) return batchMatch[1].toUpperCase();
+  return tx.lotId || '-';
+}
+
 export function computeFifoTraceability(
   transactions: StockTransaction[],
   wasteRecords: WasteRecord[],
@@ -150,7 +246,9 @@ export function computeFifoTraceability(
   items: StockItem[],
   wasteBoms: WasteBomEntry[],
   monthFilter?: string,
-  _bomHierarchy?: CutragBomNode[]
+  bomHierarchy?: CutragBomNode[],
+  secondaryBoms: SecondaryBomEntry[] = [],
+  secondaryGrRecords: SecondaryProductionRecord[] = []
 ): FifoTraceabilityResult {
   // Index inbound PO/AJU by itemCode + cropYear (and fallback by itemCode)
   const inboundByItemCy = new Map<string, { pos: Set<string>; ajus: Set<string> }>();
@@ -339,17 +437,228 @@ export function computeFifoTraceability(
     return { allocated, allocations };
   };
 
+  // Collect Primary GR Produksi Lots (Cut Rag, DIET, Toast from SAP/MES GR)
+  const itemByCode = new Map(items.map((it) => [it.code, it]));
+  const primaryGrPool = transactions
+    .filter((tx) => {
+      if (tx.reversed || tx.type !== 'STOCK_IN') return false;
+      if (monthFilter && tx.time.slice(0, 7) > monthFilter) return false;
+      const itemCat = (itemByCode.get(tx.itemCode)?.category || '').toUpperCase();
+      const isPrimaryProdCategory =
+        itemCat.includes('CUTRAG') ||
+        itemCat === 'DIET' ||
+        itemCat === 'TOAST';
+      const isSapOrMesProd =
+        tx.processStage === 'PRIMARY' ||
+        Boolean(tx.ppgNo) ||
+        /\[(SAP|MES)\]/i.test(tx.note) ||
+        /MES\/SAP Semi-Product/i.test(tx.note);
+      return isPrimaryProdCategory && isSapOrMesProd;
+    })
+    .slice()
+    .sort((a, b) => {
+      const cmp = a.time.localeCompare(b.time);
+      return cmp !== 0 ? cmp : a.id - b.id;
+    })
+    .map((tx) => ({
+      tx,
+      prodDate: tx.time.slice(0, 10),
+      itemCode: tx.itemCode,
+      itemName: tx.itemName,
+      ppgNo: extractPpgFromTx(tx),
+      prodOrder: tx.poNo || '-',
+      batchNo: tx.batchNo || '-',
+      sapStorageLocation: tx.toLocation || '7100',
+      grQtyKg: Math.abs(tx.qtyDelta),
+      remainingKg: Math.abs(tx.qtyDelta),
+      consumedBySecondaryKg: 0,
+      linkedFgCodes: new Set<string>(),
+    }));
+
+  // Index Raw Leaf docs per Primary item via BOM raw leaves + FIFO lots
+  const primaryRawDocCache = new Map<string, string[]>();
+  const getPrimaryRawDocs = (): string[] => {
+    if (primaryRawDocCache.has('ALL')) return primaryRawDocCache.get('ALL')!;
+    const docs = new Set<string>();
+    for (const lot of lots) {
+      lot.poNumbers.forEach((p) => docs.add(`PO:${p}`));
+      lot.ajuNumbers.forEach((a) => docs.add(`AJU:${a}`));
+    }
+    const arr = Array.from(docs).slice(0, 6);
+    primaryRawDocCache.set('ALL', arr);
+    return arr;
+  };
+
+  // Bridge Secondary Production GR -> Primary Cut Rag GR FIFO
+  const secGrSorted = secondaryGrRecords
+    .filter((rec) => !monthFilter || rec.prodDate.slice(0, 7) <= monthFilter)
+    .slice()
+    .sort((a, b) => a.prodDate.localeCompare(b.prodDate) || a.id.localeCompare(b.id));
+
+  const secondaryBridges: SecondaryBridgeSummary[] = secGrSorted.map((rec) => {
+    let remainingNeed = rec.cutRagConsumedKg;
+    const matchedPpgs: string[] = [];
+    const matchedOrders: string[] = [];
+    const matchedDates: string[] = [];
+
+    const takeFromPrimaryPool = (preferExact: boolean) => {
+      for (const pLot of primaryGrPool) {
+        if (remainingNeed <= 0.01) break;
+        if (pLot.itemCode !== rec.cutRagCode || pLot.remainingKg <= 0.01) continue;
+        if (pLot.prodDate > rec.prodDate) continue;
+        if (preferExact) {
+          const matchPpg = rec.primaryPpgNo && pLot.ppgNo === rec.primaryPpgNo;
+          const matchOrd = rec.primaryProdOrder && pLot.prodOrder === rec.primaryProdOrder;
+          if (!matchPpg && !matchOrd) continue;
+        }
+        const take = Number(Math.min(remainingNeed, pLot.remainingKg).toFixed(2));
+        if (take <= 0) continue;
+        pLot.remainingKg = Number((pLot.remainingKg - take).toFixed(2));
+        pLot.consumedBySecondaryKg = Number((pLot.consumedBySecondaryKg + take).toFixed(2));
+        pLot.linkedFgCodes.add(rec.fgCode);
+        remainingNeed = Number((remainingNeed - take).toFixed(2));
+        if (pLot.ppgNo && pLot.ppgNo !== '-' && !matchedPpgs.includes(pLot.ppgNo)) {
+          matchedPpgs.push(pLot.ppgNo);
+        }
+        if (pLot.prodOrder && pLot.prodOrder !== '-' && !matchedOrders.includes(pLot.prodOrder)) {
+          matchedOrders.push(pLot.prodOrder);
+        }
+        if (!matchedDates.includes(pLot.prodDate)) {
+          matchedDates.push(pLot.prodDate);
+        }
+      }
+    };
+
+    if (rec.primaryPpgNo || rec.primaryProdOrder) {
+      takeFromPrimaryPool(true);
+    }
+    if (remainingNeed > 0.01) {
+      takeFromPrimaryPool(false);
+    }
+
+    const sharedWasteCodes = Array.from(
+      new Set(
+        secondaryBoms
+          .filter((b) => b.fgCode === rec.fgCode && b.cutRagCode === rec.cutRagCode)
+          .map((b) => `${b.wasteName} (${b.wasteCode})`)
+      )
+    );
+    const status: SecondaryBridgeSummary['status'] =
+      remainingNeed <= 0.01
+        ? 'CONNECTED'
+        : matchedPpgs.length > 0 || matchedOrders.length > 0
+        ? 'PARTIAL_LINK'
+        : 'UNLINKED';
+
+    return {
+      id: rec.id,
+      prodDate: rec.prodDate,
+      prodOrder: rec.prodOrder,
+      batchNo: rec.batchNo,
+      fgCode: rec.fgCode,
+      fgName: rec.fgName,
+      fgQty: rec.fgQty,
+      fgUom: rec.fgUom,
+      cutRagCode: rec.cutRagCode,
+      cutRagName: rec.cutRagName,
+      cutRagConsumedKg: rec.cutRagConsumedKg,
+      primaryPpgNo: matchedPpgs.join(', ') || rec.primaryPpgNo || '-',
+      primaryProdOrder: matchedOrders.join(', ') || rec.primaryProdOrder || '-',
+      primaryGrDate: matchedDates.join(', ') || '-',
+      sharedWasteCodes,
+      linkedPoAju: getPrimaryRawDocs(),
+      status,
+    };
+  });
+
+  const primaryGrLots: PrimaryGrLotSummary[] = primaryGrPool.map((p) => ({
+    txId: p.tx.id,
+    prodDate: p.prodDate,
+    itemCode: p.itemCode,
+    itemName: p.itemName,
+    ppgNo: p.ppgNo,
+    prodOrder: p.prodOrder,
+    batchNo: p.batchNo,
+    sapStorageLocation: p.sapStorageLocation,
+    grQtyKg: p.grQtyKg,
+    consumedBySecondaryKg: p.consumedBySecondaryKg,
+    remainingKg: p.remainingKg,
+    linkedFgCodes: Array.from(p.linkedFgCodes),
+  }));
+
   const traceRows: TraceRow[] = [];
   let totalWaste = 0;
   let totalTraced = 0;
+  let primaryWasteTotalKg = 0;
+  let secondaryWasteTotalKg = 0;
   const impactedLotIds = new Set<number>();
 
+  // Helper: collect fallback raw materials from bomHierarchy if a dust code isn't in wasteBoms
+  const rawMaterialNodesFallback = (bomHierarchy ?? []).filter(
+    (n) => !n.isGroupHeader && !n.isWaste && n.uom === 'KG' && n.nodeType === 'RAW_MATERIAL'
+  );
+
   for (const waste of wastesToSimulate) {
+    const processStage = resolveWasteStage(waste);
     const isTargetPeriod = !monthFilter || waste.wasteDate.startsWith(monthFilter);
     if (isTargetPeriod) {
       totalWaste = Number((totalWaste + waste.wasteQty).toFixed(2));
+      if (processStage === 'SECONDARY') {
+        secondaryWasteTotalKg = Number((secondaryWasteTotalKg + waste.wasteQty).toFixed(2));
+      } else {
+        primaryWasteTotalKg = Number((primaryWasteTotalKg + waste.wasteQty).toFixed(2));
+      }
     }
-    const bomEntries = bomByWaste.get(waste.itemCode);
+
+    // Resolve Secondary Finish Product -> Primary Cut Rag links when Secondary stage
+    const secondaryLinks: SecondaryTraceLink[] = [];
+    if (processStage === 'SECONDARY') {
+      const matchedSecBoms = secondaryBoms.filter(
+        (b) =>
+          b.wasteCode === waste.itemCode &&
+          (!waste.finishedGoodCode || b.fgCode === waste.finishedGoodCode)
+      );
+      const seenLinks = new Set<string>();
+      for (const sb of matchedSecBoms) {
+        const linkedPrimaryLot = primaryGrPool.find(
+          (p) =>
+            p.itemCode === sb.cutRagCode &&
+            (!waste.ppgNoRef || p.ppgNo === waste.ppgNoRef) &&
+            p.prodDate <= waste.wasteDate
+        );
+        const linkKey = `${sb.fgCode}::${sb.cutRagCode}`;
+        if (!seenLinks.has(linkKey)) {
+          seenLinks.add(linkKey);
+          secondaryLinks.push({
+            fgCode: sb.fgCode,
+            fgName: sb.fgName,
+            viaCutRagCode: sb.cutRagCode,
+            viaCutRagName: sb.cutRagName,
+            viaPrimaryPpgNo: linkedPrimaryLot?.ppgNo || waste.ppgNoRef,
+            viaPrimaryProdOrder: linkedPrimaryLot?.prodOrder,
+            stdWastePct: sb.stdWastePct,
+          });
+        }
+      }
+    }
+
+    let bomEntries = bomByWaste.get(waste.itemCode);
+    if ((!bomEntries || bomEntries.length === 0) && processStage === 'SECONDARY' && rawMaterialNodesFallback.length > 0) {
+      // Fall back to Raw Material share in Primary BOM so any shared dust traces to Raw Leaf FIFO lots
+      const totalRawKg = rawMaterialNodesFallback.reduce((s, n) => s + n.compQtyPer100Kg, 0) || 1;
+      bomEntries = rawMaterialNodesFallback.map((n, idx) => ({
+        id: `sec-fallback-${idx}-${n.componentCode}`,
+        finishedGoodCode: waste.finishedGoodCode || n.fgCode,
+        finishedGoodName: waste.finishedGoodName || n.fgName,
+        wasteCode: waste.itemCode,
+        wasteName: waste.itemName,
+        processName: `Secondary → Cut Rag (${secondaryLinks[0]?.viaCutRagCode || n.fgCode})`,
+        sourceItemCode: n.componentCode,
+        sourceItemName: n.description,
+        bomQty: n.compQtyPer100Kg,
+        shareRatio: Number((n.compQtyPer100Kg / totalRawKg).toFixed(6)),
+      }));
+    }
 
     if (bomEntries && bomEntries.length > 0) {
       const apportioned = apportionWasteTargets(waste.wasteQty, bomEntries);
@@ -359,13 +668,18 @@ export function computeFifoTraceability(
 
       bomEntries.forEach((b, idx) => {
         const { sharePct, targetQty } = apportioned[idx];
+        const viaParent =
+          processStage === 'SECONDARY' && secondaryLinks.length > 0
+            ? `${secondaryLinks[0].fgCode} → ${secondaryLinks[0].viaCutRagCode}`
+            : undefined;
         const directRes = allocateFromLots(
           b.sourceItemCode,
           targetQty,
           waste.wasteDate,
           isTargetPeriod,
           waste.cropYearRef,
-          sharePct
+          sharePct,
+          viaParent
         );
 
         const partAllocated = directRes.allocated;
@@ -381,11 +695,15 @@ export function computeFifoTraceability(
           bomBreakdown.push({
             sourceItemCode: b.sourceItemCode,
             sourceItemName: b.sourceItemName,
-            processName: b.processName,
+            processName:
+              processStage === 'SECONDARY' && secondaryLinks.length > 0
+                ? `Secondary ${secondaryLinks[0].fgCode} · Cut Rag ${secondaryLinks[0].viaCutRagCode}`
+                : b.processName,
             movedQtyInMonth: movedQtyByItem.get(b.sourceItemCode) ?? 0,
             sharePct,
             targetWasteQty: targetQty,
             tracedQty: partAllocated,
+            tracedViaParentCode: viaParent,
           });
         }
       });
@@ -402,11 +720,13 @@ export function computeFifoTraceability(
 
         traceRows.push({
           waste,
+          processStage,
           tracedQty: rowTraced,
           unallocatedQty,
           status,
           bomExploded: true,
           bomBreakdown,
+          secondaryLinks: secondaryLinks.length > 0 ? secondaryLinks : undefined,
           allocations: rowAllocations,
         });
       }
@@ -432,9 +752,11 @@ export function computeFifoTraceability(
 
         traceRows.push({
           waste,
+          processStage,
           tracedQty: res.allocated,
           unallocatedQty,
           status,
+          secondaryLinks: secondaryLinks.length > 0 ? secondaryLinks : undefined,
           allocations: res.allocations,
         });
       }
@@ -476,12 +798,119 @@ export function computeFifoTraceability(
     };
   });
 
+  const quotaMap = new Map<
+    string,
+    { itemName: string; availableQuotaKg: number; consumedWasteKg: number; overQuotaKg: number; lotCount: number }
+  >();
+
+  for (const lot of lots) {
+    const cur = quotaMap.get(lot.tx.itemCode) ?? {
+      itemName: lot.tx.itemName,
+      availableQuotaKg: 0,
+      consumedWasteKg: 0,
+      overQuotaKg: 0,
+      lotCount: 0,
+    };
+    const allocatedFromLot = Number((lot.initialQty - lot.remainingQty).toFixed(2));
+    cur.availableQuotaKg = Number((cur.availableQuotaKg + lot.initialQty).toFixed(2));
+    cur.consumedWasteKg = Number((cur.consumedWasteKg + allocatedFromLot).toFixed(2));
+    cur.lotCount += 1;
+    quotaMap.set(lot.tx.itemCode, cur);
+  }
+
+  for (const row of traceRows) {
+    if (row.unallocatedQty <= 0.01) continue;
+    if (row.bomBreakdown && row.bomBreakdown.length > 0) {
+      for (const part of row.bomBreakdown) {
+        const shortfall = Number(Math.max(0, part.targetWasteQty - part.tracedQty).toFixed(2));
+        if (shortfall <= 0.01) continue;
+        const cur = quotaMap.get(part.sourceItemCode) ?? {
+          itemName: part.sourceItemName,
+          availableQuotaKg: 0,
+          consumedWasteKg: 0,
+          overQuotaKg: 0,
+          lotCount: 0,
+        };
+        cur.overQuotaKg = Number((cur.overQuotaKg + shortfall).toFixed(2));
+        quotaMap.set(part.sourceItemCode, cur);
+      }
+    } else {
+      const cur = quotaMap.get(row.waste.itemCode) ?? {
+        itemName: row.waste.itemName,
+        availableQuotaKg: 0,
+        consumedWasteKg: 0,
+        overQuotaKg: 0,
+        lotCount: 0,
+      };
+      cur.overQuotaKg = Number((cur.overQuotaKg + row.unallocatedQty).toFixed(2));
+      quotaMap.set(row.waste.itemCode, cur);
+    }
+  }
+
+  const fifoQuotas: FifoQuotaItemSummary[] = Array.from(quotaMap.entries())
+    .map(([itemCode, q]) => {
+      const remainingQuotaKg = Number(Math.max(0, q.availableQuotaKg - q.consumedWasteKg).toFixed(2));
+      const totalRequested = q.consumedWasteKg + q.overQuotaKg;
+      const utilizationPct =
+        q.availableQuotaKg > 0
+          ? Number(((totalRequested / q.availableQuotaKg) * 100).toFixed(1))
+          : totalRequested > 0
+          ? 100
+          : 0;
+      const status: FifoQuotaItemSummary['status'] =
+        q.overQuotaKg > 0.01
+          ? 'OVER_QUOTA'
+          : utilizationPct >= 80
+          ? 'NEAR_LIMIT'
+          : 'WITHIN_QUOTA';
+      return {
+        itemCode,
+        itemName: q.itemName,
+        availableQuotaKg: q.availableQuotaKg,
+        consumedWasteKg: q.consumedWasteKg,
+        remainingQuotaKg,
+        overQuotaKg: q.overQuotaKg,
+        utilizationPct,
+        lotCount: q.lotCount,
+        status,
+      };
+    })
+    .sort((a, b) => b.utilizationPct - a.utilizationPct || b.consumedWasteKg - a.consumedWasteKg);
+
+  const totalAvailQuota = Number(
+    fifoQuotas.reduce((s, q) => s + q.availableQuotaKg, 0).toFixed(2)
+  );
+  const totalConsumedQuota = Number(
+    fifoQuotas.reduce((s, q) => s + q.consumedWasteKg, 0).toFixed(2)
+  );
+  const totalRemainQuota = Number(
+    fifoQuotas.reduce((s, q) => s + q.remainingQuotaKg, 0).toFixed(2)
+  );
+  const totalOverQuota = Number(
+    fifoQuotas.reduce((s, q) => s + q.overQuotaKg, 0).toFixed(2)
+  );
+
   return {
     totalWaste,
     totalTraced,
     totalUnallocated,
+    primaryWasteTotalKg,
+    secondaryWasteTotalKg,
     impactedCartonsCount: impactedLotIds.size,
     traceRows,
     lotSummaries,
+    fifoQuotas,
+    primaryGrLots,
+    secondaryBridges,
+    quotaTotals: {
+      availableQuotaKg: totalAvailQuota,
+      consumedWasteKg: totalConsumedQuota,
+      remainingQuotaKg: totalRemainQuota,
+      overQuotaKg: totalOverQuota,
+      utilizationPct:
+        totalAvailQuota > 0
+          ? Number((((totalConsumedQuota + totalOverQuota) / totalAvailQuota) * 100).toFixed(1))
+          : 0,
+    },
   };
 }

@@ -95,8 +95,22 @@ export function parseDustWorkbook(
 
   return jsonRows.map((row, idx) => {
     const selection = pickStr(row, ['selection', 'select', 'check']) || 'Unchecked';
-    const barcodeId = pickStr(row, ['barcodeid', 'barcode', 'dustbarcode', 'idbarcode']).toUpperCase();
-    const rawWeight = pickStr(row, ['weight', 'qty', 'qtykg', 'weightkg', 'berat']);
+    const rawBarcodeId = pickStr(row, [
+      'barcodeid',
+      'barcode',
+      'dustbarcode',
+      'idbarcode',
+    ]).toUpperCase();
+    const rawWeight = pickStr(row, [
+      'actualqty',
+      'actualweight',
+      'qtyactual',
+      'weight',
+      'qty',
+      'qtykg',
+      'weightkg',
+      'berat',
+    ]);
     const unit = pickStr(row, ['unit', 'uom']) || 'kg';
     const materialId = pickStr(row, [
       'materialid',
@@ -114,31 +128,52 @@ export function parseDustWorkbook(
       'name',
     ]);
     const materialType = pickStr(row, ['type', 'materialtype']) || 'SCRAP';
+
+    const startDate = formatDateCell(
+      pickRawCell(row, ['fromdate', 'startdate', 'periodstart', 'tanggalmulai', 'awaltanggal'])
+    );
+    const endDate = formatDateCell(
+      pickRawCell(row, ['todate', 'enddate', 'periodend', 'tanggalselesai', 'akhirtanggal'])
+    );
+
     const rawPacking = formatDateCell(
       pickRawCell(row, ['packingdate', 'packdate', 'date', 'tanggal'])
     );
-    const packingDate = rawPacking || extractPackingDateFromDustBarcode(barcodeId);
+    const packingDate =
+      rawPacking || endDate || startDate || extractPackingDateFromDustBarcode(rawBarcodeId);
     const rawBestBefore = formatDateCell(
       pickRawCell(row, ['bestbefordate', 'bestbeforedate', 'bestbefore', 'expireddate'])
     );
     const bestBeforeDate = rawBestBefore || addMonthsIso(packingDate, 6);
-    const location = pickStr(row, ['location', 'sloc', 'storage']) || '8000';
+    const location = pickStr(row, ['location', 'sloc', 'storage']) || '8100';
 
     const parsedWeight = parseNum(rawWeight);
+    const isActualPeriod = Boolean(startDate || endDate || (!rawBarcodeId && !Number.isNaN(parsedWeight) && parsedWeight > 0));
     const usedFallbackWeight = Number.isNaN(parsedWeight) || parsedWeight <= 0;
     const finalWeight = usedFallbackWeight ? fallbackWeight : parsedWeight;
+
+    const cleanRangeStart = (startDate || packingDate || 'ACTUAL').replace(/[^0-9A-Z]/gi, '').slice(-6);
+    const cleanRangeEnd = (endDate || packingDate || 'PERIOD').replace(/[^0-9A-Z]/gi, '').slice(-6);
+    const barcodeId =
+      rawBarcodeId ||
+      (isActualPeriod && materialId
+        ? `ACTUAL-${materialId}-${cleanRangeStart}-${cleanRangeEnd}-${String(idx + 1).padStart(2, '0')}`
+        : '');
 
     let valid = true;
     let errorReason: string | undefined;
     if (!barcodeId) {
       valid = false;
-      errorReason = 'Barcode ID missing';
+      errorReason = 'Barcode ID / Actual Period missing';
     } else if (!materialId) {
       valid = false;
       errorReason = 'Material ID missing';
     } else if (!materialName) {
       valid = false;
       errorReason = 'Material Name missing';
+    } else if (isActualPeriod && usedFallbackWeight) {
+      valid = false;
+      errorReason = 'Actual Qty (kg) missing';
     }
 
     return {
@@ -153,6 +188,9 @@ export function parseDustWorkbook(
       packingDate,
       bestBeforeDate,
       location,
+      startDate: startDate || undefined,
+      endDate: endDate || undefined,
+      isActualPeriod,
       valid,
       usedFallbackWeight,
       errorReason,
@@ -172,7 +210,7 @@ export const SAMPLE_DUST_UPLOAD_ROWS: ParsedDustUploadRow[] = [
     materialType: 'SCRAP',
     packingDate: '2026-03-02',
     bestBeforeDate: '2026-09-02',
-    location: '8000',
+    location: '8100',
     valid: true,
     usedFallbackWeight: false,
   },
@@ -187,7 +225,7 @@ export const SAMPLE_DUST_UPLOAD_ROWS: ParsedDustUploadRow[] = [
     materialType: 'SCRAP',
     packingDate: '2026-03-02',
     bestBeforeDate: '2026-09-02',
-    location: '8000',
+    location: '8100',
     valid: true,
     usedFallbackWeight: false,
   },
@@ -202,7 +240,7 @@ export const SAMPLE_DUST_UPLOAD_ROWS: ParsedDustUploadRow[] = [
     materialType: 'SCRAP',
     packingDate: '2026-03-05',
     bestBeforeDate: '2026-09-05',
-    location: '8000',
+    location: '8100',
     valid: true,
     usedFallbackWeight: false,
   },
@@ -217,13 +255,69 @@ export const SAMPLE_DUST_UPLOAD_ROWS: ParsedDustUploadRow[] = [
     materialType: 'SCRAP',
     packingDate: '2026-03-06',
     bestBeforeDate: '2026-09-06',
-    location: '8000',
+    location: '8100',
     valid: true,
     usedFallbackWeight: false,
   },
 ];
 
-export function downloadDustTemplate(): void {
+export const SAMPLE_DUST_ACTUAL_ROWS: ParsedDustUploadRow[] = [
+  {
+    rowNumber: 1,
+    selection: 'Actual',
+    barcodeId: 'ACTUAL-1000053817-261201-261210-01',
+    weight: 150,
+    unit: 'kg',
+    materialId: '1000053817',
+    materialName: 'MIDSRC(SW)',
+    materialType: 'SCRAP',
+    packingDate: '2026-12-10',
+    bestBeforeDate: '2027-06-10',
+    location: '8100',
+    startDate: '2026-12-01',
+    endDate: '2026-12-10',
+    isActualPeriod: true,
+    valid: true,
+    usedFallbackWeight: false,
+  },
+  {
+    rowNumber: 2,
+    selection: 'Actual',
+    barcodeId: 'ACTUAL-1000058337-261201-261210-02',
+    weight: 95,
+    unit: 'kg',
+    materialId: '1000058337',
+    materialName: 'MIDSCE',
+    materialType: 'SCRAP',
+    packingDate: '2026-12-10',
+    bestBeforeDate: '2027-06-10',
+    location: '8100',
+    startDate: '2026-12-01',
+    endDate: '2026-12-10',
+    isActualPeriod: true,
+    valid: true,
+    usedFallbackWeight: false,
+  },
+];
+
+export function downloadDustTemplate(mode: 'barcode' | 'actual' = 'barcode'): void {
+  const wb = XLSX.utils.book_new();
+  if (mode === 'actual') {
+    const actualSheetRows = SAMPLE_DUST_ACTUAL_ROWS.map((r) => ({
+      'From Date': r.startDate ?? '2026-12-01',
+      'To Date': r.endDate ?? '2026-12-10',
+      'Material ID': r.materialId,
+      'Material Name': r.materialName,
+      'Actual Qty': r.weight,
+      Unit: r.unit ?? 'kg',
+      Type: r.materialType,
+      SLOC: '8100',
+    }));
+    const wsActual = XLSX.utils.json_to_sheet(actualSheetRows);
+    XLSX.utils.book_append_sheet(wb, wsActual, 'Dust_Actual_Period');
+    XLSX.writeFile(wb, 'template_stok_masuk_dust_aktual.xlsx');
+    return;
+  }
   const rows = SAMPLE_DUST_UPLOAD_ROWS.map((r) => ({
     'Barcode ID': r.barcodeId,
     Weight: r.weight,
@@ -233,9 +327,9 @@ export function downloadDustTemplate(): void {
     Type: r.materialType,
     'Packing Date': r.packingDate,
     'Best Befor Date': r.bestBeforeDate ?? '',
+    SLOC: '8100',
   }));
   const ws = XLSX.utils.json_to_sheet(rows);
-  const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Dust_Label_Print');
-  XLSX.writeFile(wb, 'template_stok_masuk_dust.xlsx');
+  XLSX.writeFile(wb, 'template_stok_masuk_dust_8100.xlsx');
 }

@@ -32,6 +32,7 @@ import {
   ParsedProductionUploadRow,
   parseProductionStockWorkbook,
   SAMPLE_PRODUCTION_MES_ROWS,
+  SAMPLE_PRODUCTION_SAP_ROWS,
 } from '../utils/productionStockParser';
 import {
   downloadReclaimTemplate,
@@ -44,6 +45,7 @@ import {
   downloadDustTemplate,
   ParsedDustUploadRow,
   parseDustWorkbook,
+  SAMPLE_DUST_ACTUAL_ROWS,
   SAMPLE_DUST_UPLOAD_ROWS,
 } from '../utils/dustParser';
 
@@ -59,6 +61,7 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
     references,
     transactions,
     recordStockIn,
+    recordTransaction,
     bulkRecordProductionStockIn,
     bulkRecordReclaimStockIn,
     bulkRecordDustStockIn,
@@ -84,8 +87,12 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
     cropYearEntries[cropYearEntries.length - 1]?.[1] ?? ''
   );
   const [docNo, setDocNo] = useState('PO-2026-1204');
+  const [blNo, setBlNo] = useState('');
   const [ajuNo, setAjuNo] = useState('AJU-040200-261204-001');
   const [location, setLocation] = useState<ChamberCode>('CHAMBER_1');
+  const [chamberStartDate, setChamberStartDate] = useState('2026-12-09');
+  const [chamberEndDate, setChamberEndDate] = useState('');
+  const [isBlockStock, setIsBlockStock] = useState(false);
   const [note, setNote] = useState('');
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -140,15 +147,20 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
   const handleReset = () => {
     setQtyInput('');
     setDocNo('');
+    setBlNo('');
     setAjuNo('');
     setLocation('CHAMBER_1');
+    setChamberStartDate('');
+    setChamberEndDate('');
+    setIsBlockStock(false);
     setNote('');
     setFeedback(null);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!docNo.trim()) {
+    const resolvedDoc = docNo.trim() || blNo.trim();
+    if (!resolvedDoc) {
       setFeedback({ ok: false, text: t.messages.poRequired });
       return;
     }
@@ -156,14 +168,20 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
       setFeedback({ ok: false, text: t.messages.ajuRequired });
       return;
     }
+    const inferredBl =
+      blNo.trim() || (resolvedDoc.toUpperCase().startsWith('BL') ? resolvedDoc : undefined);
     const res = recordStockIn({
       itemCode,
       qty: Number(qtyInput),
       supplierCode,
       cropYear: cropYear || undefined,
-      docNo,
+      docNo: resolvedDoc,
+      blNo: inferredBl,
       ajuNo,
       location,
+      chamberStartDate: chamberStartDate || undefined,
+      chamberEndDate: chamberEndDate || undefined,
+      isBlockStock,
       note,
     });
     setFeedback({
@@ -175,10 +193,14 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
     }
   };
 
-  // --- Mode 2: Excel Upload (Cutrag Produksi, DIET & TOAST) ---
+  // --- Mode 2: Excel Upload (SAP & MES Output: Primary GR Produksi) ---
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [categoryOverride, setCategoryOverride] =
     useState<CategoryOverrideOption>('AUTO');
+  const [sapRowFilter, setSapRowFilter] = useState<'ALL' | 'MAIN_ONLY'>('ALL');
+  const [prodDestLoc, setProdDestLoc] = useState<'AUTO_SAP_SLOC' | StorageLocationCode>('AUTO_SAP_SLOC');
+  const [prodChamberStart, setProdChamberStart] = useState('2026-12-09');
+  const [prodChamberEnd, setProdChamberEnd] = useState('');
   const [defaultQtyInput, setDefaultQtyInput] = useState('80');
   const [skipDuplicates, setSkipDuplicates] = useState(true);
   const [uploadedFileName, setUploadedFileName] = useState('');
@@ -216,16 +238,25 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
     let totalAddKg = 0;
 
     const evaluated = parsedRows.map((row) => {
-      const effectiveCat = detectSemiProductCategory(row.itemName, categoryOverride);
+      const effectiveCat =
+        categoryOverride === 'AUTO'
+          ? row.category
+          : detectSemiProductCategory(row.itemName, categoryOverride);
       const effectiveQty = row.usedFallbackQty ? validFallbackQty : row.qty;
       const dupKey = `${row.sapCode}::${row.lotId.toUpperCase()}`;
+
+      const filteredOut =
+        sapRowFilter === 'MAIN_ONLY' &&
+        effectiveCat !== 'CUTRAG PRODUKSI' &&
+        effectiveCat !== 'DIET' &&
+        effectiveCat !== 'TOAST';
 
       const isDup =
         skipDuplicates &&
         row.valid &&
         (existingLotKeys.has(dupKey) || seen.has(dupKey));
 
-      if (row.valid && !isDup) {
+      if (row.valid && !isDup && !filteredOut) {
         seen.add(dupKey);
         readyCount += 1;
         totalAddKg = Number((totalAddKg + effectiveQty).toFixed(2));
@@ -240,8 +271,9 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
         category: effectiveCat,
         qty: effectiveQty,
         isDup,
+        filteredOut,
         isNewItem,
-        willImport: row.valid && !isDup,
+        willImport: row.valid && !isDup && !filteredOut,
       };
     });
 
@@ -254,6 +286,7 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
   }, [
     parsedRows,
     categoryOverride,
+    sapRowFilter,
     defaultQtyInput,
     skipDuplicates,
     existingLotKeys,
@@ -291,6 +324,12 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
     setUploadedFileName('mes_semi_packing_lot_sample.xlsx');
   };
 
+  const handleLoadSapSample = () => {
+    setExcelFeedback(null);
+    setParsedRows(SAMPLE_PRODUCTION_SAP_ROWS);
+    setUploadedFileName('sap_hasil_produksi_sample.xlsx');
+  };
+
   const handleClearExcelPreview = () => {
     setParsedRows([]);
     setUploadedFileName('');
@@ -298,6 +337,8 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
   };
 
   const handleCommitExcelStockIn = () => {
+    const isChamberDest =
+      prodDestLoc !== 'AUTO_SAP_SLOC' && prodDestLoc !== '8000' && prodDestLoc !== '7100' && prodDestLoc !== '8100';
     const importRows = previewEvaluation.rows
       .filter((r) => r.willImport)
       .map((r) => ({
@@ -307,16 +348,33 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
         lotId: r.lotId,
         qty: r.qty,
         category: r.category,
+        sourceSystem: r.sourceSystem,
         workOrder: r.workOrder,
         workDate: r.workDate,
         worker: r.worker,
         operationId: r.operationId,
+        plant: r.plant,
+        prodProcess: r.prodProcess,
+        prodProcessDesc: r.prodProcessDesc,
+        machineGroup: r.machineGroup,
+        materialGroup: r.materialGroup,
+        matGroupDesc: r.matGroupDesc,
+        ppgNo: r.ppgNo,
+        sapStorageLocation: r.sapStorageLocation,
+        orderEndDate: r.orderEndDate,
+        postingDate: r.postingDate,
+        sapStatus: r.sapStatus,
+        trialProduct: r.trialProduct,
+        processStage: 'PRIMARY' as const,
       }));
 
     const res = bulkRecordProductionStockIn(
       importRows,
-      uploadedFileName || 'excel_upload.xlsx',
-      skipDuplicates
+      uploadedFileName || 'sap_gr_produksi.xlsx',
+      skipDuplicates,
+      prodDestLoc,
+      isChamberDest ? prodChamberStart || undefined : undefined,
+      isChamberDest ? prodChamberEnd || undefined : undefined
     );
     setExcelFeedback({ ok: res.ok, text: res.message });
     if (res.ok) {
@@ -473,9 +531,10 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
     }
   };
 
-  // --- Mode 4: Excel Upload Dust / Scrap (Dust Label Print -> 8000) ---
+  // --- Mode 4: Excel Upload Dust / Scrap & Actual Entry -> Gudang 8100 ---
   const dustFileInputRef = useRef<HTMLInputElement | null>(null);
-  const [dustDestLoc, setDustDestLoc] = useState<StorageLocationCode>('8000');
+  const [dustSubMode, setDustSubMode] = useState<'barcode' | 'actual'>('barcode');
+  const [dustDestLoc, setDustDestLoc] = useState<StorageLocationCode>('8100');
   const [dustDefaultWeight, setDustDefaultWeight] = useState('200');
   const [dustSkipDup, setDustSkipDup] = useState(true);
   const [dustFileName, setDustFileName] = useState('');
@@ -484,6 +543,22 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
     ok: boolean;
     text: string;
   } | null>(null);
+
+  const dustItems = useMemo(
+    () =>
+      items.filter(
+        (it) =>
+          it.category.toUpperCase() === 'DUST' ||
+          it.code === '1000053817' ||
+          it.code.toUpperCase().startsWith('MID')
+      ),
+    [items]
+  );
+  const [actualItemCode, setActualItemCode] = useState('1000053817');
+  const [actualFromDate, setActualFromDate] = useState('2026-12-01');
+  const [actualToDate, setActualToDate] = useState('2026-12-10');
+  const [actualQty, setActualQty] = useState('150');
+  const [actualNote, setActualNote] = useState('');
 
   const dustEvaluation = useMemo(() => {
     const seen = new Set<string>();
@@ -554,6 +629,9 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
       }
       setDustRows(parsed);
       setDustFileName(file.name);
+      if (parsed.some((r) => r.isActualPeriod)) {
+        setDustSubMode('actual');
+      }
     } catch {
       setDustFeedback({ ok: false, text: t.tambahStok.excelParseError });
     }
@@ -561,8 +639,16 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
 
   const handleLoadDustSample = () => {
     setDustFeedback(null);
+    setDustSubMode('barcode');
     setDustRows(SAMPLE_DUST_UPLOAD_ROWS);
     setDustFileName('dust_label_print_sample_2026_03.xlsx');
+  };
+
+  const handleLoadDustActualSample = () => {
+    setDustFeedback(null);
+    setDustSubMode('actual');
+    setDustRows(SAMPLE_DUST_ACTUAL_ROWS);
+    setDustFileName('dust_actual_periode_sample.xlsx');
   };
 
   const handleClearDustPreview = () => {
@@ -584,6 +670,9 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
         packingDate: r.packingDate,
         bestBeforeDate: r.bestBeforeDate,
         location: dustDestLoc,
+        isActualPeriod: r.isActualPeriod,
+        startDate: r.startDate,
+        endDate: r.endDate,
       }));
 
     const res = bulkRecordDustStockIn(
@@ -596,6 +685,35 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
     if (res.ok) {
       setDustRows([]);
       setDustFileName('');
+    }
+  };
+
+  const handleManualActualDustSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const numQty = Number(actualQty);
+    if (Number.isNaN(numQty) || numQty <= 0) {
+      setDustFeedback({ ok: false, text: t.messages.qtyPositiveRequired });
+      return;
+    }
+    const targetCode = actualItemCode || dustItems[0]?.code || '1000053817';
+    const docId = `ACTUAL-DUST-${actualFromDate}_${actualToDate}`;
+    const res = recordTransaction({
+      type: 'STOCK_IN',
+      itemCode: targetCode,
+      qty: numQty,
+      toLocation: dustDestLoc || '8100',
+      barcode: `ACTUAL-${actualFromDate.replace(/-/g, '')}`,
+      docRef: docId,
+      actualPeriodStart: actualFromDate,
+      actualPeriodEnd: actualToDate,
+      note:
+        actualNote.trim() ||
+        `Dust Actual (${actualFromDate} s/d ${actualToDate}) → ${formatSlocLabel(dustDestLoc || '8100')}`,
+    });
+    setDustFeedback({ ok: res.ok, text: res.message });
+    if (res.ok) {
+      setActualQty('');
+      setActualNote('');
     }
   };
 
@@ -807,10 +925,22 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                   </span>
                   <input
                     type="text"
-                    required
                     value={docNo}
                     onChange={(e) => setDocNo(e.target.value)}
                     placeholder={t.tambahStok.docNoPlaceholder}
+                    className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm placeholder:text-light-outline focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-gutter-xs">
+                  <span className="font-label text-label-lg text-light-on-surface">
+                    {t.tambahStok.blNoLabel}
+                  </span>
+                  <input
+                    type="text"
+                    value={blNo}
+                    onChange={(e) => setBlNo(e.target.value)}
+                    placeholder={t.tambahStok.blNoPlaceholder}
                     className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm placeholder:text-light-outline focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
                   />
                 </label>
@@ -828,7 +958,9 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                     className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm placeholder:text-light-outline focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
                   />
                 </label>
+              </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-md">
                 <label className="flex flex-col gap-gutter-xs">
                   <span className="font-label text-label-lg text-light-on-surface">
                     {t.tambahStok.locationLabel}
@@ -851,7 +983,43 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                     })}
                   </select>
                 </label>
+
+                <label className="flex flex-col gap-gutter-xs">
+                  <span className="font-label text-label-lg text-light-on-surface">
+                    {t.tambahStok.chamberStartDateLabel}
+                  </span>
+                  <input
+                    type="date"
+                    value={chamberStartDate}
+                    onChange={(e) => setChamberStartDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-gutter-xs">
+                  <span className="font-label text-label-lg text-light-on-surface">
+                    {t.tambahStok.chamberEndDateLabel}
+                  </span>
+                  <input
+                    type="date"
+                    value={chamberEndDate}
+                    onChange={(e) => setChamberEndDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                  />
+                </label>
               </div>
+
+              <label className="inline-flex items-center gap-gutter-sm px-3 py-2 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant cursor-pointer w-fit">
+                <input
+                  type="checkbox"
+                  checked={isBlockStock}
+                  onChange={(e) => setIsBlockStock(e.target.checked)}
+                  className="w-4 h-4 rounded-sm border-light-outline text-light-primary focus:ring-light-primary"
+                />
+                <span className="font-label text-label-sm text-light-on-surface">
+                  {t.tambahStok.blockStockLabel}
+                </span>
+              </label>
 
               {chamberOverCapacity && (
                 <div
@@ -1098,7 +1266,25 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
             <div className="flex flex-wrap items-center gap-gutter-sm">
               <button
                 type="button"
-                onClick={downloadProductionStockTemplate}
+                onClick={() => downloadProductionStockTemplate('SAP')}
+                className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg hover:bg-light-surface-container-low transition-colors duration-state-change whitespace-nowrap"
+              >
+                <Download className="w-4 h-4" aria-hidden="true" />
+                <span>{t.tambahStok.sapDownloadTemplate}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleLoadSapSample}
+                className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-low text-light-primary border border-light-primary/25 font-label text-label-lg hover:bg-light-primary/10 transition-colors duration-state-change whitespace-nowrap"
+              >
+                <FlaskConical className="w-4 h-4" aria-hidden="true" />
+                <span>{t.tambahStok.sapLoadSample}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => downloadProductionStockTemplate('MES')}
                 className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg hover:bg-light-surface-container-low transition-colors duration-state-change whitespace-nowrap"
               >
                 <Download className="w-4 h-4" aria-hidden="true" />
@@ -1138,7 +1324,30 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
               {t.tambahStok.excelDropHint}
             </p>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-md items-end">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-gutter-md items-end">
+              <label className="flex flex-col gap-gutter-xs">
+                <span className="font-label text-label-lg text-light-on-surface">
+                  {t.tambahStok.prodDestLabel}
+                </span>
+                <select
+                  value={prodDestLoc}
+                  onChange={(e) =>
+                    setProdDestLoc(e.target.value as 'AUTO_SAP_SLOC' | StorageLocationCode)
+                  }
+                  className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                >
+                  <option value="AUTO_SAP_SLOC">{t.tambahStok.prodDestAutoSap}</option>
+                  <option value="8000">{formatSlocLabel('8000')}</option>
+                  <option value="7100">{formatSlocLabel('7100')}</option>
+                  {CHAMBER_CODES.map((ch) => (
+                    <option key={ch} value={ch}>
+                      {formatSlocLabel(ch)} ({chamberOccupancy[ch].usedKg.toLocaleString('id-ID')} /{' '}
+                      {CHAMBER_CAPACITIES[ch].maxKg.toLocaleString('id-ID')} kg)
+                    </option>
+                  ))}
+                </select>
+              </label>
+
               <label className="flex flex-col gap-gutter-xs">
                 <span className="font-label text-label-lg text-light-on-surface">
                   {t.tambahStok.excelCategoryLabel}
@@ -1154,6 +1363,22 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                   <option value="CUTRAG PRODUKSI">{t.tambahStok.excelCatCutrag}</option>
                   <option value="DIET">{t.tambahStok.excelCatDiet}</option>
                   <option value="TOAST">{t.tambahStok.excelCatToast}</option>
+                  <option value="MIX TOB">{t.tambahStok.excelCatMixTob}</option>
+                  <option value="CASING FLAVOR">{t.tambahStok.excelCatFlavor}</option>
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-gutter-xs">
+                <span className="font-label text-label-lg text-light-on-surface">
+                  {t.tambahStok.sapFilterLabel}
+                </span>
+                <select
+                  value={sapRowFilter}
+                  onChange={(e) => setSapRowFilter(e.target.value as 'ALL' | 'MAIN_ONLY')}
+                  className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                >
+                  <option value="ALL">{t.tambahStok.sapFilterAll}</option>
+                  <option value="MAIN_ONLY">{t.tambahStok.sapFilterCutragOnly}</option>
                 </select>
               </label>
 
@@ -1183,6 +1408,36 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                 </span>
               </label>
             </div>
+
+            {prodDestLoc !== 'AUTO_SAP_SLOC' &&
+              prodDestLoc !== '8000' &&
+              prodDestLoc !== '7100' &&
+              prodDestLoc !== '8100' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md pt-1">
+                  <label className="flex flex-col gap-gutter-xs">
+                    <span className="font-label text-label-sm text-light-on-surface">
+                      {t.tambahStok.prodChamberStartLabel}
+                    </span>
+                    <input
+                      type="date"
+                      value={prodChamberStart}
+                      onChange={(e) => setProdChamberStart(e.target.value)}
+                      className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm focus:border-light-primary focus:outline-none"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-gutter-xs">
+                    <span className="font-label text-label-sm text-light-on-surface">
+                      {t.tambahStok.prodChamberEndLabel}
+                    </span>
+                    <input
+                      type="date"
+                      value={prodChamberEnd}
+                      onChange={(e) => setProdChamberEnd(e.target.value)}
+                      className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm focus:border-light-primary focus:outline-none"
+                    />
+                  </label>
+                </div>
+              )}
           </div>
 
           {excelFeedback && (
@@ -1268,7 +1523,7 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                         {t.tambahStok.excelColName}
                       </th>
                       <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
-                        {t.tambahStok.excelColBatchNo}
+                        {t.tambahStok.excelColPpg}
                       </th>
                       <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
                         {t.tambahStok.excelColLotId}
@@ -1290,6 +1545,8 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                         ? `${t.tambahStok.excelStatusInvalid}${
                             row.errorReason ? ` (${row.errorReason})` : ''
                           }`
+                        : row.filteredOut
+                        ? 'Filtered'
                         : row.isDup
                         ? t.tambahStok.excelStatusDuplicate
                         : row.isNewItem
@@ -1298,6 +1555,8 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
 
                       const statusClass = !row.valid
                         ? 'text-light-error'
+                        : row.filteredOut
+                        ? 'text-light-on-surface-variant'
                         : row.isDup
                         ? 'text-warning'
                         : row.isNewItem
@@ -1315,7 +1574,12 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                             {idx + 1}
                           </td>
                           <td className="px-3 py-2 font-label text-label-sm whitespace-nowrap">
-                            {row.category}
+                            <div>{row.category}</div>
+                            {row.matGroupDesc && (
+                              <div className="font-mono text-label-sm text-light-on-surface-variant">
+                                {row.matGroupDesc}
+                              </div>
+                            )}
                           </td>
                           <td className="px-3 py-2 font-mono text-mono-sm tabular-nums whitespace-nowrap">
                             {row.sapCode || '-'}
@@ -1324,7 +1588,10 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                             {row.itemName || '-'}
                           </td>
                           <td className="px-3 py-2 font-mono text-mono-sm tabular-nums whitespace-nowrap">
-                            {row.batchNo || '-'}
+                            <div>{row.ppgNo || row.batchNo || '-'}</div>
+                            <div className="text-label-sm text-light-on-surface-variant">
+                              {[row.prodProcessDesc, row.sapStorageLocation].filter(Boolean).join(' · ') || '-'}
+                            </div>
                           </td>
                           <td className="px-3 py-2 font-mono text-mono-sm text-light-primary tabular-nums whitespace-nowrap">
                             {row.lotId || '-'}
@@ -1375,7 +1642,10 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                     <span>
                       {t.tambahStok.excelCommitBtn(
                         previewEvaluation.readyCount,
-                        previewEvaluation.totalAddKg.toLocaleString('id-ID')
+                        previewEvaluation.totalAddKg.toLocaleString('id-ID'),
+                        prodDestLoc === 'AUTO_SAP_SLOC'
+                          ? 'SAP ST.Loc'
+                          : formatSlocLabel(prodDestLoc)
                       )}
                     </span>
                   </button>
@@ -1707,7 +1977,7 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
           )}
         </section>
       ) : (
-        /* Mode 4: Excel Upload Dust / Scrap (Dust Label Print -> 8000) */
+        /* Mode 4: Excel Upload Dust / Scrap & Actual Entry -> Gudang 8100 */
         <section className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-lg">
           <header className="flex flex-wrap items-start justify-between gap-gutter-md">
             <div className="flex flex-col gap-gutter-xs max-w-2xl">
@@ -1722,11 +1992,20 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
             <div className="flex flex-wrap items-center gap-gutter-sm">
               <button
                 type="button"
-                onClick={downloadDustTemplate}
+                onClick={() => downloadDustTemplate('barcode')}
                 className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg hover:bg-light-surface-container-low transition-colors duration-state-change whitespace-nowrap"
               >
                 <Download className="w-4 h-4" aria-hidden="true" />
                 <span>{t.tambahStok.dustDownloadTemplate}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => downloadDustTemplate('actual')}
+                className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg hover:bg-light-surface-container-low transition-colors duration-state-change whitespace-nowrap"
+              >
+                <Download className="w-4 h-4" aria-hidden="true" />
+                <span>{t.tambahStok.dustActualTemplateBtn}</span>
               </button>
 
               <button
@@ -1736,6 +2015,15 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
               >
                 <FlaskConical className="w-4 h-4" aria-hidden="true" />
                 <span>{t.tambahStok.dustLoadSample}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleLoadDustActualSample}
+                className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-low text-light-primary border border-light-primary/25 font-label text-label-lg hover:bg-light-primary/10 transition-colors duration-state-change whitespace-nowrap"
+              >
+                <FlaskConical className="w-4 h-4" aria-hidden="true" />
+                <span>{t.tambahStok.dustActualSampleBtn}</span>
               </button>
 
               <button
@@ -1756,6 +2044,128 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
             </div>
           </header>
 
+          {/* Sub-mode Toggle: Label Box Excel (1ID4) vs Based on Actual (Periode Tanggal) */}
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant w-fit">
+            <button
+              type="button"
+              onClick={() => setDustSubMode('barcode')}
+              className={`px-3 py-1.5 rounded-sm font-label text-label-sm transition-colors whitespace-nowrap ${
+                dustSubMode === 'barcode'
+                  ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+                  : 'text-light-on-surface-variant hover:text-light-on-surface'
+              }`}
+            >
+              {t.tambahStok.dustModeBarcodeTab}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDustSubMode('actual')}
+              className={`px-3 py-1.5 rounded-sm font-label text-label-sm transition-colors whitespace-nowrap ${
+                dustSubMode === 'actual'
+                  ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+                  : 'text-light-on-surface-variant hover:text-light-on-surface'
+              }`}
+            >
+              {t.tambahStok.dustModeActualTab}
+            </button>
+          </div>
+
+          {dustSubMode === 'actual' && (
+            <form
+              onSubmit={handleManualActualDustSubmit}
+              className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col gap-gutter-md"
+            >
+              <div>
+                <h4 className="font-headline text-title-md text-light-on-surface">
+                  {t.tambahStok.dustActualFormTitle}
+                </h4>
+                <p className="font-body text-body-md text-light-on-surface-variant">
+                  {t.tambahStok.dustActualFormSubtitle}
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-gutter-sm items-end">
+                <label className="flex flex-col gap-1">
+                  <span className="font-label text-label-sm text-light-on-surface">
+                    {t.tambahStok.dustActualFromDate}
+                  </span>
+                  <input
+                    type="date"
+                    required
+                    value={actualFromDate}
+                    onChange={(e) => setActualFromDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm focus:border-light-primary focus:outline-none"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="font-label text-label-sm text-light-on-surface">
+                    {t.tambahStok.dustActualToDate}
+                  </span>
+                  <input
+                    type="date"
+                    required
+                    value={actualToDate}
+                    onChange={(e) => setActualToDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm focus:border-light-primary focus:outline-none"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="font-label text-label-sm text-light-on-surface">
+                    {t.tambahStok.itemLabel}
+                  </span>
+                  <select
+                    value={actualItemCode}
+                    onChange={(e) => setActualItemCode(e.target.value)}
+                    className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:outline-none"
+                  >
+                    {(dustItems.length > 0 ? dustItems : items).map((it) => (
+                      <option key={it.code} value={it.code}>
+                        {it.name} ({it.code})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="font-label text-label-sm text-light-on-surface">
+                    {t.tambahStok.dustActualQtyLabel}
+                  </span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    value={actualQty}
+                    onChange={(e) => setActualQty(e.target.value)}
+                    placeholder="150"
+                    className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm tabular-nums focus:border-light-primary focus:outline-none"
+                  />
+                </label>
+
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors whitespace-nowrap"
+                >
+                  <PlusSquare className="w-4 h-4" aria-hidden="true" />
+                  <span>{t.tambahStok.dustActualSubmitBtn}</span>
+                </button>
+              </div>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-sm text-light-on-surface">
+                  {t.tambahStok.dustActualNoteLabel}
+                </span>
+                <input
+                  type="text"
+                  value={actualNote}
+                  onChange={(e) => setActualNote(e.target.value)}
+                  placeholder={`Contoh: Dust timbangan aktual tgl 1-10 = 150 kg → 8100`}
+                  className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:outline-none"
+                />
+              </label>
+            </form>
+          )}
+
           <div className="pt-gutter-md border-t border-light-outline-variant flex flex-col gap-gutter-md">
             <p className="font-mono text-mono-sm text-light-on-surface-variant">
               {t.tambahStok.dustDropHint}
@@ -1773,6 +2183,7 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                   }
                   className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
                 >
+                  <option value="8100">{formatSlocLabel('8100')}</option>
                   <option value="8000">{formatSlocLabel('8000')}</option>
                   {CHAMBER_CODES.map((ch) => (
                     <option key={ch} value={ch}>
@@ -1947,8 +2358,17 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                             {row.materialType || 'SCRAP'} · {row.unit || 'kg'}
                           </td>
                           <td className="px-3 py-2 font-mono text-label-sm text-light-on-surface-variant whitespace-nowrap tabular-nums">
-                            <div>{row.packingDate || '-'}</div>
-                            <div>{row.bestBeforeDate || '-'}</div>
+                            {row.isActualPeriod ? (
+                              <span>
+                                {row.startDate || row.packingDate || '-'} →{' '}
+                                {row.endDate || '-'}
+                              </span>
+                            ) : (
+                              <>
+                                <div>{row.packingDate || '-'}</div>
+                                <div>{row.bestBeforeDate || '-'}</div>
+                              </>
+                            )}
                           </td>
                           <td className="px-3 py-2 font-mono text-mono-sm tabular-nums text-right whitespace-nowrap">
                             {row.weight.toLocaleString('id-ID')} kg
@@ -1988,7 +2408,8 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                     <span>
                       {t.tambahStok.dustCommitBtn(
                         dustEvaluation.readyCount,
-                        dustEvaluation.totalAddKg.toLocaleString('id-ID')
+                        dustEvaluation.totalAddKg.toLocaleString('id-ID'),
+                        formatSlocLabel(dustDestLoc)
                       )}
                     </span>
                   </button>
