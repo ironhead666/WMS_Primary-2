@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import {
   canUserAccessWorkspace,
   INITIAL_ALERT_SETTINGS,
@@ -19,6 +20,27 @@ import {
   INITIAL_WASTE_RECORDS,
   resolveUserWorkspaceScope,
 } from '../data/initialData';
+import {
+  auth,
+  isCorporateKtngEmail,
+  KTNG_CORP_DOMAIN,
+  signInWithGoogle,
+  signInWithMicrosoft,
+  signOutGoogle,
+  testFirestoreConnection,
+} from '../firebase';
+import {
+  addWorkspaceMemberByUid,
+  createEmptyKnownDocRegistry,
+  diffAndCommitWmsState,
+  ensureAuthProfileAndWorkspace,
+  KnownDocRegistry,
+  loadWorkspaceFromFirestore,
+  MAIN_WORKSPACE_ID,
+  seedFullWorkspaceToFirestore,
+  sha256HexSync,
+  SyncableWmsSnapshot,
+} from '../services/firestoreWmsSync';
 import { Language, TRANSLATIONS, Translations } from '../i18n/translations';
 import {
   AlertSettings,
@@ -215,12 +237,30 @@ export function getBlockedKgAtLocation(
   return Number(blocked.toFixed(2));
 }
 
+export interface CloudAuthUser {
+  uid: string;
+  email: string;
+  displayName: string;
+  emailVerified: boolean;
+}
+
 interface WmsContextValue extends WmsState {
   language: Language;
   setLanguage: (lang: Language) => void;
   theme: GuiTheme;
   setTheme: (theme: GuiTheme) => void;
   t: Translations;
+  authReady: boolean;
+  cloudUser: CloudAuthUser | null;
+  cloudWorkspaceId: string;
+  cloudSeeded: boolean;
+  cloudBusy: boolean;
+  cloudError: string | null;
+  connectGoogleCloud: () => Promise<ActionResult>;
+  connectMicrosoftCloud: () => Promise<ActionResult>;
+  disconnectGoogleCloud: () => Promise<void>;
+  syncBaselineToCloud: () => Promise<ActionResult>;
+  inviteCloudMember: (memberUid: string, role: UserRole) => Promise<ActionResult>;
   login: (username: string, password: string, workspace?: ProcessStage) => ActionResult;
   setWorkspace: (workspace: ProcessStage) => void;
   logout: () => void;
@@ -427,13 +467,21 @@ function loadInitialLanguage(): Language {
 function loadInitialTheme(): GuiTheme {
   try {
     const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'light' || saved === 'dark' || saved === 'industrial') {
+    if (
+      saved === 'horizon-light' ||
+      saved === 'horizon-dark' ||
+      saved === 'quartz-light' ||
+      saved === 'quartz-dark'
+    ) {
       return saved;
     }
+    if (saved === 'dark') return 'horizon-dark';
+    if (saved === 'industrial') return 'quartz-light';
+    if (saved === 'light') return 'horizon-light';
   } catch {
     // Ignore storage errors
   }
-  return 'light';
+  return 'horizon-light';
 }
 
 function mergeInitialDocMetadata(txs: StockTransaction[]): StockTransaction[] {
@@ -640,10 +688,149 @@ const WmsContext =
   (wmsContextHolder.__wmsContextSingleton =
     createContext<WmsContextValue | null>(null));
 
+function extractSyncSnapshot(s: WmsState): SyncableWmsSnapshot {
+  return {
+    users: s.users,
+    items: s.items,
+    grades: s.grades,
+    references: s.references,
+    transactions: s.transactions,
+    auditLogs: s.auditLogs,
+    alertSettings: s.alertSettings,
+    rolePermissions: s.rolePermissions,
+    wasteRecords: s.wasteRecords,
+    wasteBoms: s.wasteBoms,
+    bomHierarchy: s.bomHierarchy,
+    secondaryBoms: s.secondaryBoms,
+    secondaryGrRecords: s.secondaryGrRecords,
+    finishProductCatalog: s.finishProductCatalog,
+    bomUploadMeta: s.bomUploadMeta,
+    ntmLotMappings: s.ntmLotMappings,
+    ntmConversionRules: s.ntmConversionRules,
+    ntmWasteRecords: s.ntmWasteRecords,
+    revisionRequests: s.revisionRequests,
+  };
+}
+
+function mergeByKey<T>(base: T[], overlay: T[] | undefined, getKey: (row: T) => string): T[] {
+  if (!overlay || overlay.length === 0) return base;
+  const map = new Map<string, T>();
+  base.forEach((row) => map.set(getKey(row), row));
+  overlay.forEach((row) => map.set(getKey(row), row));
+  return Array.from(map.values());
+}
+
+function applyCloudPatchToState(
+  prev: WmsState,
+  patch: Partial<SyncableWmsSnapshot>,
+  seeded: boolean
+): WmsState {
+  if (seeded) {
+    return {
+      ...prev,
+      users: patch.users && patch.users.length > 0 ? mergeSeedUsers(patch.users) : prev.users,
+      items: patch.items ?? prev.items,
+      grades: patch.grades ?? prev.grades,
+      references: patch.references ?? prev.references,
+      transactions: patch.transactions
+        ? dedupeNumericIdList(patch.transactions, 650)
+        : prev.transactions,
+      auditLogs: patch.auditLogs
+        ? dedupeNumericIdList(patch.auditLogs, 100)
+        : prev.auditLogs,
+      alertSettings: patch.alertSettings ?? prev.alertSettings,
+      rolePermissions: patch.rolePermissions
+        ? normalizeRolePermissions(patch.rolePermissions)
+        : prev.rolePermissions,
+      wasteRecords: patch.wasteRecords ?? prev.wasteRecords,
+      wasteBoms: patch.wasteBoms ?? prev.wasteBoms,
+      bomHierarchy: patch.bomHierarchy ?? prev.bomHierarchy,
+      secondaryBoms: patch.secondaryBoms ?? prev.secondaryBoms,
+      secondaryGrRecords: patch.secondaryGrRecords ?? prev.secondaryGrRecords,
+      finishProductCatalog: patch.finishProductCatalog ?? prev.finishProductCatalog,
+      bomUploadMeta: patch.bomUploadMeta ?? prev.bomUploadMeta,
+      ntmLotMappings: patch.ntmLotMappings ?? prev.ntmLotMappings,
+      ntmConversionRules: patch.ntmConversionRules ?? prev.ntmConversionRules,
+      ntmWasteRecords: patch.ntmWasteRecords ?? prev.ntmWasteRecords,
+      revisionRequests: patch.revisionRequests
+        ? dedupeNumericIdList(patch.revisionRequests, 0)
+        : prev.revisionRequests,
+    };
+  }
+
+  return {
+    ...prev,
+    users: patch.users && patch.users.length > 0 ? mergeSeedUsers(patch.users) : prev.users,
+    items: mergeByKey(prev.items, patch.items, (i) => i.code),
+    grades: mergeByKey(prev.grades, patch.grades, (g) => g.code),
+    references: patch.references ? mergeInitialReferences(patch.references) : prev.references,
+    transactions: dedupeNumericIdList(
+      mergeByKey(prev.transactions, patch.transactions, (tx) => String(tx.id)),
+      650
+    ).sort((a, b) => {
+      const cmp = b.time.localeCompare(a.time);
+      return cmp !== 0 ? cmp : b.id - a.id;
+    }),
+    auditLogs: dedupeNumericIdList(
+      mergeByKey(prev.auditLogs, patch.auditLogs, (l) => String(l.id)),
+      100
+    ).sort((a, b) => b.id - a.id),
+    alertSettings: patch.alertSettings ?? prev.alertSettings,
+    rolePermissions: patch.rolePermissions
+      ? normalizeRolePermissions(patch.rolePermissions)
+      : prev.rolePermissions,
+    wasteRecords: mergeByKey(prev.wasteRecords, patch.wasteRecords, (r) => r.id),
+    wasteBoms: patch.wasteBoms && patch.wasteBoms.length > 0 ? patch.wasteBoms : prev.wasteBoms,
+    bomHierarchy:
+      patch.bomHierarchy && patch.bomHierarchy.length > 0 ? patch.bomHierarchy : prev.bomHierarchy,
+    secondaryBoms:
+      patch.secondaryBoms && patch.secondaryBoms.length > 0
+        ? patch.secondaryBoms
+        : prev.secondaryBoms,
+    secondaryGrRecords: mergeByKey(
+      prev.secondaryGrRecords,
+      patch.secondaryGrRecords,
+      (r) => r.id
+    ),
+    finishProductCatalog: mergeByKey(
+      prev.finishProductCatalog,
+      patch.finishProductCatalog,
+      (c) => c.fgCode
+    ),
+    bomUploadMeta: patch.bomUploadMeta
+      ? { ...prev.bomUploadMeta, ...patch.bomUploadMeta }
+      : prev.bomUploadMeta,
+    ntmLotMappings: mergeByKey(prev.ntmLotMappings, patch.ntmLotMappings, (l) => l.id),
+    ntmConversionRules: mergeByKey(
+      prev.ntmConversionRules,
+      patch.ntmConversionRules,
+      (r) => r.id
+    ),
+    ntmWasteRecords: mergeByKey(prev.ntmWasteRecords, patch.ntmWasteRecords, (w) => w.id),
+    revisionRequests: dedupeNumericIdList(
+      mergeByKey(prev.revisionRequests, patch.revisionRequests, (r) => String(r.id)),
+      0
+    ),
+  };
+}
+
 export function WmsProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<WmsState>(loadInitialState);
   const [language, setLanguage] = useState<Language>(loadInitialLanguage);
   const [theme, setTheme] = useState<GuiTheme>(loadInitialTheme);
+
+  const [authReady, setAuthReady] = useState(false);
+  const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
+  const [cloudWorkspaceId, setCloudWorkspaceId] = useState<string>(MAIN_WORKSPACE_ID);
+  const [cloudSeeded, setCloudSeeded] = useState(false);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+
+  const knownDocsRef = useRef<KnownDocRegistry>(createEmptyKnownDocRegistry());
+  const lastSyncedSnapshotRef = useRef<SyncableWmsSnapshot | null>(null);
+  const cloudHydratedRef = useRef(false);
+  const latestStateRef = useRef<WmsState>(state);
+  latestStateRef.current = state;
 
   const t = TRANSLATIONS[language];
 
@@ -671,8 +858,236 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       // Ignore storage errors
     }
     document.documentElement.dataset.theme = theme;
-    document.documentElement.classList.toggle('dark', theme === 'dark');
+    document.documentElement.classList.toggle(
+      'dark',
+      theme === 'horizon-dark' || theme === 'quartz-dark'
+    );
   }, [theme]);
+
+  // Subscribe to Firebase Auth readiness & hydrate Firestore workspace
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
+      setFbUser(user);
+      if (!user) {
+        cloudHydratedRef.current = false;
+        lastSyncedSnapshotRef.current = null;
+        knownDocsRef.current = createEmptyKnownDocRegistry();
+        setCloudSeeded(false);
+        setCloudError(null);
+        setAuthReady(true);
+        return;
+      }
+
+      setCloudBusy(true);
+      setCloudError(null);
+      try {
+        await testFirestoreConnection();
+        const { workspaceId, seeded } = await ensureAuthProfileAndWorkspace(user);
+        const loaded = await loadWorkspaceFromFirestore(workspaceId, seeded);
+        if (!active) return;
+
+        knownDocsRef.current = loaded.knownDocs;
+        setCloudWorkspaceId(workspaceId);
+        setCloudSeeded(seeded);
+
+        if (loaded.hasAnyCloudData || seeded) {
+          const merged = applyCloudPatchToState(
+            latestStateRef.current,
+            loaded.cloudPatch,
+            seeded
+          );
+          lastSyncedSnapshotRef.current = extractSyncSnapshot(merged);
+          setState(merged);
+        } else {
+          lastSyncedSnapshotRef.current = extractSyncSnapshot(latestStateRef.current);
+        }
+        cloudHydratedRef.current = true;
+      } catch (err) {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        setCloudError(msg);
+      } finally {
+        if (active) {
+          setCloudBusy(false);
+          setAuthReady(true);
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // Debounced incremental diff-sync to Firestore (>= 1.2s, skips no-op writes)
+  useEffect(() => {
+    if (!authReady || !fbUser || !cloudHydratedRef.current || !cloudWorkspaceId) {
+      return;
+    }
+    const prevSnapshot = lastSyncedSnapshotRef.current;
+    if (!prevSnapshot) return;
+
+    const timer = window.setTimeout(async () => {
+      const nextSnapshot = extractSyncSnapshot(latestStateRef.current);
+      try {
+        const opCount = await diffAndCommitWmsState(
+          cloudWorkspaceId,
+          fbUser.uid,
+          prevSnapshot,
+          nextSnapshot,
+          knownDocsRef.current
+        );
+        lastSyncedSnapshotRef.current = nextSnapshot;
+        if (opCount > 0) {
+          setCloudError(null);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setCloudError(msg);
+      }
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
+  }, [state, authReady, fbUser, cloudWorkspaceId]);
+
+  const connectGoogleCloud = async (): Promise<ActionResult> => {
+    setCloudBusy(true);
+    setCloudError(null);
+    try {
+      const cred = await signInWithGoogle();
+      return {
+        ok: true,
+        message: `Terhubung ke Cloud Database (${cred.user.email ?? cred.user.uid}).`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setCloudError(msg);
+      return {
+        ok: false,
+        message: msg.includes('popup-closed')
+          ? 'Popup login Google ditutup sebelum selesai.'
+          : `Gagal menghubungkan akun Google: ${msg}`,
+      };
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const connectMicrosoftCloud = async (): Promise<ActionResult> => {
+    setCloudBusy(true);
+    setCloudError(null);
+    try {
+      const cred = await signInWithMicrosoft();
+      const resolvedEmail =
+        cred.user.email ||
+        cred.user.providerData.find((p) => Boolean(p?.email))?.email ||
+        '';
+      if (resolvedEmail && !isCorporateKtngEmail(resolvedEmail)) {
+        await signOutGoogle();
+        const msg = t.login.errMicrosoftDomain(resolvedEmail, `@${KTNG_CORP_DOMAIN}`);
+        setCloudError(msg);
+        return { ok: false, message: msg };
+      }
+      return {
+        ok: true,
+        message: t.login.microsoftConnected(resolvedEmail || cred.user.uid),
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setCloudError(msg);
+      const isProviderNotConfigured =
+        msg.includes('operation-not-allowed') ||
+        msg.includes('configuration-not-found') ||
+        msg.includes('invalid-credential');
+      return {
+        ok: false,
+        message: msg.includes('popup-closed')
+          ? t.login.microsoftPopupClosed
+          : isProviderNotConfigured
+          ? t.login.errMicrosoftNotConfigured
+          : t.login.errMicrosoftFailed(msg),
+      };
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const disconnectGoogleCloud = async (): Promise<void> => {
+    await signOutGoogle();
+  };
+
+  const syncBaselineToCloud = async (): Promise<ActionResult> => {
+    if (!fbUser) {
+      return {
+        ok: false,
+        message: 'Silakan masuk dengan akun Google terlebih dahulu untuk menyimpan ke database.',
+      };
+    }
+    setCloudBusy(true);
+    setCloudError(null);
+    try {
+      const snapshot = extractSyncSnapshot(latestStateRef.current);
+      const written = await seedFullWorkspaceToFirestore(
+        cloudWorkspaceId,
+        fbUser.uid,
+        snapshot,
+        knownDocsRef.current
+      );
+      lastSyncedSnapshotRef.current = snapshot;
+      setCloudSeeded(true);
+      return {
+        ok: true,
+        message: `Seluruh data WMS berhasil disimpan ke Firestore (${written} dokumen disinkronkan).`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setCloudError(msg);
+      return {
+        ok: false,
+        message: `Gagal menyimpan baseline ke database: ${msg}`,
+      };
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const inviteCloudMember = async (
+    memberUid: string,
+    role: UserRole
+  ): Promise<ActionResult> => {
+    if (!fbUser) {
+      return { ok: false, message: 'Harus terhubung ke akun Google terlebih dahulu.' };
+    }
+    const cleanUid = memberUid.trim();
+    if (!/^[a-zA-Z0-9_-]{4,128}$/.test(cleanUid)) {
+      return { ok: false, message: 'Format Firebase UID tidak valid.' };
+    }
+    setCloudBusy(true);
+    try {
+      await addWorkspaceMemberByUid(cloudWorkspaceId, fbUser.uid, cleanUid, role);
+      return {
+        ok: true,
+        message: `UID ${cleanUid} ditambahkan sebagai anggota workspace (${role}).`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, message: msg };
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const cloudUser: CloudAuthUser | null = fbUser
+    ? {
+        uid: fbUser.uid,
+        email: fbUser.email ?? '',
+        displayName: fbUser.displayName ?? fbUser.email ?? 'Google User',
+        emailVerified: fbUser.emailVerified,
+      }
+    : null;
 
   const login = (
     username: string,
@@ -683,8 +1098,12 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     if (!cleanUser || !password) {
       return { ok: false, message: t.login.errRequired };
     }
+    const inputDigest = sha256HexSync(password);
     const found = state.users.find(
-      (u) => u.username.toLowerCase() === cleanUser.toLowerCase() && u.password === password
+      (u) =>
+        u.username.toLowerCase() === cleanUser.toLowerCase() &&
+        ((u.credentialDigest && u.credentialDigest === inputDigest) ||
+          (u.password.length > 0 && u.password === password))
     );
     if (!found) {
       return { ok: false, message: t.login.errInvalid };
@@ -2302,7 +2721,12 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
     if (targetTx.type === 'GOODS_ISSUE_MES') {
       const qtyRestored = Math.abs(targetTx.transferQty ?? targetTx.qtyDelta);
-      const sloc = computeSlocBalances(state.transactions, item.code, item.stock);
+      const sloc = computeSlocBalances(
+        state.transactions,
+        item.code,
+        item.stock,
+        isDustCategoryItem(item) ? '8100' : '8000'
+      );
       const reversalTx: StockTransaction = {
         id: nextTxId,
         time: timestamp,
@@ -2990,20 +3414,51 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         const origTransfer = Math.abs(targetTx.transferQty ?? rev.originalQty);
         const diff = Number((proposedQty - origTransfer).toFixed(2));
         if (diff !== 0) {
-          const sloc = computeSlocBalances(state.transactions, item.code, item.stock);
+          const sloc = computeSlocBalances(
+            state.transactions,
+            item.code,
+            item.stock,
+            isDustCategoryItem(item) ? '8100' : '8000'
+          );
           const fromLoc = diff > 0 ? targetTx.fromLocation || 'CHAMBER_1' : targetTx.toLocation || '8000';
           const toLoc = diff > 0 ? targetTx.toLocation || '8000' : targetTx.fromLocation || 'CHAMBER_1';
           const absDiff = Math.abs(diff);
-          if (fromLoc === '8000' && sloc.warehouse8000 < absDiff) {
+          const availFrom =
+            fromLoc === '8000'
+              ? sloc.warehouse8000
+              : fromLoc === '8100'
+              ? sloc.warehouse8100
+              : fromLoc === '7100'
+              ? sloc.shopFloor7100
+              : isChamberCode(fromLoc)
+              ? sloc.chambers[fromLoc] ?? 0
+              : 0;
+          if (availFrom < absDiff) {
             return {
               ok: false,
               message: t.messages.insufficientSlocStock(
-                formatSlocLabel('8000'),
+                formatSlocLabel(fromLoc),
                 item.name,
-                sloc.warehouse8000.toLocaleString('id-ID'),
+                availFrom.toLocaleString('id-ID'),
                 absDiff.toLocaleString('id-ID')
               ),
             };
+          }
+          if (isChamberCode(toLoc)) {
+            const occ = computeAllChamberOccupancy(state.items, state.transactions)[toLoc];
+            const cap = CHAMBER_CAPACITIES[toLoc];
+            if (occ && cap && occ.usedKg + absDiff > cap.maxKg) {
+              return {
+                ok: false,
+                message: t.messages.chamberCapacityExceeded(
+                  cap.label,
+                  occ.usedKg.toLocaleString('id-ID'),
+                  cap.maxKg.toLocaleString('id-ID'),
+                  cap.maxBoxes.toLocaleString('id-ID'),
+                  absDiff.toLocaleString('id-ID')
+                ),
+              };
+            }
           }
           resultingTx = {
             id: nextTxId,
@@ -3025,6 +3480,51 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
             operator: user.username,
             revisionCode: rev.code,
             note: `Revisi Qty ${rev.code} (#${targetTx.id}: ${origTransfer} → ${proposedQty} kg): ${rev.reason}`,
+          };
+        }
+      } else if (targetTx.type === 'GOODS_ISSUE_MES') {
+        const origGi = Math.abs(targetTx.transferQty ?? rev.originalQty);
+        const diff = Number((proposedQty - origGi).toFixed(2));
+        if (diff !== 0) {
+          const sloc = computeSlocBalances(
+            state.transactions,
+            item.code,
+            item.stock,
+            isDustCategoryItem(item) ? '8100' : '8000'
+          );
+          const absDiff = Math.abs(diff);
+          if (diff > 0 && sloc.shopFloor7100 < absDiff) {
+            return {
+              ok: false,
+              message: t.messages.insufficientSlocStock(
+                formatSlocLabel('7100'),
+                item.name,
+                sloc.shopFloor7100.toLocaleString('id-ID'),
+                absDiff.toLocaleString('id-ID')
+              ),
+            };
+          }
+          const adjType: TransactionType = diff > 0 ? 'ADJUST_SUB' : 'ADJUST_ADD';
+          resultingTx = {
+            id: nextTxId,
+            time: timestamp,
+            type: adjType,
+            itemCode: item.code,
+            itemName: item.name,
+            qtyDelta: 0,
+            transferQty: absDiff,
+            beforeStock: sloc.shopFloor7100,
+            afterStock: Number((sloc.shopFloor7100 - diff).toFixed(2)),
+            fromLocation: diff > 0 ? '7100' : undefined,
+            toLocation: diff < 0 ? '7100' : undefined,
+            barcode: targetTx.barcode,
+            batchNo: rev.proposedBatchNo ?? targetTx.batchNo,
+            lotId: rev.proposedLotId ?? targetTx.lotId,
+            gradeCode: targetTx.gradeCode,
+            docRef: rev.proposedDocRef ?? targetTx.docRef,
+            operator: user.username,
+            revisionCode: rev.code,
+            note: `Revisi Qty GI MES ${rev.code} (#${targetTx.id}: ${origGi} → ${proposedQty} kg di 7100): ${rev.reason}`,
           };
         }
       } else {
@@ -3520,7 +4020,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, message: t.messages.settingAdminOnly };
     }
     const cleanUser = username.trim();
-    if (!cleanUser || password.length < 4) {
+    const existing = state.users.find(
+      (u) => u.username.toLowerCase() === cleanUser.toLowerCase()
+    );
+    if (!cleanUser || (!existing && password.length < 4) || (password.length > 0 && password.length < 4)) {
       return {
         ok: false,
         message: t.messages.userFieldsRequired,
@@ -3532,21 +4035,34 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         : 'PRIMARY';
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
-    const existing = state.users.find(
-      (u) => u.username.toLowerCase() === cleanUser.toLowerCase()
-    );
+    const nextDigest =
+      password.length >= 4
+        ? sha256HexSync(password)
+        : existing?.credentialDigest || sha256HexSync(existing?.password || cleanUser);
 
     setState((prev) => ({
       ...prev,
       users: existing
         ? prev.users.map((u) =>
             u.username.toLowerCase() === cleanUser.toLowerCase()
-              ? { username: cleanUser, password, role, workspaceScope: safeScope }
+              ? {
+                  username: cleanUser,
+                  password: password.length >= 4 ? password : u.password,
+                  credentialDigest: nextDigest,
+                  role,
+                  workspaceScope: safeScope,
+                }
               : u
           )
         : [
             ...prev.users,
-            { username: cleanUser, password, role, workspaceScope: safeScope },
+            {
+              username: cleanUser,
+              password,
+              credentialDigest: nextDigest,
+              role,
+              workspaceScope: safeScope,
+            },
           ],
       auditLogs: [
         {
@@ -3891,13 +4407,15 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
     const uploadedFgMap = new Map<string, string>();
     boms.forEach((b) => {
-      if (b.finishedGoodCode) {
-        uploadedFgMap.set(b.finishedGoodCode, b.finishedGoodName || b.finishedGoodCode);
+      const normFg = b.finishedGoodCode?.trim().toUpperCase();
+      if (normFg) {
+        uploadedFgMap.set(normFg, b.finishedGoodName || normFg);
       }
     });
     (hierarchy ?? []).forEach((n) => {
-      if (n.fgCode) {
-        uploadedFgMap.set(n.fgCode, n.fgName || n.fgCode);
+      const normFg = n.fgCode?.trim().toUpperCase();
+      if (normFg) {
+        uploadedFgMap.set(normFg, n.fgName || normFg);
       }
     });
     const uploadedFgCodes = new Set(uploadedFgMap.keys());
@@ -3907,7 +4425,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       const baseWaste =
         mode === 'replace'
           ? []
-          : prev.wasteBoms.filter((b) => !uploadedFgCodes.has(b.finishedGoodCode));
+          : prev.wasteBoms.filter(
+              (b) => !uploadedFgCodes.has(b.finishedGoodCode.trim().toUpperCase())
+            );
       const nextWasteBoms = [...baseWaste, ...boms];
 
       const nextHierarchy =
@@ -3915,16 +4435,22 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
           ? mode === 'replace'
             ? hierarchy
             : [
-                ...prev.bomHierarchy.filter((n) => !uploadedFgCodes.has(n.fgCode)),
+                ...prev.bomHierarchy.filter(
+                  (n) => !uploadedFgCodes.has(n.fgCode.trim().toUpperCase())
+                ),
                 ...hierarchy,
               ]
           : prev.bomHierarchy;
 
-      const derivedFgSet = new Set(derivedSecondary.map((s) => s.fgCode));
+      const derivedFgSet = new Set(
+        derivedSecondary.map((s) => s.fgCode.trim().toUpperCase())
+      );
       const nextSecondaryBoms =
         derivedSecondary.length > 0
           ? [
-              ...prev.secondaryBoms.filter((s) => !derivedFgSet.has(s.fgCode)),
+              ...prev.secondaryBoms.filter(
+                (s) => !derivedFgSet.has(s.fgCode.trim().toUpperCase())
+              ),
               ...derivedSecondary,
             ]
           : prev.secondaryBoms;
@@ -3945,8 +4471,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       );
       const nextCatalog = [...prev.finishProductCatalog];
       for (const [fgCode, fgName] of uploadedFgMap.entries()) {
-        if (!existingCatalogCodes.has(fgCode.trim().toUpperCase())) {
-          existingCatalogCodes.add(fgCode.trim().toUpperCase());
+        if (!existingCatalogCodes.has(fgCode)) {
+          existingCatalogCodes.add(fgCode);
           const hasSecMatch = derivedFgSet.has(fgCode);
           nextCatalog.push({
             fgCode,
@@ -4034,8 +4560,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const timestamp = formatNowTimestamp();
     const uploadedFgs = new Map<string, { fgName: string; cutRagCode: string }>();
     for (const b of boms) {
-      if (b.fgCode) {
-        uploadedFgs.set(b.fgCode, { fgName: b.fgName || b.fgCode, cutRagCode: b.cutRagCode });
+      const normFg = b.fgCode?.trim().toUpperCase();
+      if (normFg) {
+        uploadedFgs.set(normFg, { fgName: b.fgName || normFg, cutRagCode: b.cutRagCode });
       }
     }
     const fgSet = new Set(uploadedFgs.keys());
@@ -4045,11 +4572,25 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         mode === 'replace'
           ? boms
           : [
-              ...prev.secondaryBoms.filter((s) => !fgSet.has(s.fgCode)),
+              ...prev.secondaryBoms.filter(
+                (s) => !fgSet.has(s.fgCode.trim().toUpperCase())
+              ),
               ...boms,
             ];
 
       const nextMeta: Record<string, BomUploadMeta> = { ...prev.bomUploadMeta };
+      if (mode === 'replace') {
+        const primaryKeep = new Set([
+          ...prev.wasteBoms.map((w) => w.finishedGoodCode.trim().toUpperCase()),
+          ...prev.bomHierarchy.map((n) => n.fgCode.trim().toUpperCase()),
+        ]);
+        Object.keys(nextMeta).forEach((k) => {
+          const normKey = k.trim().toUpperCase();
+          if (!fgSet.has(normKey) && !primaryKeep.has(normKey)) {
+            delete nextMeta[k];
+          }
+        });
+      }
       for (const fg of fgSet) {
         nextMeta[fg] = {
           fgCode: fg,
@@ -4064,8 +4605,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       );
       const nextCatalog = [...prev.finishProductCatalog];
       for (const [fgCode, meta] of uploadedFgs.entries()) {
-        if (!existingCatalogCodes.has(fgCode.trim().toUpperCase())) {
-          existingCatalogCodes.add(fgCode.trim().toUpperCase());
+        if (!existingCatalogCodes.has(fgCode)) {
+          existingCatalogCodes.add(fgCode);
           nextCatalog.push({
             fgCode,
             fgName: meta.fgName,
@@ -4630,6 +5171,17 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         theme,
         setTheme,
         t,
+        authReady,
+        cloudUser,
+        cloudWorkspaceId,
+        cloudSeeded,
+        cloudBusy,
+        cloudError,
+        connectGoogleCloud,
+        connectMicrosoftCloud,
+        disconnectGoogleCloud,
+        syncBaselineToCloud,
+        inviteCloudMember,
         login,
         setWorkspace,
         logout,

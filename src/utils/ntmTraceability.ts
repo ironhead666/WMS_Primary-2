@@ -74,6 +74,16 @@ function formatDateValue(val: unknown): string {
     }
   }
   const str = String(val).trim();
+  const ymdSlashOrDash = str.match(/^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})(?:[ T].*)?$/);
+  if (ymdSlashOrDash) {
+    const [, yyyy, mm, dd] = ymdSlashOrDash;
+    return `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
+  }
+  const dmyDash = str.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/);
+  if (dmyDash) {
+    const [, dd, mm, yyyy] = dmyDash;
+    return `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
+  }
   const mdy = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
   if (mdy) {
     const [, p1, p2, yyyy] = mdy;
@@ -295,7 +305,7 @@ export const INITIAL_NTM_LOT_MAPPINGS: NtmLotMapping[] = [
   },
 ];
 
-// 1-Cycle Secondary NTM Waste Records (531 -> 261 -> 101) matched to ESSE CHANGE DOUBLE 20S (2000081001)
+// 1-Cycle Secondary NTM Waste Records matched to ESSE CHANGE DOUBLE 20S (2000081001)
 export const INITIAL_NTM_WASTE_RECORDS: NtmWasteRecord[] = [
   {
     id: 'ntm-wst-01',
@@ -814,7 +824,7 @@ export function computeNtmTraceability(
     ruleByNtmCode.set(r.ntmCode.trim().toUpperCase(), r);
   }
 
-  // Prepare mutable FIFO lot pools sorted chronologically (Movement 101 Purchase Receipt Pool)
+  // Prepare mutable FIFO lot pools sorted chronologically (Purchase Receipt Pool)
   const sortedLots = lotMappings
     .slice()
     .sort((a, b) => a.receivedDate.localeCompare(b.receivedDate) || a.id.localeCompare(b.id))
@@ -922,7 +932,7 @@ export function computeNtmTraceability(
         }
       }
 
-      // Pass 2: Material-level FIFO on Underlying Material Purchase Receipts (101)
+      // Pass 2: Material-level FIFO on Underlying Material Purchase Receipts
       if (remainingNeedKg > 0.001) {
         for (const entry of sortedLots) {
           if (remainingNeedKg <= 0.001) break;

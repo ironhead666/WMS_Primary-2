@@ -5,6 +5,7 @@ export type UserWorkspaceScope = 'PRIMARY' | 'SECONDARY' | 'ALL';
 export interface User {
   username: string;
   password: string;
+  credentialDigest?: string;
   role: UserRole;
   workspaceScope?: UserWorkspaceScope;
 }
@@ -65,7 +66,7 @@ export type SlocFilterKey = 'ALL' | 'CHAMBERS_ALL' | ChamberCode | '8000' | '810
 
 export type SaldoViewMode = 'summary' | 'matrix' | 'wip-7100';
 
-export type GuiTheme = 'light' | 'dark' | 'industrial';
+export type GuiTheme = 'horizon-light' | 'horizon-dark' | 'quartz-light' | 'quartz-dark';
 
 export type TransactionType =
   | 'MOVE_TO_PRODUCTION'

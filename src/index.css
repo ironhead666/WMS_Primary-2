@@ -2,54 +2,55 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --color-success: #15803D;
+  /* SAP Morning Horizon (SAP GUI 8.10 / Fiori Horizon Light) */
+  --color-success: #256F3A;
   --color-on-success: #FFFFFF;
-  --color-success-container: #DCFCE7;
-  --color-on-success-container: #166534;
+  --color-success-container: #EBF8EE;
+  --color-on-success-container: #18512A;
 
   --color-warning: #B45309;
   --color-on-warning: #FFFFFF;
-  --color-warning-container: #FEF3C7;
-  --color-on-warning-container: #92400E;
+  --color-warning-container: #FFF3DD;
+  --color-on-warning-container: #853800;
 
-  --color-light-primary: #0037B0;
+  --color-light-primary: #0070F2;
   --color-light-on-primary: #FFFFFF;
-  --color-light-primary-container: #1D4ED8;
-  --color-light-on-primary-container: #CAD3FF;
+  --color-light-primary-container: #0057D2;
+  --color-light-on-primary-container: #EBF5FF;
 
-  --color-light-secondary: #A73A00;
+  --color-light-secondary: #B44B00;
   --color-light-on-secondary: #FFFFFF;
-  --color-light-secondary-container: #FD651E;
-  --color-light-on-secondary-container: #571A00;
+  --color-light-secondary-container: #E76500;
+  --color-light-on-secondary-container: #4A1C00;
 
-  --color-light-tertiary: #7F2500;
+  --color-light-tertiary: #5D36FF;
   --color-light-on-tertiary: #FFFFFF;
-  --color-light-tertiary-container: #A73400;
-  --color-light-on-tertiary-container: #FFC9B7;
+  --color-light-tertiary-container: #4724CC;
+  --color-light-on-tertiary-container: #EFEAFF;
 
-  --color-light-error: #BA1A1A;
+  --color-light-error: #AA0808;
   --color-light-on-error: #FFFFFF;
-  --color-light-error-container: #FFDAD6;
-  --color-light-on-error-container: #93000A;
+  --color-light-error-container: #FFEBEB;
+  --color-light-on-error-container: #7E0000;
 
-  --color-light-background: #FAF8FF;
-  --color-light-on-background: #1A1B23;
-  --color-light-surface: #FAF8FF;
-  --color-light-surface-dim: #D9D9E5;
-  --color-light-surface-bright: #FAF8FF;
+  --color-light-background: #F5F6F7;
+  --color-light-on-background: #1D2D3E;
+  --color-light-surface: #F5F6F7;
+  --color-light-surface-dim: #DDE3EA;
+  --color-light-surface-bright: #FFFFFF;
   --color-light-surface-container-lowest: #FFFFFF;
-  --color-light-surface-container-low: #F3F2FE;
-  --color-light-surface-container: #EDEDF9;
-  --color-light-surface-container-high: #E8E7F3;
-  --color-light-surface-container-highest: #E2E1ED;
-  --color-light-on-surface: #1A1B23;
-  --color-light-surface-variant: #E0E1F4;
-  --color-light-on-surface-variant: #434655;
-  --color-light-outline: #747686;
-  --color-light-outline-variant: #C4C5D7;
-  --color-light-inverse-surface: #2E3039;
-  --color-light-inverse-on-surface: #F0F0FB;
-  --color-light-inverse-primary: #B7C4FF;
+  --color-light-surface-container-low: #EFF2F5;
+  --color-light-surface-container: #E7ECF0;
+  --color-light-surface-container-high: #DDE4EA;
+  --color-light-surface-container-highest: #D1DBE3;
+  --color-light-on-surface: #1D2D3E;
+  --color-light-surface-variant: #E7ECF0;
+  --color-light-on-surface-variant: #475B6E;
+  --color-light-outline: #6B7F93;
+  --color-light-outline-variant: #D5DCE3;
+  --color-light-inverse-surface: #1D2D3E;
+  --color-light-inverse-on-surface: #FFFFFF;
+  --color-light-inverse-primary: #7CC0FF;
 
   --font-display: "Plus Jakarta Sans", sans-serif;
   --font-headline: "Plus Jakarta Sans", sans-serif;
@@ -141,7 +142,7 @@
 }
 
 @utility rounded-DEFAULT {
-  border-radius: 8px;
+  border-radius: var(--radius-DEFAULT);
 }
 
 @layer base {
@@ -151,104 +152,174 @@
   }
 }
 
-html.dark,
-html[data-theme='dark'] {
+/* SAP Evening Horizon (SAP GUI 8.10 / Fiori Horizon Dark) */
+html[data-theme='horizon-dark'] {
   color-scheme: dark;
 
-  --color-success: #4ade80;
-  --color-on-success: #052e16;
-  --color-success-container: #113825;
-  --color-on-success-container: #bbf7d0;
+  --color-success: #5DC173;
+  --color-on-success: #06210E;
+  --color-success-container: #133920;
+  --color-on-success-container: #C6F6D5;
 
-  --color-warning: #fbbf24;
-  --color-on-warning: #291802;
-  --color-warning-container: #422d09;
-  --color-on-warning-container: #fde68a;
+  --color-warning: #FFB74D;
+  --color-on-warning: #291800;
+  --color-warning-container: #452B06;
+  --color-on-warning-container: #FFE8C2;
 
-  --color-light-primary: #60a5fa;
-  --color-light-on-primary: #0b1220;
-  --color-light-primary-container: #3b82f6;
-  --color-light-on-primary-container: #eff6ff;
+  --color-light-primary: #4DB1FF;
+  --color-light-on-primary: #081726;
+  --color-light-primary-container: #1B4F8A;
+  --color-light-on-primary-container: #DCEEFF;
 
-  --color-light-secondary: #fb923c;
-  --color-light-on-secondary: #1f1206;
-  --color-light-secondary-container: #ea580c;
-  --color-light-on-secondary-container: #ffedd5;
+  --color-light-secondary: #FF9A4D;
+  --color-light-on-secondary: #241100;
+  --color-light-secondary-container: #7A3400;
+  --color-light-on-secondary-container: #FFE8D6;
 
-  --color-light-tertiary: #f87171;
-  --color-light-on-tertiary: #1f0808;
-  --color-light-tertiary-container: #dc2626;
-  --color-light-on-tertiary-container: #fee2e2;
+  --color-light-tertiary: #B39DFF;
+  --color-light-on-tertiary: #190D3D;
+  --color-light-tertiary-container: #3D2885;
+  --color-light-on-tertiary-container: #E9E2FF;
 
-  --color-light-error: #f87171;
-  --color-light-on-error: #1f0808;
-  --color-light-error-container: #451a1d;
-  --color-light-on-error-container: #fecaca;
+  --color-light-error: #FF7575;
+  --color-light-on-error: #290606;
+  --color-light-error-container: #4A1616;
+  --color-light-on-error-container: #FFD6D6;
 
-  --color-light-background: #0f172a;
-  --color-light-on-background: #f1f5f9;
-  --color-light-surface: #0f172a;
-  --color-light-surface-dim: #090e1a;
-  --color-light-surface-bright: #1e293b;
-  --color-light-surface-container-lowest: #162033;
-  --color-light-surface-container-low: #1e293b;
-  --color-light-surface-container: #243247;
-  --color-light-surface-container-high: #2e3e56;
-  --color-light-surface-container-highest: #384b66;
-  --color-light-on-surface: #f1f5f9;
-  --color-light-surface-variant: #243247;
-  --color-light-on-surface-variant: #94a3b8;
-  --color-light-outline: #64748b;
-  --color-light-outline-variant: #2d3b52;
-  --color-light-inverse-surface: #090e1a;
-  --color-light-inverse-on-surface: #f1f5f9;
-  --color-light-inverse-primary: #93c5fd;
+  --color-light-background: #12171C;
+  --color-light-on-background: #EAECEE;
+  --color-light-surface: #12171C;
+  --color-light-surface-dim: #0C1014;
+  --color-light-surface-bright: #232A32;
+  --color-light-surface-container-lowest: #1D232A;
+  --color-light-surface-container-low: #232A32;
+  --color-light-surface-container: #29323B;
+  --color-light-surface-container-high: #313B46;
+  --color-light-surface-container-highest: #3A4552;
+  --color-light-on-surface: #EAECEE;
+  --color-light-surface-variant: #29323B;
+  --color-light-on-surface-variant: #A9B4BE;
+  --color-light-outline: #6C7B8A;
+  --color-light-outline-variant: #35404D;
+  --color-light-inverse-surface: #0C1014;
+  --color-light-inverse-on-surface: #F0F3F6;
+  --color-light-inverse-primary: #7CC0FF;
 }
 
-html[data-theme='industrial'] {
+/* SAP Quartz Light (SAP GUI 8.00 / Fiori 3 Light) */
+html[data-theme='quartz-light'] {
   color-scheme: light;
 
-  --color-success: #15803d;
-  --color-on-success: #ffffff;
-  --color-success-container: #dcfce7;
-  --color-on-success-container: #166534;
+  --radius-sm: 2px;
+  --radius-DEFAULT: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
 
-  --color-warning: #b45309;
-  --color-on-warning: #ffffff;
-  --color-warning-container: #fef3c7;
-  --color-on-warning-container: #92400e;
+  --color-success: #107E3E;
+  --color-on-success: #FFFFFF;
+  --color-success-container: #ECF9F1;
+  --color-on-success-container: #0B5D2D;
 
-  --color-light-primary: #0f766e;
-  --color-light-on-primary: #ffffff;
-  --color-light-primary-container: #0d9488;
-  --color-light-on-primary-container: #ccfbf1;
+  --color-warning: #B45309;
+  --color-on-warning: #FFFFFF;
+  --color-warning-container: #FEF7EB;
+  --color-on-warning-container: #7C3803;
 
-  --color-light-secondary: #b45309;
-  --color-light-on-secondary: #ffffff;
-  --color-light-secondary-container: #d97706;
-  --color-light-on-secondary-container: #451a03;
+  --color-light-primary: #0A6ED1;
+  --color-light-on-primary: #FFFFFF;
+  --color-light-primary-container: #0854A0;
+  --color-light-on-primary-container: #EBF5FF;
 
-  --color-light-error: #b91c1c;
-  --color-light-on-error: #ffffff;
-  --color-light-error-container: #fee2e2;
-  --color-light-on-error-container: #7f1d1d;
+  --color-light-secondary: #C14600;
+  --color-light-on-secondary: #FFFFFF;
+  --color-light-secondary-container: #DF6E0C;
+  --color-light-on-secondary-container: #431600;
 
-  --color-light-background: #f4f5f7;
-  --color-light-on-background: #111827;
-  --color-light-surface: #f4f5f7;
-  --color-light-surface-dim: #dfe3ea;
-  --color-light-surface-bright: #ffffff;
-  --color-light-surface-container-lowest: #ffffff;
-  --color-light-surface-container-low: #ebeef2;
-  --color-light-surface-container: #e3e7ed;
-  --color-light-surface-container-high: #d9dfe7;
-  --color-light-surface-container-highest: #cfd6e0;
-  --color-light-on-surface: #111827;
-  --color-light-surface-variant: #e3e7ed;
-  --color-light-on-surface-variant: #4b5563;
-  --color-light-outline: #6b7280;
-  --color-light-outline-variant: #cbd2dc;
-  --color-light-inverse-surface: #111827;
-  --color-light-inverse-on-surface: #f9fafb;
-  --color-light-inverse-primary: #5eead4;
+  --color-light-tertiary: #7C3AED;
+  --color-light-on-tertiary: #FFFFFF;
+  --color-light-tertiary-container: #5B21B6;
+  --color-light-on-tertiary-container: #F3E8FF;
+
+  --color-light-error: #BB0000;
+  --color-light-on-error: #FFFFFF;
+  --color-light-error-container: #FFECEC;
+  --color-light-on-error-container: #8A0000;
+
+  --color-light-background: #F7F7F7;
+  --color-light-on-background: #32363A;
+  --color-light-surface: #F7F7F7;
+  --color-light-surface-dim: #E0E0E0;
+  --color-light-surface-bright: #FFFFFF;
+  --color-light-surface-container-lowest: #FFFFFF;
+  --color-light-surface-container-low: #F2F2F2;
+  --color-light-surface-container: #EDEDED;
+  --color-light-surface-container-high: #E5E5E5;
+  --color-light-surface-container-highest: #D9D9D9;
+  --color-light-on-surface: #32363A;
+  --color-light-surface-variant: #EDEDED;
+  --color-light-on-surface-variant: #5A5E62;
+  --color-light-outline: #89919A;
+  --color-light-outline-variant: #D9D9D9;
+  --color-light-inverse-surface: #354A5F;
+  --color-light-inverse-on-surface: #FFFFFF;
+  --color-light-inverse-primary: #91C8F6;
+}
+
+/* SAP Quartz Dark (SAP GUI 8.00 / Fiori 3 Dark) */
+html[data-theme='quartz-dark'] {
+  color-scheme: dark;
+
+  --radius-sm: 2px;
+  --radius-DEFAULT: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  --color-success: #6ED68A;
+  --color-on-success: #072410;
+  --color-success-container: #143B22;
+  --color-on-success-container: #C9F7D6;
+
+  --color-warning: #FFC069;
+  --color-on-warning: #291700;
+  --color-warning-container: #472E08;
+  --color-on-warning-container: #FFEBCC;
+
+  --color-light-primary: #91C8F6;
+  --color-light-on-primary: #09233B;
+  --color-light-primary-container: #1B4D7E;
+  --color-light-on-primary-container: #E5F2FC;
+
+  --color-light-secondary: #FA9650;
+  --color-light-on-secondary: #241000;
+  --color-light-secondary-container: #6E3409;
+  --color-light-on-secondary-container: #FFE8D4;
+
+  --color-light-tertiary: #C4B5FD;
+  --color-light-on-tertiary: #1F104A;
+  --color-light-tertiary-container: #4C1D95;
+  --color-light-on-tertiary-container: #EDE9FE;
+
+  --color-light-error: #FF8888;
+  --color-light-on-error: #2C0808;
+  --color-light-error-container: #4D1919;
+  --color-light-on-error-container: #FFD9D9;
+
+  --color-light-background: #1C2228;
+  --color-light-on-background: #FAFAFA;
+  --color-light-surface: #1C2228;
+  --color-light-surface-dim: #14191F;
+  --color-light-surface-bright: #29313A;
+  --color-light-surface-container-lowest: #232B32;
+  --color-light-surface-container-low: #29313A;
+  --color-light-surface-container: #2E3741;
+  --color-light-surface-container-high: #36414C;
+  --color-light-surface-container-highest: #404C59;
+  --color-light-on-surface: #FAFAFA;
+  --color-light-surface-variant: #2E3741;
+  --color-light-on-surface-variant: #A9B4BE;
+  --color-light-outline: #788591;
+  --color-light-outline-variant: #3A4552;
+  --color-light-inverse-surface: #14191F;
+  --color-light-inverse-on-surface: #FAFAFA;
+  --color-light-inverse-primary: #91C8F6;
 }

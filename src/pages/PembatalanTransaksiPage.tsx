@@ -144,7 +144,7 @@ export function PembatalanTransaksiPage({
   useEffect(() => {
     if (!activeTx) return;
     const absQty =
-      activeTx.type === 'TRANSFER_WAREHOUSE'
+      activeTx.type === 'TRANSFER_WAREHOUSE' || activeTx.type === 'GOODS_ISSUE_MES'
         ? Math.abs(activeTx.transferQty ?? activeTx.qtyDelta)
         : Math.abs(activeTx.qtyDelta);
     setProposedQty(String(absQty));
@@ -181,7 +181,7 @@ export function PembatalanTransaksiPage({
 
   const currentStock = targetItem?.stock ?? 0;
   const origAbsQty = activeTx
-    ? activeTx.type === 'TRANSFER_WAREHOUSE'
+    ? activeTx.type === 'TRANSFER_WAREHOUSE' || activeTx.type === 'GOODS_ISSUE_MES'
       ? Math.abs(activeTx.transferQty ?? activeTx.qtyDelta)
       : Math.abs(activeTx.qtyDelta)
     : 0;
@@ -194,7 +194,7 @@ export function PembatalanTransaksiPage({
     if (kind === 'METADATA_REVISION') {
       return 0;
     }
-    if (activeTx.type === 'TRANSFER_WAREHOUSE') {
+    if (activeTx.type === 'TRANSFER_WAREHOUSE' || activeTx.type === 'GOODS_ISSUE_MES') {
       return 0;
     }
     const parsed = Number(proposedQty);

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { AppShell } from './components/AppShell';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { WmsProvider, useWms } from './context/WmsContext';
 import { DetailStokBarangPage } from './pages/DetailStokBarangPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -219,8 +220,10 @@ function WmsAppContent() {
 
 export default function App() {
   return (
-    <WmsProvider>
-      <WmsAppContent />
-    </WmsProvider>
+    <ErrorBoundary>
+      <WmsProvider>
+        <WmsAppContent />
+      </WmsProvider>
+    </ErrorBoundary>
   );
 }

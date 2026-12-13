@@ -485,7 +485,12 @@ export function computeAllChamberOccupancy(
   };
 
   for (const item of items) {
-    const sloc = computeSlocBalances(transactions, item.code, item.stock);
+    const sloc = computeSlocBalances(
+      transactions,
+      item.code,
+      item.stock,
+      isDustCategoryItem(item) ? '8100' : '8000'
+    );
     for (const ch of CHAMBER_CODES) {
       totals[ch] = Number((totals[ch] + Math.max(0, sloc.chambers[ch])).toFixed(2));
     }

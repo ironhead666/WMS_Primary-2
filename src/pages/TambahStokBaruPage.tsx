@@ -23,6 +23,7 @@ import {
   computeCropYearBalances,
   computeSlocBalances,
   formatSlocLabel,
+  isDustCategoryItem,
   isRawMaterial21DigitItem,
 } from '../utils/barcode';
 import {
@@ -119,7 +120,12 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
   const slocBalances = useMemo(
     () =>
       selectedItem
-        ? computeSlocBalances(transactions, selectedItem.code, selectedItem.stock)
+        ? computeSlocBalances(
+            transactions,
+            selectedItem.code,
+            selectedItem.stock,
+            isDustCategoryItem(selectedItem) ? '8100' : '8000'
+          )
         : null,
     [selectedItem, transactions]
   );

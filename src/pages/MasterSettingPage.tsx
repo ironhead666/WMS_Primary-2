@@ -4,6 +4,8 @@ import {
   AlertCircle,
   BellRing,
   CheckCircle2,
+  Cloud,
+  Database,
   Download,
   Lock,
   Pencil,
@@ -12,6 +14,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Upload,
+  UserPlus,
 } from 'lucide-react';
 import { useWms } from '../context/WmsContext';
 import {
@@ -95,6 +98,13 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
     bulkUpsertReferences,
     upsertUser,
     saveRolePermissions,
+    cloudUser,
+    cloudWorkspaceId,
+    cloudSeeded,
+    cloudBusy,
+    connectGoogleCloud,
+    syncBaselineToCloud,
+    inviteCloudMember,
     t,
   } = useWms();
 
@@ -133,6 +143,9 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
     ok: boolean;
     text: string;
   } | null>(null);
+  const [cloudMsg, setCloudMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [inviteUid, setInviteUid] = useState('');
+  const [inviteRole, setInviteRole] = useState<UserRole>('OPERATOR');
 
   useEffect(() => {
     setDraftPermissions(rolePermissions);
@@ -1306,6 +1319,13 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
                   placeholder={t.setting.passwordPlaceholder}
                   className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md placeholder:text-light-outline focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
                 />
+                {users.some(
+                  (u) => u.username.toLowerCase() === newUsername.trim().toLowerCase()
+                ) && (
+                  <span className="font-body text-label-sm text-light-on-surface-variant">
+                    {t.setting.passwordEditHint}
+                  </span>
+                )}
               </label>
 
               <label className="flex flex-col gap-gutter-xs">
@@ -1473,6 +1493,113 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
           </footer>
         </article>
       </div>
+
+      {/* Cloud Database Sync & Workspace Access */}
+      <article className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+        <header className="flex flex-wrap items-center justify-between gap-gutter-sm">
+          <div className="flex items-center gap-gutter-xs">
+            <Database className="w-5 h-5 text-light-primary shrink-0" aria-hidden="true" />
+            <div>
+              <h3 className="font-headline text-headline-md text-light-on-surface">
+                Database Cloud (Firestore)
+              </h3>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                Simpan seluruh data master, saldo stok, transaksi, BOM, NTM, dan approval ke database cloud.
+              </p>
+            </div>
+          </div>
+          {cloudUser ? (
+            <button
+              type="button"
+              disabled={cloudBusy}
+              onClick={async () => {
+                const res = await syncBaselineToCloud();
+                setCloudMsg({ ok: res.ok, text: res.message });
+              }}
+              className="inline-flex items-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              <Cloud className="w-4 h-4" aria-hidden="true" />
+              <span>
+                {cloudBusy
+                  ? 'Menyimpan...'
+                  : cloudSeeded
+                  ? 'Sinkronkan Ulang Semua Data ke Cloud'
+                  : 'Simpan Semua Data ke Cloud Database'}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={cloudBusy}
+              onClick={async () => {
+                const res = await connectGoogleCloud();
+                setCloudMsg({ ok: res.ok, text: res.message });
+              }}
+              className="inline-flex items-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              <Cloud className="w-4 h-4" aria-hidden="true" />
+              <span>Hubungkan Google untuk Cloud Sync</span>
+            </button>
+          )}
+        </header>
+
+        {cloudUser && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-gutter-sm items-end pt-gutter-sm border-t border-light-outline-variant">
+            <div className="flex flex-col gap-1">
+              <span className="font-label text-label-sm text-light-on-surface-variant">
+                Akun Terhubung &amp; Workspace
+              </span>
+              <span className="font-mono text-mono-sm text-light-on-surface truncate">
+                {cloudUser.email} · {cloudWorkspaceId}
+              </span>
+              <span className="font-mono text-label-sm text-light-on-surface-variant truncate">
+                UID: {cloudUser.uid}
+              </span>
+            </div>
+
+            <label className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-sm text-light-on-surface">
+                Tambah Anggota Cloud (Firebase UID)
+              </span>
+              <input
+                type="text"
+                value={inviteUid}
+                onChange={(e) => setInviteUid(e.target.value)}
+                placeholder="Masukkan Firebase UID rekan..."
+                className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+              />
+            </label>
+
+            <div className="flex items-center gap-gutter-xs">
+              <select
+                value={inviteRole}
+                onChange={(e) => setInviteRole(e.target.value as UserRole)}
+                className="px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:outline-none"
+              >
+                <option value="OPERATOR">{t.common.operator}</option>
+                <option value="MANAGER">{t.common.manager}</option>
+                <option value="VIEWER">{t.common.viewer}</option>
+                <option value="ADMIN">{t.common.admin}</option>
+              </select>
+              <button
+                type="button"
+                disabled={cloudBusy || !inviteUid.trim()}
+                onClick={async () => {
+                  const res = await inviteCloudMember(inviteUid, inviteRole);
+                  setCloudMsg({ ok: res.ok, text: res.message });
+                  if (res.ok) setInviteUid('');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low text-light-on-surface font-label text-label-sm hover:border-light-primary whitespace-nowrap disabled:opacity-50"
+              >
+                <UserPlus className="w-4 h-4" aria-hidden="true" />
+                <span>Tambah UID</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {renderInlineMsg(cloudMsg)}
+      </article>
     </>
   );
 }

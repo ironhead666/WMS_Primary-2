@@ -591,7 +591,7 @@ export function SecondaryNtmTraceabilityPanel() {
 
   return (
     <div className="flex flex-col gap-gutter-lg">
-      {/* Bonded Zone Best Practice Blueprint Card (Movement 531 -> UOM Conv -> Material FIFO -> 261 -> 101) */}
+      {/* Bonded Zone Best Practice Blueprint Card (Waste KG -> UOM Conv -> Material FIFO -> Receipt -> No. AJU) */}
       <section
         aria-label={t.traceability.bondedZoneTitle}
         className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
@@ -1016,6 +1016,25 @@ export function SecondaryNtmTraceabilityPanel() {
                   </label>
                   <label className="flex flex-col gap-0.5">
                     <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmSupCatLabel}
+                    </span>
+                    <select
+                      value={draftCategory}
+                      onChange={(e) => setDraftCategory(e.target.value as NtmCategory)}
+                      className="px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm"
+                    >
+                      <option value="FILTER_ROD">FILTER_ROD</option>
+                      <option value="CIGARETTE_PAPER">CIGARETTE_PAPER</option>
+                      <option value="TIPPING_PAPER">TIPPING_PAPER</option>
+                      <option value="INNER_LINER_FOIL">INNER_LINER_FOIL</option>
+                      <option value="PACK_BLANK">PACK_BLANK</option>
+                      <option value="BOPP_FILM">BOPP_FILM</option>
+                      <option value="TEAR_TAPE">TEAR_TAPE</option>
+                      <option value="CARTON_BOX">CARTON_BOX</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
                       {t.traceability.ntmSupNativeUomLabel}
                     </span>
                     <select
@@ -1093,7 +1112,7 @@ export function SecondaryNtmTraceabilityPanel() {
           </div>
         </article>
 
-        {/* Upload Centers for WMS Lot + Original Lot, No. AJU Mapping, and Waste 531 */}
+        {/* Upload Centers for WMS Lot + Original Lot, No. AJU Mapping, and NTM Waste */}
         <article className="lg:col-span-7 rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
           <div className="flex flex-col gap-0.5">
             <div className="flex items-center gap-2">
@@ -1440,7 +1459,7 @@ export function SecondaryNtmTraceabilityPanel() {
           </div>
         </div>
 
-        {/* Tab 1: NTM Traceability Results (531 -> UOM Conv -> Material FIFO -> 261 -> 101 & No AJU) */}
+        {/* Tab 1: NTM Traceability Results (Waste KG -> UOM Conv -> Material FIFO -> Receipt & No. AJU) */}
         {subTab === 'trace' && (
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left">

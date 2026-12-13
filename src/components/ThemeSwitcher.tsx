@@ -1,4 +1,4 @@
-import { Contrast, Moon, Sun } from 'lucide-react';
+import { Layers, Moon, Palette, Sun } from 'lucide-react';
 import { useWms } from '../context/WmsContext';
 import { GuiTheme } from '../types/wms';
 
@@ -9,10 +9,49 @@ interface ThemeSwitcherProps {
 export function ThemeSwitcher({ variant = 'header' }: ThemeSwitcherProps) {
   const { theme, setTheme, t } = useWms();
 
-  const options: { id: GuiTheme; label: string; icon: typeof Sun }[] = [
-    { id: 'light', label: t.common.themeLight, icon: Sun },
-    { id: 'dark', label: t.common.themeDark, icon: Moon },
-    { id: 'industrial', label: t.common.themeIndustrial, icon: Contrast },
+  const family: 'horizon' | 'quartz' = theme.startsWith('quartz') ? 'quartz' : 'horizon';
+  const isDark = theme.endsWith('-dark');
+
+  const selectFamily = (nextFamily: 'horizon' | 'quartz') => {
+    const nextTheme: GuiTheme = `${nextFamily}-${isDark ? 'dark' : 'light'}`;
+    setTheme(nextTheme);
+  };
+
+  const toggleMode = () => {
+    const nextTheme: GuiTheme = `${family}-${isDark ? 'light' : 'dark'}`;
+    setTheme(nextTheme);
+  };
+
+  const activeThemeLabel =
+    theme === 'horizon-light'
+      ? t.common.themeHorizonLight
+      : theme === 'horizon-dark'
+      ? t.common.themeHorizonDark
+      : theme === 'quartz-light'
+      ? t.common.themeQuartzLight
+      : t.common.themeQuartzDark;
+
+  const families: {
+    id: 'horizon' | 'quartz';
+    label: string;
+    version: string;
+    title: string;
+    icon: typeof Palette;
+  }[] = [
+    {
+      id: 'horizon',
+      label: t.common.themeHorizon,
+      version: '8.10',
+      title: isDark ? t.common.themeHorizonDark : t.common.themeHorizonLight,
+      icon: Palette,
+    },
+    {
+      id: 'quartz',
+      label: t.common.themeQuartz,
+      version: '8.00',
+      title: isDark ? t.common.themeQuartzDark : t.common.themeQuartzLight,
+      icon: Layers,
+    },
   ];
 
   if (variant === 'light') {
@@ -20,17 +59,17 @@ export function ThemeSwitcher({ variant = 'header' }: ThemeSwitcherProps) {
       <div
         role="group"
         aria-label={t.common.themeLabel}
-        className="inline-flex items-center gap-1 p-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant"
+        className="inline-flex items-center gap-1 p-1 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant whitespace-nowrap shrink-0"
       >
-        {options.map((opt) => {
-          const Icon = opt.icon;
-          const active = theme === opt.id;
+        {families.map((fam) => {
+          const Icon = fam.icon;
+          const active = family === fam.id;
           return (
             <button
-              key={opt.id}
+              key={fam.id}
               type="button"
-              onClick={() => setTheme(opt.id)}
-              title={`${t.common.themeLabel}: ${opt.label}`}
+              onClick={() => selectFamily(fam.id)}
+              title={fam.title}
               aria-pressed={active}
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm font-label text-label-sm transition-colors duration-state-change whitespace-nowrap shrink-0 ${
                 active
@@ -39,10 +78,27 @@ export function ThemeSwitcher({ variant = 'header' }: ThemeSwitcherProps) {
               }`}
             >
               <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>{opt.label}</span>
+              <span>{fam.label}</span>
+              <span className="font-mono opacity-80">{fam.version}</span>
             </button>
           );
         })}
+        <span className="h-4 w-px bg-light-outline-variant mx-0.5 shrink-0" aria-hidden="true" />
+        <button
+          type="button"
+          onClick={toggleMode}
+          title={activeThemeLabel}
+          aria-pressed={isDark}
+          aria-label={`${t.common.themeLabel}: ${activeThemeLabel}`}
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-sm font-label text-label-sm text-light-on-surface-variant hover:text-light-on-surface transition-colors duration-state-change whitespace-nowrap shrink-0"
+        >
+          {isDark ? (
+            <Moon className="w-3.5 h-3.5 text-light-primary shrink-0" aria-hidden="true" />
+          ) : (
+            <Sun className="w-3.5 h-3.5 text-warning shrink-0" aria-hidden="true" />
+          )}
+          <span>{isDark ? t.common.themeModeDark : t.common.themeModeLight}</span>
+        </button>
       </div>
     );
   }
@@ -51,17 +107,17 @@ export function ThemeSwitcher({ variant = 'header' }: ThemeSwitcherProps) {
     <div
       role="group"
       aria-label={t.common.themeLabel}
-      className="inline-flex items-center gap-1 p-1 rounded-DEFAULT bg-light-surface-container-highest/15 border border-light-outline/30"
+      className="inline-flex items-center gap-1 p-1 rounded-DEFAULT bg-light-surface-container-highest/10 border border-light-inverse-on-surface/20 whitespace-nowrap shrink-0"
     >
-      {options.map((opt) => {
-        const Icon = opt.icon;
-        const active = theme === opt.id;
+      {families.map((fam) => {
+        const Icon = fam.icon;
+        const active = family === fam.id;
         return (
           <button
-            key={opt.id}
+            key={fam.id}
             type="button"
-            onClick={() => setTheme(opt.id)}
-            title={`${t.common.themeLabel}: ${opt.label}`}
+            onClick={() => selectFamily(fam.id)}
+            title={fam.title}
             aria-pressed={active}
             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-sm font-label text-label-sm transition-colors duration-state-change whitespace-nowrap shrink-0 ${
               active
@@ -70,10 +126,32 @@ export function ThemeSwitcher({ variant = 'header' }: ThemeSwitcherProps) {
             }`}
           >
             <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span className="hidden sm:inline">{opt.label}</span>
+            <span>{fam.label}</span>
+            <span className="hidden md:inline font-mono opacity-80">{fam.version}</span>
           </button>
         );
       })}
+      <span
+        className="h-4 w-px bg-light-inverse-on-surface/20 mx-0.5 shrink-0"
+        aria-hidden="true"
+      />
+      <button
+        type="button"
+        onClick={toggleMode}
+        title={activeThemeLabel}
+        aria-pressed={isDark}
+        aria-label={`${t.common.themeLabel}: ${activeThemeLabel}`}
+        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm font-label text-label-sm text-light-inverse-on-surface/85 hover:text-light-inverse-on-surface transition-colors duration-state-change whitespace-nowrap shrink-0"
+      >
+        {isDark ? (
+          <Moon className="w-3.5 h-3.5 text-light-inverse-primary shrink-0" aria-hidden="true" />
+        ) : (
+          <Sun className="w-3.5 h-3.5 text-light-inverse-primary shrink-0" aria-hidden="true" />
+        )}
+        <span className="hidden lg:inline">
+          {isDark ? t.common.themeModeDark : t.common.themeModeLight}
+        </span>
+      </button>
     </div>
   );
 }

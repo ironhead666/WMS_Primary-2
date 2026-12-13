@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, Factory, Layers, LogIn, ShieldCheck } from 'lucide-react';
+import { Cloud, Eye, EyeOff, Factory, Layers, LogIn, LogOut, ShieldCheck } from 'lucide-react';
 import { LanguageSwitcher } from '../components/LanguageSwitcher';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { useWms } from '../context/WmsContext';
@@ -20,7 +20,17 @@ const SECONDARY_TO_PRIMARY_DEMO: Record<string, { u: string; p: string }> = {
 };
 
 export function LoginPage() {
-  const { login, t } = useWms();
+  const {
+    login,
+    t,
+    authReady,
+    cloudUser,
+    cloudBusy,
+    cloudError,
+    connectGoogleCloud,
+    connectMicrosoftCloud,
+    disconnectGoogleCloud,
+  } = useWms();
   const [workspace, setWorkspace] = useState<ProcessStage>('PRIMARY');
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('admin123');
@@ -150,6 +160,101 @@ export function LoginPage() {
               {t.login.cardSubtitle}
             </p>
           </header>
+
+          <div className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low p-3 flex flex-col gap-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Cloud className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="font-label text-label-sm text-light-on-surface truncate">
+                      {cloudUser
+                        ? cloudUser.email || cloudUser.displayName
+                        : t.login.cloudDbTitle}
+                    </p>
+                    {cloudUser?.email?.toLowerCase().endsWith('@ktng.co.id') && (
+                      <span className="px-1.5 py-0.5 rounded-sm bg-light-primary/15 text-light-primary font-mono text-[11px] font-semibold">
+                        {t.login.cloudCorpBadge}
+                      </span>
+                    )}
+                  </div>
+                  <p className="font-body text-label-sm text-light-on-surface-variant truncate">
+                    {!authReady
+                      ? t.login.cloudChecking
+                      : cloudUser
+                      ? t.login.cloudActive
+                      : t.login.cloudHint}
+                  </p>
+                </div>
+              </div>
+              {cloudUser && (
+                <button
+                  type="button"
+                  disabled={cloudBusy}
+                  onClick={() => void disconnectGoogleCloud()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface-variant font-label text-label-sm hover:text-light-on-surface whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t.login.cloudDisconnect}</span>
+                </button>
+              )}
+            </div>
+
+            {!cloudUser && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  disabled={!authReady || cloudBusy}
+                  onClick={async () => {
+                    const res = await connectMicrosoftCloud();
+                    setFeedback({ ok: res.ok, text: res.message });
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container transition-colors whitespace-nowrap disabled:opacity-50"
+                >
+                  <svg
+                    className="w-3.5 h-3.5 shrink-0"
+                    viewBox="0 0 21 21"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <rect x="1" y="1" width="9" height="9" fill="#F25022" />
+                    <rect x="11" y="1" width="9" height="9" fill="#7FBA00" />
+                    <rect x="1" y="11" width="9" height="9" fill="#00A4EF" />
+                    <rect x="11" y="11" width="9" height="9" fill="#FFB900" />
+                  </svg>
+                  <span>
+                    {cloudBusy ? t.login.cloudMicrosoftConnecting : t.login.cloudMicrosoftBtn}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!authReady || cloudBusy}
+                  onClick={async () => {
+                    const res = await connectGoogleCloud();
+                    if (!res.ok) {
+                      setFeedback({ ok: false, text: res.message });
+                    }
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface font-label text-label-sm hover:border-light-primary transition-colors whitespace-nowrap disabled:opacity-50"
+                >
+                  <Cloud className="w-3.5 h-3.5 text-light-primary shrink-0" aria-hidden="true" />
+                  <span>{cloudBusy ? t.login.cloudGoogleConnecting : t.login.cloudGoogleBtn}</span>
+                </button>
+              </div>
+            )}
+
+            {!cloudUser && (
+              <p className="font-body text-[11px] leading-snug text-light-on-surface-variant">
+                {t.login.microsoftTeamsNote}
+              </p>
+            )}
+
+            {cloudError && (
+              <p className="font-body text-label-sm text-light-error break-words">
+                {cloudError}
+              </p>
+            )}
+          </div>
 
           <form onSubmit={handleSubmit} className="flex flex-col gap-gutter-md">
             <fieldset className="flex flex-col gap-gutter-xs">

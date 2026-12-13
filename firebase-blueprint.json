@@ -1,0 +1,714 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Non-PII workspace user profile indexed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "defaultWorkspaceId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "defaultWorkspaceId", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "PII-isolated account metadata for the authenticated owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "emailVerified": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "emailVerified", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted admin registry keyed by Firebase UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "grantedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "grantedBy", "createdAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Plant WMS workspace root container.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "seeded": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["workspaceId", "name", "ownerId", "seeded", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Authorized member entry for a workspace.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["ADMIN", "MANAGER", "OPERATOR", "VIEWER"],
+          "maxLength": 16
+        },
+        "addedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "role", "addedBy", "createdAt", "updatedAt"]
+    },
+    "StockItemRecord": {
+      "title": "StockItemRecord",
+      "description": "Inventory master item and live balance.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "grade": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "stock": {
+          "type": "number"
+        },
+        "minThreshold": {
+          "type": "number"
+        },
+        "qtyRule": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["code", "name", "category", "grade", "stock", "minThreshold", "qtyRule", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "StockTransactionRecord": {
+      "title": "StockTransactionRecord",
+      "description": "Immutable/revisable stock ledger transaction.",
+      "type": "object",
+      "properties": {
+        "txId": {
+          "type": "number"
+        },
+        "time": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "type": {
+          "type": "string",
+          "enum": ["MOVE_TO_PRODUCTION", "GOODS_ISSUE_MES", "TRANSFER_WAREHOUSE", "STOCK_IN", "STOCK_OUT", "ADJUST_ADD", "ADJUST_SUB"],
+          "maxLength": 32
+        },
+        "itemCode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "itemName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "qtyDelta": {
+          "type": "number"
+        },
+        "beforeStock": {
+          "type": "number"
+        },
+        "afterStock": {
+          "type": "number"
+        },
+        "barcode": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "operator": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "meta": {
+          "type": "object"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["txId", "time", "type", "itemCode", "itemName", "qtyDelta", "beforeStock", "afterStock", "barcode", "operator", "note", "meta", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "AuditLogRecord": {
+      "title": "AuditLogRecord",
+      "description": "WMS operation audit trail entry.",
+      "type": "object",
+      "properties": {
+        "logId": {
+          "type": "number"
+        },
+        "time": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "user": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "action": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "target": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["logId", "time", "user", "action", "target", "detail", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "WasteRecordDoc": {
+      "title": "WasteRecordDoc",
+      "description": "Primary and Secondary waste traceability record.",
+      "type": "object",
+      "properties": {
+        "recordId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "wasteDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "itemCode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "itemName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "wasteQty": {
+          "type": "number"
+        },
+        "lineOrReason": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "batchRef": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sourceFile": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "uploadedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "meta": {
+          "type": "object"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["recordId", "wasteDate", "itemCode", "itemName", "wasteQty", "lineOrReason", "batchRef", "sourceFile", "uploadedAt", "meta", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "RevisionRequestDoc": {
+      "title": "RevisionRequestDoc",
+      "description": "Approval and revision request workflow document.",
+      "type": "object",
+      "properties": {
+        "revId": {
+          "type": "number"
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "txId": {
+          "type": "number"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["VOID_REVERSAL", "QTY_REVISION", "METADATA_REVISION"],
+          "maxLength": 32
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING_MANAGER", "APPROVED_FOR_ADMIN", "REJECTED_BY_MANAGER", "EXECUTED", "REJECTED_BY_ADMIN"],
+          "maxLength": 32
+        },
+        "requestedBy": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "requestedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "originalQty": {
+          "type": "number"
+        },
+        "originalQtyDelta": {
+          "type": "number"
+        },
+        "originalNote": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "meta": {
+          "type": "object"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["revId", "code", "txId", "kind", "status", "requestedBy", "requestedAt", "reason", "originalQty", "originalQtyDelta", "originalNote", "meta", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "BomTargetDoc": {
+      "title": "BomTargetDoc",
+      "description": "Finish Product BOM registry target and upload metadata.",
+      "type": "object",
+      "properties": {
+        "fgCode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "fgName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "stage": {
+          "type": "string",
+          "enum": ["PRIMARY", "SECONDARY"],
+          "maxLength": 16
+        },
+        "cutRagCode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "uom": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "uploadMeta": {
+          "type": "object"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["fgCode", "fgName", "stage", "cutRagCode", "uom", "notes", "uploadMeta", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "BomEntryDoc": {
+      "title": "BomEntryDoc",
+      "description": "Normalized BOM row entry (waste BOM, hierarchy node, or secondary BOM).",
+      "type": "object",
+      "properties": {
+        "entryId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["WASTE_BOM", "HIERARCHY_NODE", "SECONDARY_BOM"],
+          "maxLength": 24
+        },
+        "fgCode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "payload": {
+          "type": "object"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["entryId", "kind", "fgCode", "payload", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "SecondaryTraceDoc": {
+      "title": "SecondaryTraceDoc",
+      "description": "Secondary production GR, NTM lot mapping, NTM conversion rule, or NTM waste record.",
+      "type": "object",
+      "properties": {
+        "docKey": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["SECONDARY_GR", "NTM_LOT", "NTM_RULE", "NTM_WASTE"],
+          "maxLength": 24
+        },
+        "payload": {
+          "type": "object"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["docKey", "kind", "payload", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "WmsOperatorDoc": {
+      "title": "WmsOperatorDoc",
+      "description": "Plant operational role account with hashed credential digest.",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "role": {
+          "type": "string",
+          "enum": ["ADMIN", "OPERATOR", "MANAGER", "VIEWER"],
+          "maxLength": 16
+        },
+        "workspaceScope": {
+          "type": "string",
+          "enum": ["PRIMARY", "SECONDARY", "ALL"],
+          "maxLength": 16
+        },
+        "credentialDigest": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["username", "role", "workspaceScope", "credentialDigest", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "MasterGradeDoc": {
+      "title": "MasterGradeDoc",
+      "description": "Tobacco/NTM grade mapping to SAP material code.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "defaultQty": {
+          "type": "number"
+        },
+        "targetItemCode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "gradeType": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["code", "defaultQty", "targetItemCode", "gradeType", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "WorkspaceSettingDoc": {
+      "title": "WorkspaceSettingDoc",
+      "description": "Configuration document (references, alert settings, or role permissions).",
+      "type": "object",
+      "properties": {
+        "settingKey": {
+          "type": "string",
+          "enum": ["references", "alerts", "role_permissions"],
+          "maxLength": 32
+        },
+        "payload": {
+          "type": "object"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["settingKey", "payload", "updatedByUid", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Non-PII user workspace profile"
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "PII-isolated email and verification record"
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Bootstrapped and promoted system admin UIDs"
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "WMS plant workspace container"
+    },
+    "/workspaces/{workspaceId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Authorized workspace Google account members"
+    },
+    "/workspaces/{workspaceId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/StockItemRecord" },
+      "description": "Stock master items and current inventory balances"
+    },
+    "/workspaces/{workspaceId}/transactions/{txDocId}": {
+      "schema": { "$ref": "#/entities/StockTransactionRecord" },
+      "description": "Stock movement and ledger transactions"
+    },
+    "/workspaces/{workspaceId}/auditLogs/{logDocId}": {
+      "schema": { "$ref": "#/entities/AuditLogRecord" },
+      "description": "Audit logs"
+    },
+    "/workspaces/{workspaceId}/wasteRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/WasteRecordDoc" },
+      "description": "Primary and Secondary waste records"
+    },
+    "/workspaces/{workspaceId}/revisions/{revDocId}": {
+      "schema": { "$ref": "#/entities/RevisionRequestDoc" },
+      "description": "Transaction revision and approval workflow requests"
+    },
+    "/workspaces/{workspaceId}/bomTargets/{fgCode}": {
+      "schema": { "$ref": "#/entities/BomTargetDoc" },
+      "description": "Finish Product BOM registry targets"
+    },
+    "/workspaces/{workspaceId}/bomEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/BomEntryDoc" },
+      "description": "BOM hierarchy nodes, waste BOM rows, and secondary BOM entries"
+    },
+    "/workspaces/{workspaceId}/secondaryTrace/{docKey}": {
+      "schema": { "$ref": "#/entities/SecondaryTraceDoc" },
+      "description": "Secondary GR, NTM lot mappings, conversion rules, and NTM waste records"
+    },
+    "/workspaces/{workspaceId}/wmsUsers/{userKey}": {
+      "schema": { "$ref": "#/entities/WmsOperatorDoc" },
+      "description": "WMS plant operational accounts (hashed digest only)"
+    },
+    "/workspaces/{workspaceId}/grades/{gradeCode}": {
+      "schema": { "$ref": "#/entities/MasterGradeDoc" },
+      "description": "Master grade code mappings"
+    },
+    "/workspaces/{workspaceId}/settings/{settingKey}": {
+      "schema": { "$ref": "#/entities/WorkspaceSettingDoc" },
+      "description": "References, alert settings, and role permissions"
+    }
+  }
+}

@@ -171,7 +171,7 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
                   ? t.common.brandTitleSecondary
                   : t.common.brandTitle}
               </h1>
-              <p className="font-label text-label-sm text-light-outline-variant truncate max-w-xs sm:max-w-md">
+              <p className="font-label text-label-sm text-light-inverse-on-surface/75 truncate max-w-xs sm:max-w-md">
                 {activeWorkspace === 'SECONDARY'
                   ? t.common.brandSubtitleSecondary
                   : t.common.brandSubtitle}
@@ -183,7 +183,7 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
             <div
               role="group"
               aria-label={t.login.workspaceLabel}
-              className="inline-flex items-center rounded-DEFAULT bg-light-surface-container-highest/10 border border-light-outline/25 p-0.5 shrink-0"
+              className="inline-flex items-center rounded-DEFAULT bg-light-surface-container-highest/10 border border-light-inverse-on-surface/20 p-0.5 shrink-0"
             >
               <button
                 type="button"
@@ -202,7 +202,7 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-sm font-mono text-label-sm whitespace-nowrap transition-colors duration-state-change disabled:opacity-40 disabled:cursor-not-allowed ${
                   activeWorkspace === 'PRIMARY'
                     ? 'bg-light-primary text-light-on-primary'
-                    : 'text-light-outline-variant hover:text-light-inverse-on-surface'
+                    : 'text-light-inverse-on-surface/75 hover:text-light-inverse-on-surface'
                 }`}
               >
                 {!canAccessPrimary && <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />}
@@ -224,8 +224,8 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
                 }
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-sm font-mono text-label-sm whitespace-nowrap transition-colors duration-state-change disabled:opacity-40 disabled:cursor-not-allowed ${
                   activeWorkspace === 'SECONDARY'
-                    ? 'bg-light-secondary text-light-on-primary'
-                    : 'text-light-outline-variant hover:text-light-inverse-on-surface'
+                    ? 'bg-light-secondary text-light-on-secondary'
+                    : 'text-light-inverse-on-surface/75 hover:text-light-inverse-on-surface'
                 }`}
               >
                 {!canAccessSecondary && <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />}
@@ -236,7 +236,7 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
             <ThemeSwitcher variant="header" />
             <LanguageSwitcher variant="header" />
 
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-highest/10 border border-light-outline/25 whitespace-nowrap shrink-0">
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-highest/10 border border-light-inverse-on-surface/20 whitespace-nowrap shrink-0">
               <UserIcon
                 className="w-4 h-4 text-light-inverse-primary shrink-0"
                 aria-hidden="true"
@@ -244,7 +244,7 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
               <span className="font-label text-label-sm text-light-inverse-on-surface">
                 {currentUser?.username ?? 'admin'}
               </span>
-              <span className="text-light-outline-variant" aria-hidden="true">
+              <span className="text-light-inverse-on-surface/45" aria-hidden="true">
                 ·
               </span>
               <span
@@ -253,10 +253,10 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
               >
                 {currentUser?.role ?? 'ADMIN'}
               </span>
-              <span className="text-light-outline-variant" aria-hidden="true">
+              <span className="text-light-inverse-on-surface/45" aria-hidden="true">
                 ·
               </span>
-              <span className="font-mono text-label-sm text-light-outline-variant">
+              <span className="font-mono text-label-sm text-light-inverse-on-surface/75">
                 {userScopeShort}
               </span>
             </div>

@@ -233,7 +233,9 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
 
   const activeStock = useMemo(() => {
     if (!activeItem) return 0;
-    const avail8000 = slocBalances?.warehouse8000 ?? activeItem.stock;
+    const availPool = isDustCategoryItem(activeItem)
+      ? slocBalances?.warehouse8100 ?? activeItem.stock
+      : slocBalances?.warehouse8000 ?? activeItem.stock;
     if (
       parsed.valid &&
       parsed.formatKey === '21' &&
@@ -242,9 +244,9 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
     ) {
       const cyStock =
         cropYearBalances.find((b) => b.cropYear === parsed.cropYearLabel)?.stock ?? 0;
-      return Math.min(cyStock, avail8000);
+      return Math.min(cyStock, availPool);
     }
-    return avail8000;
+    return availPool;
   }, [activeItem, parsed, cropYearBalances, slocBalances]);
 
   const stockEnough = parsed.valid && activeItem ? activeStock >= parsed.finalQty : false;
@@ -406,7 +408,10 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
         type: 'MOVE_TO_PRODUCTION',
         itemCode: parsed.matchedItem.code,
         qty: parsed.finalQty,
-        fromLocation: '8000',
+        fromLocation:
+          parsed.formatKey === 'dust' || isDustCategoryItem(parsed.matchedItem)
+            ? '8100'
+            : '8000',
         toLocation: '7100',
         barcode: parsed.formatKey === 'reclaim' ? cleanScanBarcode : barcodeInput,
         cartonNo: parsed.cartonNo,
@@ -1666,6 +1671,10 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
                   <div className="pt-gutter-xs border-t border-light-outline-variant/70 flex flex-wrap items-center gap-gutter-xs">
                     {slocBalances && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-DEFAULT font-mono text-mono-sm tabular-nums border bg-light-surface-container-lowest text-light-primary border-light-primary/30">
+                        {(activeItem && isDustCategoryItem(activeItem)) ||
+                        slocBalances.warehouse8100 > 0
+                          ? `8100: ${slocBalances.warehouse8100.toLocaleString('id-ID')} kg · `
+                          : ''}
                         8000: {slocBalances.warehouse8000.toLocaleString('id-ID')} kg · Chambers:{' '}
                         {slocBalances.chambersTotal.toLocaleString('id-ID')} kg
                       </span>

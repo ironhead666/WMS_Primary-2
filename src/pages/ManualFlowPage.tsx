@@ -641,7 +641,7 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                           fontFamily="var(--font-mono)"
                           fill="var(--color-light-secondary)"
                         >
-                          Viewer · Mgr→Admin · Void
+                          Pri &amp; Sec Approval · Dash
                         </text>
                         <text
                           x={node.x + 12}
@@ -650,7 +650,7 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                           fontFamily="var(--font-mono)"
                           fill="var(--color-light-on-surface-variant)"
                         >
-                          Append-Only · Excel/CSV
+                          Cloud Sync · Excel · Themes
                         </text>
                       </>
                     )}
@@ -710,7 +710,7 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
             <ul className="flex flex-col gap-1.5">
               {activeNodeInfo.rules.map((rule, idx) => (
                 <li
-                  key={idx}
+                  key={`${selectedNode}-rule-${idx}`}
                   className="flex items-start gap-2 font-body text-body-md text-light-on-surface"
                 >
                   <CheckCircle2
@@ -1002,7 +1002,7 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                   <ul className="flex flex-col gap-1 pt-2 border-t border-light-outline-variant/60">
                     {step.bullets.map((b, i) => (
                       <li
-                        key={i}
+                        key={`${step.stepNo}-b-${i}`}
                         className="flex items-start gap-2 font-body text-body-md text-light-on-surface"
                       >
                         <span className="font-mono text-light-primary mt-0.5">•</span>
