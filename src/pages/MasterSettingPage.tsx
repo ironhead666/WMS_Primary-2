@@ -14,7 +14,10 @@ import {
   Upload,
 } from 'lucide-react';
 import { useWms } from '../context/WmsContext';
-import { INITIAL_ROLE_PERMISSIONS } from '../data/initialData';
+import {
+  INITIAL_ROLE_PERMISSIONS,
+  resolveUserWorkspaceScope,
+} from '../data/initialData';
 import {
   MasterGrade,
   PageId,
@@ -22,6 +25,7 @@ import {
   RoleViewPermissions,
   StockItem,
   UserRole,
+  UserWorkspaceScope,
   ViewPermissionKey,
 } from '../types/wms';
 
@@ -119,6 +123,8 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
   const [newUsername, setNewUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newRole, setNewRole] = useState<UserRole>('OPERATOR');
+  const [newWorkspaceScope, setNewWorkspaceScope] = useState<UserWorkspaceScope>('PRIMARY');
+  const [userScopeFilter, setUserScopeFilter] = useState<'ALL_FILTER' | UserWorkspaceScope>('ALL_FILTER');
   const [userMsg, setUserMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [draftPermissions, setDraftPermissions] =
@@ -155,6 +161,11 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
     items.forEach((i) => map.set(i.code, i.name));
     return map;
   }, [items]);
+
+  const filteredUsers = useMemo(() => {
+    if (userScopeFilter === 'ALL_FILTER') return users;
+    return users.filter((u) => resolveUserWorkspaceScope(u) === userScopeFilter);
+  }, [users, userScopeFilter]);
 
   if (currentUser?.role !== 'ADMIN') {
     return (
@@ -403,12 +414,25 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
   };
 
   const handleSaveUser = () => {
-    const res = upsertUser(newUsername, newPassword, newRole);
+    const res = upsertUser(newUsername, newPassword, newRole, newWorkspaceScope);
     setUserMsg({ ok: res.ok, text: res.message });
     if (res.ok) {
       setNewUsername('');
       setNewPassword('');
     }
+  };
+
+  const handleEditUser = (u: {
+    username: string;
+    password: string;
+    role: UserRole;
+    workspaceScope?: UserWorkspaceScope;
+  }) => {
+    setNewUsername(u.username);
+    setNewPassword(u.password);
+    setNewRole(u.role);
+    setNewWorkspaceScope(resolveUserWorkspaceScope(u));
+    setUserMsg(null);
   };
 
   const handleTogglePermission = (
@@ -1257,7 +1281,7 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
               </p>
             </header>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-sm">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">
               <label className="flex flex-col gap-gutter-xs">
                 <span className="font-label text-label-lg text-light-on-surface">
                   {t.setting.username}
@@ -1299,45 +1323,140 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
                   <option value="ADMIN">{t.common.admin}</option>
                 </select>
               </label>
+
+              <label className="flex flex-col gap-gutter-xs">
+                <span className="font-label text-label-lg text-light-on-surface">
+                  {t.setting.workspaceScope}
+                </span>
+                <select
+                  value={newWorkspaceScope}
+                  onChange={(e) =>
+                    setNewWorkspaceScope(e.target.value as UserWorkspaceScope)
+                  }
+                  className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                >
+                  <option value="PRIMARY">{t.setting.scopePrimary}</option>
+                  <option value="SECONDARY">{t.setting.scopeSecondary}</option>
+                  <option value="ALL">{t.setting.scopeAll}</option>
+                </select>
+              </label>
             </div>
 
             {renderInlineMsg(userMsg)}
 
-            <div className="overflow-x-auto">
+            <div className="flex flex-wrap items-center justify-between gap-gutter-xs">
+              <div className="inline-flex flex-wrap rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-0.5 gap-0.5">
+                {(
+                  [
+                    { id: 'ALL_FILTER', label: t.setting.filterAllUsers },
+                    { id: 'PRIMARY', label: t.common.workspacePrimaryShort },
+                    { id: 'SECONDARY', label: t.common.workspaceSecondaryShort },
+                    { id: 'ALL', label: t.common.workspaceAllShort },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setUserScopeFilter(tab.id)}
+                    className={`px-2.5 py-1 rounded-sm font-label text-label-sm whitespace-nowrap transition-colors duration-state-change ${
+                      userScopeFilter === tab.id
+                        ? 'bg-light-primary text-light-on-primary'
+                        : 'text-light-on-surface-variant hover:text-light-on-surface'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              <span className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
+                {filteredUsers.length} / {users.length}
+              </span>
+            </div>
+
+            <div className="max-h-56 overflow-auto rounded-DEFAULT border border-light-outline-variant">
               <table className="w-full border-collapse text-left">
-                <thead>
-                  <tr className="bg-light-surface-container-low border-y border-light-outline-variant">
+                <thead className="sticky top-0 bg-light-surface-container-low z-10">
+                  <tr className="border-b border-light-outline-variant">
                     <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
                       {t.setting.colUsername}
                     </th>
                     <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
                       {t.setting.colRole}
                     </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.setting.colWorkspace}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant text-center">
+                      {t.setting.colAction}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
-                  {users.map((u) => (
-                    <tr key={u.username}>
-                      <td className="px-3 py-2 font-mono text-mono-sm">
-                        {u.username}
-                      </td>
-                      <td className="px-3 py-2">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-DEFAULT font-label text-label-sm ${
-                            u.role === 'ADMIN'
-                              ? 'bg-light-primary text-light-on-primary'
-                              : u.role === 'MANAGER'
-                              ? 'bg-warning-container text-on-warning-container'
-                              : u.role === 'VIEWER'
-                              ? 'bg-light-surface-container-low border border-light-outline-variant text-light-on-surface-variant'
-                              : 'bg-light-surface-container-high text-light-on-surface'
-                          }`}
-                        >
-                          {u.role === 'VIEWER' ? t.common.viewer : u.role}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredUsers.map((u) => {
+                    const scope = resolveUserWorkspaceScope(u);
+                    const isSelected =
+                      newUsername.trim().toLowerCase() === u.username.toLowerCase();
+                    return (
+                      <tr
+                        key={u.username}
+                        onClick={() => handleEditUser(u)}
+                        className={`cursor-pointer transition-colors duration-state-change ${
+                          isSelected
+                            ? 'bg-light-primary/10'
+                            : 'hover:bg-light-surface-container-low/60'
+                        }`}
+                      >
+                        <td className="px-3 py-2 font-mono text-mono-sm whitespace-nowrap">
+                          {u.username}
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-DEFAULT font-label text-label-sm ${
+                              u.role === 'ADMIN'
+                                ? 'bg-light-primary text-light-on-primary'
+                                : u.role === 'MANAGER'
+                                ? 'bg-warning-container text-on-warning-container'
+                                : u.role === 'VIEWER'
+                                ? 'bg-light-surface-container-low border border-light-outline-variant text-light-on-surface-variant'
+                                : 'bg-light-surface-container-high text-light-on-surface'
+                            }`}
+                          >
+                            {u.role === 'VIEWER' ? t.common.viewer : u.role}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-DEFAULT font-mono text-label-sm border ${
+                              scope === 'ALL'
+                                ? 'bg-light-primary/10 border-light-primary/30 text-light-primary'
+                                : scope === 'SECONDARY'
+                                ? 'bg-light-secondary/10 border-light-secondary/30 text-light-secondary'
+                                : 'bg-light-surface-container-low border-light-outline-variant text-light-on-surface-variant'
+                            }`}
+                          >
+                            {scope === 'ALL'
+                              ? t.common.workspaceAllShort
+                              : scope === 'SECONDARY'
+                              ? t.common.workspaceSecondaryShort
+                              : t.common.workspacePrimaryShort}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-center">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleEditUser(u);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-lowest text-light-primary font-label text-label-sm hover:bg-light-surface-container-low whitespace-nowrap"
+                          >
+                            <Pencil className="w-3 h-3" aria-hidden="true" />
+                            <span>{t.setting.editAction}</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

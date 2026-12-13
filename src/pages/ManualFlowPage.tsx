@@ -174,10 +174,20 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
             {t.manual.subtitle}
           </p>
         </div>
-        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-mono text-label-sm text-light-primary whitespace-nowrap shrink-0">
-          <Workflow className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-          <span>{t.manual.versionBadge}</span>
-        </span>
+        <div className="flex flex-wrap items-center gap-gutter-xs shrink-0">
+          <div className="bg-white rounded-DEFAULT px-2.5 py-1 border border-light-outline-variant/70 flex items-center justify-center shadow-sm">
+            <img
+              src="/assets/aistudio/Logo_ktng_TSPM_16badb63.png"
+              alt="KT&G TSPM"
+              className="h-5 w-auto object-contain"
+              referrerPolicy="no-referrer"
+            />
+          </div>
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-mono text-label-sm text-light-primary whitespace-nowrap shrink-0">
+            <Workflow className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>{t.manual.versionBadge}</span>
+          </span>
+        </div>
       </div>
 
       {/* Section 1: Interactive End-to-End SVG Flowchart + Clickable Node Inspector */}

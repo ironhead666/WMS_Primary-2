@@ -1,14 +1,18 @@
 import {
   AlertSettings,
   AuditLogEntry,
+  BomUploadMeta,
   CutragBomNode,
+  FinishProductBomTarget,
   MasterGrade,
+  ProcessStage,
   ReferenceMaps,
   RevisionRequest,
   RoleViewPermissions,
   StockItem,
   StockTransaction,
   User,
+  UserWorkspaceScope,
   WasteBomEntry,
   WasteRecord,
 } from '../types/wms';
@@ -22,12 +26,102 @@ export {
   INITIAL_SECONDARY_GR_RECORDS,
 } from '../utils/secondaryBomParser';
 
+export function resolveUserWorkspaceScope(
+  user?: Pick<User, 'username' | 'role' | 'workspaceScope'> | null
+): UserWorkspaceScope {
+  if (!user) return 'PRIMARY';
+  if (
+    user.workspaceScope === 'PRIMARY' ||
+    user.workspaceScope === 'SECONDARY' ||
+    user.workspaceScope === 'ALL'
+  ) {
+    return user.workspaceScope;
+  }
+  const lower = user.username.toLowerCase();
+  if (lower === 'admin') return 'ALL';
+  if (lower.startsWith('sec_') || lower.startsWith('secondary')) return 'SECONDARY';
+  return 'PRIMARY';
+}
+
+export function canUserAccessWorkspace(
+  user: Pick<User, 'username' | 'role' | 'workspaceScope'> | null | undefined,
+  workspace: ProcessStage
+): boolean {
+  if (!user) return false;
+  const scope = resolveUserWorkspaceScope(user);
+  return scope === 'ALL' || scope === workspace;
+}
+
 export const INITIAL_USERS: User[] = [
-  { username: 'admin', password: 'admin123', role: 'ADMIN' },
-  { username: 'operator1', password: 'op123', role: 'OPERATOR' },
-  { username: 'manager1', password: 'mgr123', role: 'MANAGER' },
-  { username: 'viewer1', password: 'view123', role: 'VIEWER' },
+  // Cross-Plant Global Admin (Primary & Secondary)
+  { username: 'admin', password: 'admin123', role: 'ADMIN', workspaceScope: 'ALL' },
+  // Primary Plant Separated Accounts
+  { username: 'pri_admin', password: 'pri123', role: 'ADMIN', workspaceScope: 'PRIMARY' },
+  { username: 'manager1', password: 'mgr123', role: 'MANAGER', workspaceScope: 'PRIMARY' },
+  { username: 'operator1', password: 'op123', role: 'OPERATOR', workspaceScope: 'PRIMARY' },
+  { username: 'viewer1', password: 'view123', role: 'VIEWER', workspaceScope: 'PRIMARY' },
+  // Secondary Plant Separated Accounts
+  { username: 'sec_admin', password: 'sec123', role: 'ADMIN', workspaceScope: 'SECONDARY' },
+  { username: 'sec_manager', password: 'sec123', role: 'MANAGER', workspaceScope: 'SECONDARY' },
+  { username: 'sec_operator', password: 'sec123', role: 'OPERATOR', workspaceScope: 'SECONDARY' },
+  { username: 'sec_viewer', password: 'sec123', role: 'VIEWER', workspaceScope: 'SECONDARY' },
 ];
+
+export const INITIAL_FINISH_PRODUCT_CATALOG: FinishProductBomTarget[] = [
+  {
+    fgCode: '1000051968',
+    fgName: 'CUTRAG BLEND; ESSE; B; 13 (PRIMARY CUT RAG)',
+    stage: 'PRIMARY',
+    uom: 'KG',
+    notes: 'SAP CS12 Level 1–4 Baseline Primary Cutrag',
+  },
+  {
+    fgCode: '2000081001',
+    fgName: 'ESSE CHANGE DOUBLE 20S (EXPORT)',
+    stage: 'SECONDARY',
+    cutRagCode: '1000051968',
+    uom: 'BOX',
+    notes: '1-Cycle Baseline Finish Product',
+  },
+  {
+    fgCode: '10000214A0',
+    fgName: 'ESSE LIGHTS INA 20CIG (SAMPLE CS12)',
+    stage: 'SECONDARY',
+    cutRagCode: '1000051974',
+    uom: 'BOX',
+    notes: 'Finish Product menunggu upload BOM aktif ke sistem',
+  },
+  {
+    fgCode: '1000051974',
+    fgName: 'CUTRAG;X;12.7;3A(INA);61(INA);GENERAL;AN',
+    stage: 'PRIMARY',
+    uom: 'KG',
+    notes: 'Cutrag komponen 10000214A0 (menunggu upload BOM)',
+  },
+  {
+    fgCode: '2000081002',
+    fgName: 'ESSE POP 20S (EXPORT)',
+    stage: 'SECONDARY',
+    cutRagCode: '1000051968',
+    uom: 'BOX',
+    notes: 'Menunggu upload BOM Finish Product dari Admin',
+  },
+];
+
+export const INITIAL_BOM_UPLOAD_META: Record<string, BomUploadMeta> = {
+  '1000051968': {
+    fgCode: '1000051968',
+    sourceFile: 'sap_cutrag_1000051968_bom.xlsx',
+    uploadedAt: '2026-12-01 08:00',
+    uploadedBy: 'admin',
+  },
+  '2000081001': {
+    fgCode: '2000081001',
+    sourceFile: 'secondary_finish_product_bom.xlsx',
+    uploadedAt: '2026-12-01 08:05',
+    uploadedBy: 'admin',
+  },
+};
 
 export const INITIAL_ROLE_PERMISSIONS: RoleViewPermissions = {
   ADMIN: {

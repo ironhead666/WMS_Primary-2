@@ -9,10 +9,12 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  Eye,
   FileSpreadsheet,
   FlaskConical,
   GitBranch,
   Link2,
+  Plus,
   RotateCcw,
   Trash2,
   Upload,
@@ -20,7 +22,7 @@ import {
 import { SecondaryNtmTraceabilityPanel } from '../components/SecondaryNtmTraceabilityPanel';
 import { useWms } from '../context/WmsContext';
 import { INITIAL_WASTE_RECORDS } from '../data/initialData';
-import { ProcessStage, WasteRecord } from '../types/wms';
+import { FinishProductBomTarget, ProcessStage, WasteRecord } from '../types/wms';
 import {
   computeSlocBalances,
   exportToCsv,
@@ -33,7 +35,12 @@ import {
   CUTRAG_FG_CODE,
   CUTRAG_HIERARCHICAL_BOM,
   CUTRAG_SAP_BOM_ROWS,
+  deriveWasteEntriesFromHierarchy,
+  downloadSampleBom10000214A0Excel,
   parseBomWorkbookWithHierarchy,
+  SECONDARY_10000214A0_FG_CODE,
+  SECONDARY_10000214A0_FG_NAME,
+  SECONDARY_10000214A0_HIERARCHICAL_BOM,
 } from '../utils/bomParser';
 import {
   downloadDustTemplate,
@@ -137,6 +144,9 @@ export function TraceabilityFifoPage() {
     bomHierarchy,
     secondaryBoms,
     secondaryGrRecords,
+    finishProductCatalog,
+    bomUploadMeta,
+    ntmWasteRecords,
     uploadWasteRecords,
     clearWasteRecords,
     connectSecondaryDustRecords,
@@ -146,6 +156,9 @@ export function TraceabilityFifoPage() {
     uploadSecondaryBoms,
     resetDefaultSecondaryBoms,
     clearSecondaryBoms,
+    registerFinishProductTarget,
+    removeFinishProductTarget,
+    deleteBomForFg,
     uploadSecondaryGrRecords,
     clearSecondaryGrRecords,
     t,
@@ -167,6 +180,7 @@ export function TraceabilityFifoPage() {
   const bomFileInputRef = useRef<HTMLInputElement>(null);
   const secBomFileInputRef = useRef<HTMLInputElement>(null);
   const secGrFileInputRef = useRef<HTMLInputElement>(null);
+  const targetUploadFgRef = useRef<{ fgCode: string; fgName: string } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [pendingClearTarget, setPendingClearTarget] = useState<
     'secBom' | 'secGr' | 'wasteBom' | 'wasteRecords' | null
@@ -177,10 +191,22 @@ export function TraceabilityFifoPage() {
   const [cropYearFilter, setCropYearFilter] = useState('');
   const [stageFilter, setStageFilter] = useState<'ALL' | ProcessStage>('ALL');
   const [bomWasteFilter, setBomWasteFilter] = useState('');
+  const [bomFgFilter, setBomFgFilter] = useState('');
   const [bomViewTab, setBomViewTab] = useState<
-    'hierarchy' | 'waste-rules' | 'secondary-bom' | 'secondary-gr'
-  >('hierarchy');
+    'registry' | 'hierarchy' | 'waste-rules' | 'secondary-bom' | 'secondary-gr'
+  >('registry');
+  const [regStatusFilter, setRegStatusFilter] = useState<'ALL' | 'UPLOADED' | 'MISSING'>('ALL');
+  const [regStageFilter, setRegStageFilter] = useState<'ALL' | ProcessStage>('ALL');
+  const [regSearch, setRegSearch] = useState('');
+  const [newTargetFgCode, setNewTargetFgCode] = useState('');
+  const [newTargetFgName, setNewTargetFgName] = useState('');
+  const [newTargetStage, setNewTargetStage] = useState<ProcessStage>('SECONDARY');
+  const [newTargetCutRag, setNewTargetCutRag] = useState('');
   const [bomLevelFilter, setBomLevelFilter] = useState('');
+  const [bomHierarchySource, setBomHierarchySource] = useState<'active' | 'sample-10000214A0'>('active');
+  const [showSample10000214A0, setShowSample10000214A0] = useState(false);
+  const [sampleLevelFilter, setSampleLevelFilter] = useState('');
+  const [sampleTypeFilter, setSampleTypeFilter] = useState('');
   const [bomSimBatchKg, setBomSimBatchKg] = useState('100');
   const [bomWasteSimKg, setBomWasteSimKg] = useState('100');
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(
@@ -305,12 +331,13 @@ export function TraceabilityFifoPage() {
   const distinctBomWasteCodes = useMemo(() => {
     const map = new Map<string, string>();
     for (const b of wasteBoms) {
+      if (bomFgFilter && b.finishedGoodCode !== bomFgFilter) continue;
       if (!map.has(b.wasteCode)) {
         map.set(b.wasteCode, b.wasteName);
       }
     }
     return Array.from(map.entries()).map(([code, name]) => ({ code, name }));
-  }, [wasteBoms]);
+  }, [wasteBoms, bomFgFilter]);
 
   const filterItemOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -331,9 +358,12 @@ export function TraceabilityFifoPage() {
   }, [distinctBomWasteCodes, wasteRecords, items]);
 
   const filteredBomEntries = useMemo(() => {
-    if (!bomWasteFilter) return wasteBoms;
-    return wasteBoms.filter((b) => b.wasteCode === bomWasteFilter);
-  }, [wasteBoms, bomWasteFilter]);
+    return wasteBoms.filter((b) => {
+      if (bomFgFilter && b.finishedGoodCode !== bomFgFilter) return false;
+      if (bomWasteFilter && b.wasteCode !== bomWasteFilter) return false;
+      return true;
+    });
+  }, [wasteBoms, bomFgFilter, bomWasteFilter]);
 
   const activeHierarchy = useMemo(
     () =>
@@ -345,19 +375,180 @@ export function TraceabilityFifoPage() {
     [bomHierarchy, wasteBoms.length]
   );
 
+  const bomFgOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    finishProductCatalog.forEach((f) => map.set(f.fgCode, f.fgName));
+    activeHierarchy.forEach((n) => {
+      if (n.fgCode && !map.has(n.fgCode)) map.set(n.fgCode, n.fgName || n.fgCode);
+    });
+    wasteBoms.forEach((b) => {
+      if (b.finishedGoodCode && !map.has(b.finishedGoodCode)) {
+        map.set(b.finishedGoodCode, b.finishedGoodName || b.finishedGoodCode);
+      }
+    });
+    secondaryBoms.forEach((sb) => {
+      if (sb.fgCode && !map.has(sb.fgCode)) map.set(sb.fgCode, sb.fgName || sb.fgCode);
+    });
+    return Array.from(map.entries()).map(([fgCode, fgName]) => ({ fgCode, fgName }));
+  }, [finishProductCatalog, activeHierarchy, wasteBoms, secondaryBoms]);
+
+  const fgBomRegistryRows = useMemo(() => {
+    const catalogMap = new Map<string, FinishProductBomTarget>();
+    finishProductCatalog.forEach((c) => catalogMap.set(c.fgCode, c));
+
+    const allCodes = new Set<string>();
+    finishProductCatalog.forEach((c) => allCodes.add(c.fgCode));
+    activeHierarchy.forEach((n) => n.fgCode && allCodes.add(n.fgCode));
+    wasteBoms.forEach((b) => b.finishedGoodCode && allCodes.add(b.finishedGoodCode));
+    secondaryBoms.forEach((sb) => sb.fgCode && allCodes.add(sb.fgCode));
+    secondaryGrRecords.forEach((sg) => sg.fgCode && allCodes.add(sg.fgCode));
+    wasteRecords.forEach((w) => w.finishedGoodCode && allCodes.add(w.finishedGoodCode));
+    ntmWasteRecords.forEach((nw) => nw.fgCode && allCodes.add(nw.fgCode));
+
+    return Array.from(allCodes)
+      .map((fgCode) => {
+        const cat = catalogMap.get(fgCode);
+        const hierNodes = activeHierarchy.filter((n) => n.fgCode === fgCode);
+        const wasteRules = wasteBoms.filter((b) => b.finishedGoodCode === fgCode);
+        const secLinks = secondaryBoms.filter((sb) => sb.fgCode === fgCode);
+        const grMatches = secondaryGrRecords.filter((sg) => sg.fgCode === fgCode);
+        const isUploaded =
+          hierNodes.length > 0 || wasteRules.length > 0 || secLinks.length > 0;
+        const meta = bomUploadMeta[fgCode];
+
+        const fgName =
+          cat?.fgName ||
+          hierNodes[0]?.fgName ||
+          wasteRules[0]?.finishedGoodName ||
+          secLinks[0]?.fgName ||
+          grMatches[0]?.fgName ||
+          ntmWasteRecords.find((nw) => nw.fgCode === fgCode)?.fgName ||
+          fgCode;
+
+        const inferredStage: ProcessStage =
+          cat?.stage ||
+          (secLinks.length > 0 ||
+          grMatches.length > 0 ||
+          hierNodes.some(
+            (n) =>
+              n.description.toUpperCase().includes('HARD PACK') ||
+              n.description.toUpperCase().includes('FILTER')
+          )
+            ? 'SECONDARY'
+            : fgCode.startsWith('100005')
+            ? 'PRIMARY'
+            : 'SECONDARY');
+
+        const cutRagRef =
+          cat?.cutRagCode ||
+          secLinks.map((s) => s.cutRagCode).find(Boolean) ||
+          hierNodes.find(
+            (n) =>
+              n.level === 1 &&
+              !n.isGroupHeader &&
+              (n.description.toUpperCase().includes('CUT-RAG') ||
+                n.description.toUpperCase().includes('CUTRAG'))
+          )?.componentCode ||
+          '';
+
+        const wasteCodesCount = new Set([
+          ...wasteRules.map((r) => r.wasteCode),
+          ...secLinks.map((s) => s.wasteCode),
+        ]).size;
+
+        return {
+          fgCode,
+          fgName,
+          stage: inferredStage,
+          cutRagRef,
+          uom: cat?.uom || (inferredStage === 'PRIMARY' ? 'KG' : 'BOX'),
+          notes: cat?.notes,
+          inCatalog: Boolean(cat),
+          isUploaded,
+          hierCount: hierNodes.length,
+          wasteRulesCount: wasteRules.length,
+          secLinksCount: secLinks.length,
+          wasteCodesCount,
+          meta,
+        };
+      })
+      .sort((a, b) => {
+        if (a.isUploaded !== b.isUploaded) return a.isUploaded ? 1 : -1;
+        return a.fgCode.localeCompare(b.fgCode);
+      });
+  }, [
+    finishProductCatalog,
+    activeHierarchy,
+    wasteBoms,
+    secondaryBoms,
+    secondaryGrRecords,
+    wasteRecords,
+    ntmWasteRecords,
+    bomUploadMeta,
+  ]);
+
+  const filteredRegistryRows = useMemo(() => {
+    const q = regSearch.toLowerCase().trim();
+    return fgBomRegistryRows.filter((row) => {
+      if (regStatusFilter === 'UPLOADED' && !row.isUploaded) return false;
+      if (regStatusFilter === 'MISSING' && row.isUploaded) return false;
+      if (regStageFilter !== 'ALL' && row.stage !== regStageFilter) return false;
+      if (
+        q &&
+        !row.fgCode.toLowerCase().includes(q) &&
+        !row.fgName.toLowerCase().includes(q) &&
+        !row.cutRagRef.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [fgBomRegistryRows, regStatusFilter, regStageFilter, regSearch]);
+
+  const registrySummary = useMemo(() => {
+    const total = fgBomRegistryRows.length;
+    const uploaded = fgBomRegistryRows.filter((r) => r.isUploaded).length;
+    return {
+      total,
+      uploaded,
+      missing: total - uploaded,
+    };
+  }, [fgBomRegistryRows]);
+
+  const displayedAdminHierarchy = useMemo(() => {
+    if (bomHierarchySource === 'sample-10000214A0') {
+      return SECONDARY_10000214A0_HIERARCHICAL_BOM;
+    }
+    if (!bomFgFilter) return activeHierarchy;
+    return activeHierarchy.filter((n) => n.fgCode === bomFgFilter);
+  }, [bomHierarchySource, activeHierarchy, bomFgFilter]);
+
   const bomLevels = useMemo(() => {
     const set = new Set<number>();
-    for (const n of activeHierarchy) {
+    for (const n of displayedAdminHierarchy) {
       set.add(n.level);
     }
     return Array.from(set).sort((a, b) => a - b);
-  }, [activeHierarchy]);
+  }, [displayedAdminHierarchy]);
 
   const filteredBomHierarchy = useMemo(() => {
-    if (!bomLevelFilter) return activeHierarchy;
+    if (!bomLevelFilter) return displayedAdminHierarchy;
     const lvl = Number(bomLevelFilter);
-    return activeHierarchy.filter((n) => n.level === lvl);
-  }, [activeHierarchy, bomLevelFilter]);
+    return displayedAdminHierarchy.filter((n) => n.level === lvl);
+  }, [displayedAdminHierarchy, bomLevelFilter]);
+
+  const filteredSecondaryBoms = useMemo(() => {
+    if (!bomFgFilter) return secondaryBoms;
+    return secondaryBoms.filter((sb) => sb.fgCode === bomFgFilter);
+  }, [secondaryBoms, bomFgFilter]);
+
+  const filteredSample10000214A0 = useMemo(() => {
+    return SECONDARY_10000214A0_HIERARCHICAL_BOM.filter((n) => {
+      if (sampleLevelFilter && n.level !== Number(sampleLevelFilter)) return false;
+      if (sampleTypeFilter && n.nodeType !== sampleTypeFilter) return false;
+      return true;
+    });
+  }, [sampleLevelFilter, sampleTypeFilter]);
 
   const simBatchKgNum = useMemo(() => {
     const n = Number(bomSimBatchKg);
@@ -370,8 +561,14 @@ export function TraceabilityFifoPage() {
   }, [bomWasteSimKg]);
 
   const wasteCodeSummaries = useMemo(
-    () => computeWasteCodeSummaries(activeHierarchy, wasteBoms),
-    [activeHierarchy, wasteBoms]
+    () =>
+      computeWasteCodeSummaries(
+        bomFgFilter
+          ? activeHierarchy.filter((n) => n.fgCode === bomFgFilter)
+          : activeHierarchy,
+        filteredBomEntries
+      ),
+    [activeHierarchy, bomFgFilter, filteredBomEntries]
   );
 
   const availableDocs = useMemo(() => {
@@ -819,8 +1016,46 @@ export function TraceabilityFifoPage() {
     }
   };
 
+  const handleAddFinishProductTarget = () => {
+    const res = registerFinishProductTarget({
+      fgCode: newTargetFgCode,
+      fgName: newTargetFgName,
+      stage: newTargetStage,
+      cutRagCode: newTargetCutRag.trim() || undefined,
+      uom: newTargetStage === 'PRIMARY' ? 'KG' : 'BOX',
+    });
+    setBomFeedback({ ok: res.ok, text: res.message });
+    if (res.ok) {
+      setNewTargetFgCode('');
+      setNewTargetFgName('');
+      setNewTargetCutRag('');
+    }
+  };
+
+  const handleLoadSample10000214A0 = () => {
+    const entries = deriveWasteEntriesFromHierarchy(SECONDARY_10000214A0_HIERARCHICAL_BOM);
+    uploadWasteBoms(
+      entries,
+      'sample_bom_secondary_primary_10000214A0.xlsx',
+      SECONDARY_10000214A0_HIERARCHICAL_BOM,
+      'merge'
+    );
+    setBomFgFilter(SECONDARY_10000214A0_FG_CODE);
+    setBomHierarchySource('active');
+    setBomFeedback({
+      ok: true,
+      text: t.traceability.bomMergedSuccess(
+        [SECONDARY_10000214A0_FG_CODE],
+        SECONDARY_10000214A0_HIERARCHICAL_BOM.length,
+        'sample_bom_secondary_primary_10000214A0.xlsx'
+      ),
+    });
+  };
+
   const handleBomFile = async (file: File) => {
     setBomFeedback(null);
+    const targetOverride = targetUploadFgRef.current;
+    targetUploadFgRef.current = null;
     try {
       const buffer = await file.arrayBuffer();
       const workbook = XLSX.read(buffer, { type: 'array' });
@@ -833,7 +1068,46 @@ export function TraceabilityFifoPage() {
       const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
         defval: '',
       });
-      const { entries, hierarchy } = parseBomWorkbookWithHierarchy(rawRows);
+      const firstKeys = rawRows[0] ? Object.keys(rawRows[0]).map(normalizeHeader) : [];
+      const looksLikeFlatSecondaryBom =
+        firstKeys.some((k) => k === 'cutragcode' || k === 'cutrag') &&
+        firstKeys.some((k) => k === 'wastecode' || k === 'kodewaste') &&
+        !firstKeys.includes('level');
+
+      if (looksLikeFlatSecondaryBom) {
+        const secRaw = targetOverride
+          ? rawRows.map((r) => ({
+              FG_Code: targetOverride.fgCode,
+              FG_Name: targetOverride.fgName,
+              ...r,
+            }))
+          : rawRows;
+        const secEntries = parseSecondaryBomWorkbook(secRaw);
+        if (secEntries.length === 0) {
+          setBomFeedback({ ok: false, text: t.traceability.secBomError });
+          return;
+        }
+        uploadSecondaryBoms(secEntries, file.name, 'merge');
+        const uploadedFgs = Array.from(new Set(secEntries.map((s) => s.fgCode)));
+        if (uploadedFgs.length === 1) {
+          setBomFgFilter(uploadedFgs[0]);
+        }
+        setBomFeedback({
+          ok: true,
+          text: t.traceability.bomMergedSuccess(
+            uploadedFgs,
+            secEntries.length,
+            file.name
+          ),
+        });
+        return;
+      }
+
+      const { entries, hierarchy } = parseBomWorkbookWithHierarchy(
+        rawRows,
+        targetOverride?.fgCode,
+        targetOverride?.fgName
+      );
       if (entries.length === 0 && hierarchy.length === 0) {
         setBomFeedback({ ok: false, text: t.traceability.bomUploadError });
         return;
@@ -841,17 +1115,24 @@ export function TraceabilityFifoPage() {
       uploadWasteBoms(
         entries,
         file.name,
-        hierarchy.length > 0 ? hierarchy : undefined
+        hierarchy.length > 0 ? hierarchy : undefined,
+        'merge'
       );
-      if (hierarchy.length > 0) {
-        setBomViewTab('hierarchy');
+      const uploadedFgs = Array.from(
+        new Set([
+          ...hierarchy.map((n) => n.fgCode),
+          ...entries.map((e) => e.finishedGoodCode),
+        ])
+      ).filter(Boolean);
+      if (uploadedFgs.length === 1) {
+        setBomFgFilter(uploadedFgs[0]);
+        setBomHierarchySource('active');
       }
-      const distinctCodes = new Set(entries.map((b) => b.wasteCode));
       setBomFeedback({
         ok: true,
-        text: t.traceability.bomUploadSuccess(
+        text: t.traceability.bomMergedSuccess(
+          uploadedFgs.length > 0 ? uploadedFgs : [targetOverride?.fgCode || CUTRAG_FG_CODE],
           hierarchy.length > 0 ? hierarchy.length : entries.length,
-          distinctCodes.size,
           file.name
         ),
       });
@@ -879,14 +1160,17 @@ export function TraceabilityFifoPage() {
         setBomFeedback({ ok: false, text: t.traceability.secBomError });
         return;
       }
-      uploadSecondaryBoms(entries, file.name);
+      uploadSecondaryBoms(entries, file.name, 'merge');
+      const distinctFgs = Array.from(new Set(entries.map((b) => b.fgCode)));
+      if (distinctFgs.length === 1) {
+        setBomFgFilter(distinctFgs[0]);
+      }
       setBomViewTab('secondary-bom');
-      const distinctFgs = new Set(entries.map((b) => b.fgCode));
       setBomFeedback({
         ok: true,
         text: t.traceability.secBomSuccess(
           entries.length,
-          distinctFgs.size,
+          distinctFgs.length,
           file.name
         ),
       });
@@ -1682,6 +1966,14 @@ export function TraceabilityFifoPage() {
                 </button>
                 <button
                   type="button"
+                  onClick={downloadSampleBom10000214A0Excel}
+                  className="inline-flex items-center justify-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest text-light-primary border border-light-outline-variant font-label text-label-sm hover:bg-light-surface-container-low whitespace-nowrap transition-colors duration-state-change"
+                >
+                  <Download className="w-4 h-4" aria-hidden="true" />
+                  <span>{t.traceability.sampleBom10000214A0BtnDownload}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     resetDefaultWasteBoms();
                     setBomFeedback({ ok: true, text: t.traceability.bomResetSuccess });
@@ -1693,11 +1985,14 @@ export function TraceabilityFifoPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => bomFileInputRef.current?.click()}
+                  onClick={() => {
+                    targetUploadFgRef.current = null;
+                    bomFileInputRef.current?.click();
+                  }}
                   className="inline-flex items-center justify-center gap-gutter-xs px-3.5 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
                 >
                   <Upload className="w-4 h-4" aria-hidden="true" />
-                  <span>{t.traceability.bomUploadBtn}</span>
+                  <span>{t.traceability.bomRegUploadMultiBtn}</span>
                 </button>
                 {(wasteBoms.length > 0 || activeHierarchy.length > 0) && (
                   pendingClearTarget === 'wasteBom' ? (
@@ -1760,8 +2055,19 @@ export function TraceabilityFifoPage() {
           <div className="inline-flex flex-wrap rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low p-1 gap-1">
             <button
               type="button"
+              onClick={() => setBomViewTab('registry')}
+              className={`px-3 py-1.5 rounded-DEFAULT font-label text-label-sm transition-colors duration-state-change whitespace-nowrap ${
+                bomViewTab === 'registry'
+                  ? 'bg-light-primary text-light-on-primary shadow-sm'
+                  : 'text-light-on-surface-variant hover:text-light-on-surface'
+              }`}
+            >
+              {t.traceability.bomTabRegistry} ({registrySummary.uploaded}/{registrySummary.total})
+            </button>
+            <button
+              type="button"
               onClick={() => setBomViewTab('hierarchy')}
-              className={`px-3 py-1.5 rounded-DEFAULT font-label text-label-sm transition-colors duration-state-change ${
+              className={`px-3 py-1.5 rounded-DEFAULT font-label text-label-sm transition-colors duration-state-change whitespace-nowrap ${
                 bomViewTab === 'hierarchy'
                   ? 'bg-light-primary text-light-on-primary shadow-sm'
                   : 'text-light-on-surface-variant hover:text-light-on-surface'
@@ -1772,7 +2078,7 @@ export function TraceabilityFifoPage() {
             <button
               type="button"
               onClick={() => setBomViewTab('waste-rules')}
-              className={`px-3 py-1.5 rounded-DEFAULT font-label text-label-sm transition-colors duration-state-change ${
+              className={`px-3 py-1.5 rounded-DEFAULT font-label text-label-sm transition-colors duration-state-change whitespace-nowrap ${
                 bomViewTab === 'waste-rules'
                   ? 'bg-light-primary text-light-on-primary shadow-sm'
                   : 'text-light-on-surface-variant hover:text-light-on-surface'
@@ -1783,7 +2089,7 @@ export function TraceabilityFifoPage() {
             <button
               type="button"
               onClick={() => setBomViewTab('secondary-bom')}
-              className={`px-3 py-1.5 rounded-DEFAULT font-label text-label-sm transition-colors duration-state-change ${
+              className={`px-3 py-1.5 rounded-DEFAULT font-label text-label-sm transition-colors duration-state-change whitespace-nowrap ${
                 bomViewTab === 'secondary-bom'
                   ? 'bg-light-primary text-light-on-primary shadow-sm'
                   : 'text-light-on-surface-variant hover:text-light-on-surface'
@@ -1794,7 +2100,7 @@ export function TraceabilityFifoPage() {
             <button
               type="button"
               onClick={() => setBomViewTab('secondary-gr')}
-              className={`px-3 py-1.5 rounded-DEFAULT font-label text-label-sm transition-colors duration-state-change ${
+              className={`px-3 py-1.5 rounded-DEFAULT font-label text-label-sm transition-colors duration-state-change whitespace-nowrap ${
                 bomViewTab === 'secondary-gr'
                   ? 'bg-light-primary text-light-on-primary shadow-sm'
                   : 'text-light-on-surface-variant hover:text-light-on-surface'
@@ -1806,6 +2112,36 @@ export function TraceabilityFifoPage() {
 
           {bomViewTab === 'hierarchy' ? (
             <div className="flex flex-wrap items-center gap-gutter-sm">
+              <select
+                value={bomFgFilter}
+                onChange={(e) => {
+                  setBomFgFilter(e.target.value);
+                  setBomHierarchySource('active');
+                  setBomLevelFilter('');
+                }}
+                className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+              >
+                <option value="">{t.traceability.bomAllFinishProducts}</option>
+                {bomFgOptions.map((opt) => (
+                  <option key={opt.fgCode} value={opt.fgCode}>
+                    {opt.fgCode} · {opt.fgName}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={bomHierarchySource}
+                onChange={(e) => {
+                  const next = e.target.value as 'active' | 'sample-10000214A0';
+                  setBomHierarchySource(next);
+                  setBomLevelFilter('');
+                }}
+                className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+              >
+                <option value="active">{t.traceability.sampleBom10000214A0SourceActive}</option>
+                <option value="sample-10000214A0">{t.traceability.sampleBom10000214A0SourceSample}</option>
+              </select>
+
               <select
                 value={bomLevelFilter}
                 onChange={(e) => setBomLevelFilter(e.target.value)}
@@ -1834,6 +2170,19 @@ export function TraceabilityFifoPage() {
           ) : bomViewTab === 'waste-rules' ? (
             <div className="flex flex-wrap items-center gap-gutter-sm">
               <select
+                value={bomFgFilter}
+                onChange={(e) => setBomFgFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+              >
+                <option value="">{t.traceability.bomAllFinishProducts}</option>
+                {bomFgOptions.map((opt) => (
+                  <option key={opt.fgCode} value={opt.fgCode}>
+                    {opt.fgCode} · {opt.fgName}
+                  </option>
+                ))}
+              </select>
+
+              <select
                 value={bomWasteFilter}
                 onChange={(e) => setBomWasteFilter(e.target.value)}
                 className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
@@ -1858,8 +2207,349 @@ export function TraceabilityFifoPage() {
                 />
               </label>
             </div>
+          ) : bomViewTab === 'secondary-bom' ? (
+            <select
+              value={bomFgFilter}
+              onChange={(e) => setBomFgFilter(e.target.value)}
+              className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+            >
+              <option value="">{t.traceability.bomAllFinishProducts}</option>
+              {bomFgOptions.map((opt) => (
+                <option key={opt.fgCode} value={opt.fgCode}>
+                  {opt.fgCode} · {opt.fgName}
+                </option>
+              ))}
+            </select>
           ) : null}
         </div>
+
+        {/* Finish Product BOM Coverage Registry (Uploaded vs Not Uploaded Yet) */}
+        {bomViewTab === 'registry' && (
+          <div className="flex flex-col gap-gutter-md">
+            <div className="flex flex-col gap-1 rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low px-3.5 py-2.5">
+              <div className="font-label text-label-lg text-light-on-surface">
+                {t.traceability.bomRegistryTitle}
+              </div>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.traceability.bomRegistrySubtitle}
+              </p>
+              <p className="font-mono text-label-sm text-light-primary">
+                {t.traceability.bomRegMergeNotice}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-sm">
+              <div className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low/70 px-4 py-3 flex items-center justify-between gap-2">
+                <span className="font-label text-label-sm text-light-on-surface-variant">
+                  {t.traceability.bomRegTotalKpi}
+                </span>
+                <span className="font-headline text-headline-md text-light-on-surface tabular-nums">
+                  {registrySummary.total}
+                </span>
+              </div>
+              <div className="rounded-DEFAULT border border-success/30 bg-success-container/40 px-4 py-3 flex items-center justify-between gap-2">
+                <span className="font-label text-label-sm text-on-success-container">
+                  {t.traceability.bomRegUploadedKpi}
+                </span>
+                <span className="font-headline text-headline-md text-on-success-container tabular-nums">
+                  {registrySummary.uploaded}
+                </span>
+              </div>
+              <div className="rounded-DEFAULT border border-warning/40 bg-warning-container/40 px-4 py-3 flex items-center justify-between gap-2">
+                <span className="font-label text-label-sm text-on-warning-container">
+                  {t.traceability.bomRegMissingKpi}
+                </span>
+                <span className="font-headline text-headline-md text-on-warning-container tabular-nums">
+                  {registrySummary.missing}
+                </span>
+              </div>
+            </div>
+
+            {/* Inline Add New Finish Product Target */}
+            <div className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low/50 p-3 flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-sm text-light-on-surface">
+                {t.traceability.bomRegAddTitle}
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-gutter-xs items-center">
+                <input
+                  type="text"
+                  value={newTargetFgCode}
+                  onChange={(e) => setNewTargetFgCode(e.target.value)}
+                  placeholder={t.traceability.bomRegFgCodePlaceholder}
+                  className="sm:col-span-2 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm placeholder:text-light-outline focus:border-light-primary focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={newTargetFgName}
+                  onChange={(e) => setNewTargetFgName(e.target.value)}
+                  placeholder={t.traceability.bomRegFgNamePlaceholder}
+                  className="sm:col-span-4 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md placeholder:text-light-outline focus:border-light-primary focus:outline-none"
+                />
+                <select
+                  value={newTargetStage}
+                  onChange={(e) => setNewTargetStage(e.target.value as ProcessStage)}
+                  className="sm:col-span-2 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:outline-none"
+                >
+                  <option value="SECONDARY">{t.common.workspaceSecondaryShort}</option>
+                  <option value="PRIMARY">{t.common.workspacePrimaryShort}</option>
+                </select>
+                <input
+                  type="text"
+                  value={newTargetCutRag}
+                  onChange={(e) => setNewTargetCutRag(e.target.value)}
+                  placeholder={t.traceability.bomRegCutRagPlaceholder}
+                  className="sm:col-span-2 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-mono text-mono-sm placeholder:text-light-outline focus:border-light-primary focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddFinishProductTarget}
+                  className="sm:col-span-2 inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t.traceability.bomRegAddBtn}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Registry Filter Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
+              <div className="flex flex-wrap items-center gap-gutter-xs">
+                <div className="inline-flex rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low p-0.5 gap-0.5">
+                  {(
+                    [
+                      { id: 'ALL', label: `${t.traceability.bomRegFilterAll} (${registrySummary.total})` },
+                      { id: 'MISSING', label: `${t.traceability.bomRegFilterMissing} (${registrySummary.missing})` },
+                      { id: 'UPLOADED', label: `${t.traceability.bomRegFilterUploaded} (${registrySummary.uploaded})` },
+                    ] as const
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setRegStatusFilter(st.id)}
+                      className={`px-2.5 py-1 rounded-sm font-label text-label-sm whitespace-nowrap transition-colors duration-state-change ${
+                        regStatusFilter === st.id
+                          ? 'bg-light-primary text-light-on-primary'
+                          : 'text-light-on-surface-variant hover:text-light-on-surface'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+
+                <select
+                  value={regStageFilter}
+                  onChange={(e) => setRegStageFilter(e.target.value as 'ALL' | ProcessStage)}
+                  className="px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm focus:border-light-primary focus:outline-none"
+                >
+                  <option value="ALL">{t.common.allTypes}</option>
+                  <option value="PRIMARY">{t.common.workspacePrimaryShort}</option>
+                  <option value="SECONDARY">{t.common.workspaceSecondaryShort}</option>
+                </select>
+              </div>
+
+              <input
+                type="search"
+                value={regSearch}
+                onChange={(e) => setRegSearch(e.target.value)}
+                placeholder={t.traceability.bomRegSearchPlaceholder}
+                className="w-full sm:w-72 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md placeholder:text-light-outline focus:border-light-primary focus:outline-none"
+              />
+            </div>
+
+            {/* Finish Product BOM Status Table */}
+            <div className="max-h-96 overflow-auto border border-light-outline-variant rounded-DEFAULT">
+              <table className="w-full border-collapse text-left">
+                <thead className="sticky top-0 bg-light-surface-container-low border-b border-light-outline-variant z-10">
+                  <tr>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.bomRegColFg}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.bomRegColStage}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.bomRegColStatus}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.bomRegColDetails}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant text-right">
+                      {t.traceability.bomRegColActions}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                  {filteredRegistryRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-6 text-center text-light-on-surface-variant">
+                        {t.setting.emptyRegistered}
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredRegistryRows.map((row) => (
+                      <tr
+                        key={row.fgCode}
+                        className={`transition-colors duration-state-change ${
+                          row.isUploaded
+                            ? 'hover:bg-light-surface-container-low'
+                            : 'bg-warning-container/10 hover:bg-warning-container/20'
+                        }`}
+                      >
+                        <td className="px-3 py-2.5">
+                          <div className="font-mono text-mono-sm font-semibold text-light-primary">
+                            {row.fgCode}
+                          </div>
+                          <div className="font-label text-label-lg text-light-on-surface">
+                            {row.fgName}
+                          </div>
+                          {row.notes && (
+                            <div className="font-body text-label-sm text-light-on-surface-variant">
+                              {row.notes}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-DEFAULT font-mono text-label-sm border ${
+                              row.stage === 'SECONDARY'
+                                ? 'bg-light-secondary/10 border-light-secondary/30 text-light-secondary'
+                                : 'bg-light-primary/10 border-light-primary/30 text-light-primary'
+                            }`}
+                          >
+                            {row.stage}
+                          </span>
+                          {row.cutRagRef && (
+                            <div className="font-mono text-label-sm text-light-on-surface-variant mt-1">
+                              Cut Rag: {row.cutRagRef}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          {row.isUploaded ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-DEFAULT bg-success-container text-on-success-container font-label text-label-sm">
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>{t.traceability.bomRegStatusUploaded}</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-DEFAULT bg-warning-container text-on-warning-container font-label text-label-sm">
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>{t.traceability.bomRegStatusMissing}</span>
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          {row.isUploaded ? (
+                            <div className="flex flex-col gap-0.5">
+                              <div className="font-mono text-label-sm text-light-on-surface tabular-nums">
+                                {row.hierCount > 0 ? `${row.hierCount} node CS12` : ''}
+                                {row.hierCount > 0 && row.wasteRulesCount > 0 ? ' · ' : ''}
+                                {row.wasteRulesCount > 0 ? `${row.wasteRulesCount} rule FIFO` : ''}
+                                {row.secLinksCount > 0 ? ` · ${row.secLinksCount} link Sec` : ''}
+                              </div>
+                              {row.meta && (
+                                <div className="font-mono text-label-sm text-light-on-surface-variant">
+                                  {row.meta.sourceFile} ({row.meta.uploadedAt})
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="font-body text-label-sm text-light-on-surface-variant">
+                              -
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                targetUploadFgRef.current = {
+                                  fgCode: row.fgCode,
+                                  fgName: row.fgName,
+                                };
+                                bomFileInputRef.current?.click();
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap"
+                            >
+                              <Upload className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>
+                                {row.isUploaded
+                                  ? t.traceability.bomRegBtnUpdate
+                                  : t.traceability.bomRegBtnUpload}
+                              </span>
+                            </button>
+
+                            {row.fgCode === SECONDARY_10000214A0_FG_CODE && !row.isUploaded && (
+                              <button
+                                type="button"
+                                onClick={handleLoadSample10000214A0}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-DEFAULT border border-light-primary/40 bg-light-primary/10 text-light-primary font-label text-label-sm hover:bg-light-primary/20 whitespace-nowrap"
+                              >
+                                <FlaskConical className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>{t.traceability.bomRegBtnLoadSample}</span>
+                              </button>
+                            )}
+
+                            {row.isUploaded && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setBomFgFilter(row.fgCode);
+                                  setBomHierarchySource('active');
+                                  setBomLevelFilter('');
+                                  if (row.hierCount > 0) {
+                                    setBomViewTab('hierarchy');
+                                  } else if (row.secLinksCount > 0) {
+                                    setBomViewTab('secondary-bom');
+                                  } else {
+                                    setBomViewTab('waste-rules');
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface font-label text-label-sm hover:bg-light-surface-container-low whitespace-nowrap"
+                              >
+                                <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>{t.traceability.bomRegBtnView}</span>
+                              </button>
+                            )}
+
+                            {row.isUploaded && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const res = deleteBomForFg(row.fgCode);
+                                  setBomFeedback({ ok: res.ok, text: res.message });
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm hover:opacity-90 whitespace-nowrap"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>{t.traceability.bomRegBtnDeleteBom}</span>
+                              </button>
+                            )}
+
+                            {!row.isUploaded && row.inCatalog && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const res = removeFinishProductTarget(row.fgCode);
+                                  setBomFeedback({ ok: res.ok, text: res.message });
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface-variant font-label text-label-sm hover:bg-light-surface-container-low whitespace-nowrap"
+                              >
+                                <Trash2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span>{t.traceability.bomRegBtnRemoveSku}</span>
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
         {/* Hierarchical Cutrag BOM Table (Per 100 Kg) */}
         {bomViewTab === 'hierarchy' && filteredBomHierarchy.length > 0 && (
@@ -1895,7 +2585,12 @@ export function TraceabilityFifoPage() {
               </thead>
               <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
                 {filteredBomHierarchy.map((node) => {
-                  const simQty = (node.compQtyPer100Kg * simBatchKgNum) / CUTRAG_BOM_BASE_KG;
+                  const baseRef =
+                    bomHierarchySource === 'sample-10000214A0' ||
+                    node.fgCode === SECONDARY_10000214A0_FG_CODE
+                      ? 375
+                      : CUTRAG_BOM_BASE_KG;
+                  const simQty = (node.compQtyPer100Kg * simBatchKgNum) / baseRef;
                   const indentClass =
                     node.level <= 1
                       ? 'pl-0'
@@ -1903,7 +2598,9 @@ export function TraceabilityFifoPage() {
                       ? 'pl-4'
                       : node.level === 3
                       ? 'pl-8'
-                      : 'pl-12';
+                      : node.level === 4
+                      ? 'pl-12'
+                      : 'pl-16';
                   return (
                     <tr
                       key={node.id}
@@ -1934,6 +2631,11 @@ export function TraceabilityFifoPage() {
                       <td className="px-3 py-2">
                         <div className={`flex flex-col ${indentClass}`}>
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {node.itemNumber && (
+                              <span className="font-mono text-label-sm text-light-on-surface-variant">
+                                [{node.itemNumber}]
+                              </span>
+                            )}
                             <span
                               className={`font-mono text-mono-sm ${
                                 node.isWaste ? 'text-light-error font-semibold' : 'text-light-primary'
@@ -2150,14 +2852,14 @@ export function TraceabilityFifoPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
-                  {secondaryBoms.length === 0 ? (
+                  {filteredSecondaryBoms.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="px-3 py-6 text-center text-light-on-surface-variant">
                         -
                       </td>
                     </tr>
                   ) : (
-                    secondaryBoms.map((sb) => (
+                    filteredSecondaryBoms.map((sb) => (
                       <tr key={sb.id} className="hover:bg-light-surface-container-low">
                         <td className="px-3 py-2">
                           <div className="font-label text-label-lg text-light-on-surface">
@@ -3024,6 +3726,195 @@ export function TraceabilityFifoPage() {
             </tbody>
           </table>
         </div>
+      </section>
+
+      {/* Hierarchical Sample BOM Reference: Secondary 10000214A0 <-> Primary L1-L5 */}
+      <section
+        aria-label={t.traceability.sampleBom10000214A0Title}
+        className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-gutter-md">
+          <div className="flex flex-col gap-gutter-xs">
+            <div className="flex flex-wrap items-center gap-gutter-xs">
+              <GitBranch className="w-5 h-5 text-light-primary shrink-0" aria-hidden="true" />
+              <h3 className="font-headline text-headline-md text-light-on-surface">
+                {t.traceability.sampleBom10000214A0Title}
+              </h3>
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap">
+                {SECONDARY_10000214A0_HIERARCHICAL_BOM.length} nodes · L1–L5
+              </span>
+            </div>
+            <p className="font-body text-body-md text-light-on-surface-variant">
+              {t.traceability.sampleBom10000214A0Subtitle}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-gutter-xs">
+            <button
+              type="button"
+              onClick={downloadSampleBom10000214A0Excel}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
+            >
+              <Download className="w-4 h-4" aria-hidden="true" />
+              <span>{t.traceability.sampleBom10000214A0BtnDownload}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSample10000214A0((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary whitespace-nowrap transition-colors duration-state-change"
+            >
+              {showSample10000214A0 ? (
+                <ChevronUp className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="w-4 h-4" aria-hidden="true" />
+              )}
+              <span>
+                {showSample10000214A0
+                  ? t.traceability.sampleBom10000214A0Hide
+                  : t.traceability.sampleBom10000214A0Show}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {showSample10000214A0 && (
+          <div className="flex flex-col gap-gutter-sm">
+            <div className="flex flex-wrap items-center gap-gutter-sm">
+              <select
+                value={sampleLevelFilter}
+                onChange={(e) => setSampleLevelFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:outline-none"
+              >
+                <option value="">{t.traceability.bomAllLevels}</option>
+                {[1, 2, 3, 4, 5].map((lvl) => (
+                  <option key={lvl} value={String(lvl)}>
+                    {t.traceability.bomLevelOption(lvl)}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={sampleTypeFilter}
+                onChange={(e) => setSampleTypeFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:outline-none"
+              >
+                <option value="">{t.traceability.sampleBom10000214A0AllTypes}</option>
+                <option value="HEADER">HEADER (Sub-Assembly)</option>
+                <option value="SEMI_PRODUCT">SEMI_PRODUCT</option>
+                <option value="RAW_MATERIAL">RAW_MATERIAL</option>
+                <option value="PACKAGING">PACKAGING / NTM</option>
+                <option value="WASTE">WASTE</option>
+              </select>
+            </div>
+
+            <div className="max-h-96 overflow-auto border border-light-outline-variant rounded-DEFAULT">
+              <table className="w-full border-collapse text-left">
+                <thead className="sticky top-0 bg-light-surface-container-low border-b border-light-outline-variant z-10">
+                  <tr>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.bomColLevel}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      Item No.
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.bomColParent}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      Component &amp; Description
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant text-right">
+                      Comp. Qty
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.bomColUom}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      Type
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                  {filteredSample10000214A0.map((node) => {
+                    const indentClass =
+                      node.level <= 1
+                        ? 'pl-0'
+                        : node.level === 2
+                        ? 'pl-4'
+                        : node.level === 3
+                        ? 'pl-8'
+                        : node.level === 4
+                        ? 'pl-12'
+                        : 'pl-16';
+                    return (
+                      <tr
+                        key={`ref-10000214-${node.id}`}
+                        className={
+                          node.isGroupHeader
+                            ? 'bg-light-surface-container-low/80 font-medium'
+                            : node.isWaste
+                            ? 'bg-light-error-container/25 hover:bg-light-error-container/40'
+                            : 'hover:bg-light-surface-container-low'
+                        }
+                      >
+                        <td className="px-3 py-2 font-mono text-mono-sm whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-DEFAULT border text-label-sm ${
+                              node.isWaste
+                                ? 'bg-light-error-container text-light-on-error-container border-light-error/30'
+                                : node.isGroupHeader
+                                ? 'bg-light-primary/10 text-light-primary border-light-primary/30'
+                                : 'bg-light-surface-container-low text-light-on-surface-variant border-light-outline-variant'
+                            }`}
+                          >
+                            L{node.level}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-mono-sm text-light-on-surface-variant whitespace-nowrap">
+                          {node.itemNumber || '-'}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-mono-sm text-light-on-surface-variant whitespace-nowrap">
+                          {node.parentCode}
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className={`flex flex-wrap items-center gap-1.5 ${indentClass}`}>
+                            <span
+                              className={`font-mono text-mono-sm ${
+                                node.isWaste ? 'text-light-error font-semibold' : 'text-light-primary'
+                              }`}
+                            >
+                              {node.componentCode}
+                            </span>
+                            <span
+                              className={`font-label text-label-lg ${
+                                node.isWaste ? 'text-light-error' : 'text-light-on-surface'
+                              }`}
+                            >
+                              {node.description}
+                            </span>
+                          </div>
+                        </td>
+                        <td
+                          className={`px-3 py-2 font-mono text-mono-sm tabular-nums text-right whitespace-nowrap ${
+                            node.isWaste ? 'text-light-error font-semibold' : ''
+                          }`}
+                        >
+                          {node.compQtyPer100Kg.toFixed(3)}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                          {node.uom}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-label-sm whitespace-nowrap">
+                          {node.nodeType}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Traceability Chain Table */}

@@ -1,9 +1,28 @@
 export type UserRole = 'ADMIN' | 'OPERATOR' | 'MANAGER' | 'VIEWER';
 
+export type UserWorkspaceScope = 'PRIMARY' | 'SECONDARY' | 'ALL';
+
 export interface User {
   username: string;
   password: string;
   role: UserRole;
+  workspaceScope?: UserWorkspaceScope;
+}
+
+export interface FinishProductBomTarget {
+  fgCode: string;
+  fgName: string;
+  stage: ProcessStage;
+  cutRagCode?: string;
+  uom?: string;
+  notes?: string;
+}
+
+export interface BomUploadMeta {
+  fgCode: string;
+  sourceFile: string;
+  uploadedAt: string;
+  uploadedBy: string;
 }
 
 export type PageId =
@@ -312,6 +331,8 @@ export interface CutragBomNode {
   fgCode: string;
   fgName: string;
   level: number;
+  itemNumber?: string;
+  assemblyIndicator?: string;
   componentCode: string;
   description: string;
   compQtyPer100Kg: number;

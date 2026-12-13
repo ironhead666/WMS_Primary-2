@@ -37,7 +37,11 @@ import {
   downloadChamberCapacityCsv,
   downloadChamberCapacityExcel,
 } from '../utils/chamberReport';
-import { computeFifoTraceability } from '../utils/fifoTraceability';
+import {
+  computeFifoTraceability,
+  isSecondaryDustTransaction,
+  isSecondaryScopeRevision,
+} from '../utils/fifoTraceability';
 import { computeNtmTraceability } from '../utils/ntmTraceability';
 
 interface LaporanMutasiStokPageProps {
@@ -134,7 +138,7 @@ export function LaporanMutasiStokPage({
   const [filterTo, setFilterTo] = useState('2026-12-31');
   const [filterQuery, setFilterQuery] = useState('');
   const [auditQuery, setAuditQuery] = useState('');
-  const [secPreviewTab, setSecPreviewTab] = useState<'dust' | 'bridge' | 'ntm'>('dust');
+  const [secPreviewTab, setSecPreviewTab] = useState<'dust' | 'dust-sync' | 'bridge' | 'ntm'>('dust');
 
   const filteredTransactions = useMemo(() => {
     const q = filterQuery.toLowerCase().trim();
@@ -585,11 +589,13 @@ export function LaporanMutasiStokPage({
     return Number(total.toFixed(2));
   }, [items, transactions]);
 
-  const secondaryDustReportRows = useMemo(() => {
+  const secondaryDustUploadRows = useMemo(() => {
     const itemMap = new Map(items.map((i) => [i.code, i]));
     return transactions
       .filter((tx) => {
         if (tx.reversed) return false;
+        if (isSecondaryDustTransaction(tx)) return true;
+        if (isSecondaryWorkspace) return false;
         const item = itemMap.get(tx.itemCode);
         return Boolean(
           tx.toLocation === '8100' ||
@@ -598,9 +604,7 @@ export function LaporanMutasiStokPage({
         );
       })
       .map((tx) => {
-        const isSec = /secondary|sec[\s_-]|1id4.*45.*sec/i.test(
-          `${tx.note} ${tx.docRef ?? ''} ${tx.lotId ?? ''}`
-        );
+        const isSec = isSecondaryDustTransaction(tx);
         return {
           ID: tx.id,
           Timestamp: tx.time,
@@ -622,21 +626,68 @@ export function LaporanMutasiStokPage({
           Notes: tx.note,
         };
       });
-  }, [items, transactions]);
+  }, [items, transactions, isSecondaryWorkspace]);
 
-  const secondaryDustTraceRows = useMemo(() => {
+  const secondaryDustUploadKg = useMemo(
+    () =>
+      Number(
+        secondaryDustUploadRows
+          .reduce((s, r) => s + Math.abs(Number(r.Qty_Kg || 0)), 0)
+          .toFixed(2)
+      ),
+    [secondaryDustUploadRows]
+  );
+
+  const secondaryDustTraceSummary = useMemo(() => {
+    let totalDustKg = 0;
+    let tracedKg = 0;
+    let untracedKg = 0;
     const rows: Record<string, string | number>[] = [];
+
     for (const r of fifoResult.traceRows) {
       if (r.processStage !== 'SECONDARY') continue;
+      totalDustKg += r.waste.wasteQty;
+      tracedKg += r.tracedQty;
+      untracedKg += r.unallocatedQty;
+
+      const primaryLink = r.secondaryLinks?.[0];
+      const secFg = primaryLink
+        ? `${primaryLink.fgName} (${primaryLink.fgCode})`
+        : r.waste.finishedGoodName || r.waste.finishedGoodCode || '-';
+      const cutRagRef = primaryLink
+        ? `${primaryLink.viaCutRagName} (${primaryLink.viaCutRagCode})`
+        : r.waste.cutRagCodeRef || '-';
+      const ppgOrderRef =
+        [
+          primaryLink?.viaPrimaryPpgNo
+            ? `PPG ${primaryLink.viaPrimaryPpgNo}`
+            : r.waste.ppgNoRef
+            ? `PPG ${r.waste.ppgNoRef}`
+            : '',
+          primaryLink?.viaPrimaryProdOrder
+            ? `Ord ${primaryLink.viaPrimaryProdOrder}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' · ') || '-';
+
       if (r.allocations.length === 0) {
         rows.push({
           Month: activeMonth,
           Waste_Date: r.waste.wasteDate,
-          Waste_Batch_Ref: r.waste.batchRef,
           Waste_Code: r.waste.itemCode,
           Waste_Name: r.waste.itemName,
+          Waste_Batch_Ref: r.waste.batchRef,
           Total_Waste_Kg: r.waste.wasteQty,
+          Secondary_FG: secFg,
+          From_Cut_Rag: cutRagRef,
+          Primary_PPG_Order: ppgOrderRef,
+          Tobacco_Material_Code: '-',
+          Tobacco_Material_Name: '-',
+          BOM_Share_Pct: '-',
           FIFO_Lot_ID: '-',
+          Batch_No: '-',
+          Crop_Year: r.waste.cropYearRef || '-',
           PO_No: r.waste.poRef || '-',
           AJU_Reg_No: r.waste.ajuRef || '-',
           Allocated_Kg: 0,
@@ -648,11 +699,21 @@ export function LaporanMutasiStokPage({
           rows.push({
             Month: activeMonth,
             Waste_Date: r.waste.wasteDate,
-            Waste_Batch_Ref: r.waste.batchRef,
             Waste_Code: r.waste.itemCode,
             Waste_Name: r.waste.itemName,
+            Waste_Batch_Ref: r.waste.batchRef,
             Total_Waste_Kg: r.waste.wasteQty,
+            Secondary_FG: secFg,
+            From_Cut_Rag: cutRagRef,
+            Primary_PPG_Order: ppgOrderRef,
+            Tobacco_Material_Code: alloc.itemCode,
+            Tobacco_Material_Name: alloc.itemName,
+            BOM_Share_Pct:
+              alloc.bomSharePct !== undefined ? `${alloc.bomSharePct}%` : '-',
             FIFO_Lot_ID: alloc.lotId,
+            Batch_No: alloc.batchNo,
+            Crop_Year:
+              alloc.cropYear !== '-' ? alloc.cropYear : r.waste.cropYearRef || '-',
             PO_No: alloc.poNumbers.join(', ') || '-',
             AJU_Reg_No: alloc.ajuNumbers.join(', ') || '-',
             Allocated_Kg: alloc.allocatedQty,
@@ -662,8 +723,16 @@ export function LaporanMutasiStokPage({
         }
       }
     }
-    return rows;
+
+    return {
+      rows,
+      totalDustKg: Number(totalDustKg.toFixed(2)),
+      tracedKg: Number(tracedKg.toFixed(2)),
+      untracedKg: Number(untracedKg.toFixed(2)),
+    };
   }, [fifoResult.traceRows, activeMonth]);
+
+  const secondaryDustTraceRows = secondaryDustTraceSummary.rows;
 
   const secondaryBridgeReportRows = useMemo(
     () =>
@@ -681,12 +750,65 @@ export function LaporanMutasiStokPage({
         Primary_PPG_No: b.primaryPpgNo,
         Primary_Prod_Order: b.primaryProdOrder,
         Primary_GR_Date: b.primaryGrDate,
+        Tobacco_Materials_Count: b.tobaccoMaterials.length,
+        Tobacco_Materials_List:
+          b.tobaccoMaterials
+            .map((tm) => `${tm.itemName} (${tm.itemCode} · ${tm.ratioPct}%)`)
+            .join('; ') || '-',
         Shared_Waste_Codes: b.sharedWasteCodes.join(', ') || '-',
         Linked_PO_AJU: b.linkedPoAju.join(', ') || '-',
         Bridge_Status: b.status,
       })),
     [fifoResult.secondaryBridges]
   );
+
+  const secondaryCutRagTobaccoRows = useMemo(() => {
+    const rows: Record<string, string | number>[] = [];
+    for (const b of fifoResult.secondaryBridges) {
+      if (b.tobaccoMaterials.length === 0) {
+        rows.push({
+          Secondary_Order: b.prodOrder,
+          Prod_Date: b.prodDate,
+          FG_Code: b.fgCode,
+          FG_Name: b.fgName,
+          CutRag_Code: b.cutRagCode,
+          CutRag_Name: b.cutRagName,
+          Primary_PPG_No: b.primaryPpgNo,
+          Primary_Prod_Order: b.primaryProdOrder,
+          Tobacco_Code: '-',
+          Tobacco_Name: '-',
+          BOM_Share_Pct: 0,
+          FIFO_Lot_IDs: '-',
+          Batch_Nos: '-',
+          Crop_Years: '-',
+          PO_Numbers: '-',
+          AJU_Reg_Numbers: '-',
+        });
+      } else {
+        for (const tm of b.tobaccoMaterials) {
+          rows.push({
+            Secondary_Order: b.prodOrder,
+            Prod_Date: b.prodDate,
+            FG_Code: b.fgCode,
+            FG_Name: b.fgName,
+            CutRag_Code: b.cutRagCode,
+            CutRag_Name: b.cutRagName,
+            Primary_PPG_No: b.primaryPpgNo,
+            Primary_Prod_Order: b.primaryProdOrder,
+            Tobacco_Code: tm.itemCode,
+            Tobacco_Name: tm.itemName,
+            BOM_Share_Pct: tm.ratioPct,
+            FIFO_Lot_IDs: tm.lotIds.join(', ') || '-',
+            Batch_Nos: tm.batchNos.join(', ') || '-',
+            Crop_Years: tm.cropYears.join(', ') || '-',
+            PO_Numbers: tm.poNumbers.join(', ') || '-',
+            AJU_Reg_Numbers: tm.ajuNumbers.join(', ') || '-',
+          });
+        }
+      }
+    }
+    return rows;
+  }, [fifoResult.secondaryBridges]);
 
   const secondaryBridgeFgQtyTotal = useMemo(
     () =>
@@ -762,6 +884,16 @@ export function LaporanMutasiStokPage({
     [ntmConversionRules]
   );
 
+  const txMap = useMemo(
+    () => new Map(transactions.map((tx) => [tx.id, tx])),
+    [transactions]
+  );
+
+  const itemCatMap = useMemo(
+    () => new Map(items.map((i) => [i.code, i.category])),
+    [items]
+  );
+
   const pendingRevisionsCount = useMemo(
     () =>
       revisionRequests.filter(
@@ -770,21 +902,54 @@ export function LaporanMutasiStokPage({
     [revisionRequests]
   );
 
+  const secondaryPendingRevisionsCount = useMemo(
+    () =>
+      revisionRequests.filter(
+        (r) =>
+          (r.status === 'PENDING_MANAGER' || r.status === 'APPROVED_FOR_ADMIN') &&
+          isSecondaryScopeRevision(r, txMap, itemCatMap)
+      ).length,
+    [revisionRequests, txMap, itemCatMap]
+  );
+
+  const activePendingRevisionsCount = isSecondaryWorkspace
+    ? secondaryPendingRevisionsCount
+    : pendingRevisionsCount;
+
   const auditUntracedTotalKg = useMemo(
     () => Number((fifoResult.totalUnallocated + ntmSummary.totalUntracedKg).toFixed(2)),
     [fifoResult.totalUnallocated, ntmSummary.totalUntracedKg]
   );
 
+  const activeAuditUntracedTotalKg = useMemo(
+    () =>
+      isSecondaryWorkspace
+        ? Number((secondaryDustTraceSummary.untracedKg + ntmSummary.totalUntracedKg).toFixed(2))
+        : auditUntracedTotalKg,
+    [isSecondaryWorkspace, secondaryDustTraceSummary.untracedKg, ntmSummary.totalUntracedKg, auditUntracedTotalKg]
+  );
+
+  const activeBlockStockKg = isSecondaryWorkspace ? 0 : totalBlockStockKg;
+
+  const scopedAuditLogs = useMemo(() => {
+    if (!isSecondaryWorkspace) return auditLogs;
+    return auditLogs.filter((log) =>
+      /secondary|ntm|dust|8100|sec|bridge|waste|revisi|revision/i.test(
+        `${log.action} ${log.target} ${log.detail}`
+      )
+    );
+  }, [auditLogs, isSecondaryWorkspace]);
+
   const filteredAuditLogs = useMemo(() => {
     const q = auditQuery.trim().toLowerCase();
-    if (!q) return auditLogs;
-    return auditLogs.filter((log) =>
+    if (!q) return scopedAuditLogs;
+    return scopedAuditLogs.filter((log) =>
       [log.user, log.action, log.target, log.detail, log.time]
         .join(' ')
         .toLowerCase()
         .includes(q)
     );
-  }, [auditLogs, auditQuery]);
+  }, [scopedAuditLogs, auditQuery]);
 
   const auditReportRows = useMemo(
     () =>
@@ -849,7 +1014,7 @@ export function LaporanMutasiStokPage({
 
   const handleExportAuditCsv = () => {
     toCsvFromObjects(
-      'audit_trail_wms.csv',
+      isSecondaryWorkspace ? 'audit_trail_secondary.csv' : 'audit_trail_wms.csv',
       ['ID', 'Timestamp', 'User', 'Action', 'Target', 'Detail'],
       auditReportRows
     );
@@ -857,14 +1022,14 @@ export function LaporanMutasiStokPage({
 
   const handleDownloadSecondaryWorkbook = () => {
     const sheets: SheetDef[] = [
-      { name: 'Secondary_Dust_8100', rows: secondaryDustReportRows },
-      { name: `Waste_FIFO_${activeMonth}`, rows: traceReportRows },
+      { name: `Secondary_Dust_Trace_${activeMonth}`, rows: secondaryDustTraceRows },
+      { name: 'Secondary_Dust_8100', rows: secondaryDustUploadRows },
+      { name: 'CutRag_Tobacco_Composition', rows: secondaryCutRagTobaccoRows },
       { name: 'Secondary_FG_PPG_Bridge', rows: secondaryBridgeReportRows },
       { name: 'Secondary_NTM_Trace', rows: ntmAuditReportRows },
       { name: 'Secondary_NTM_Lots', rows: ntmLotLedgerReportRows },
       { name: 'NTM_Conversion_Rules', rows: ntmRulesReportRows },
-      { name: `Kuota_Stock_FIFO_${activeMonth}`, rows: fifoQuotaReportRows },
-      { name: 'Audit_Trail', rows: auditReportRows },
+      { name: 'Audit_Trail_Secondary', rows: auditReportRows },
     ];
     downloadWorkbook(`wms_secondary_laporan_${activeMonth}.xlsx`, sheets);
   };
@@ -885,7 +1050,7 @@ export function LaporanMutasiStokPage({
       { name: `Sales_Dispose_${activeMonth}`, rows: salesDisposeReportRows },
     ];
     if (canTrace) {
-      sheets.push({ name: 'Secondary_Dust_8100', rows: secondaryDustReportRows });
+      sheets.push({ name: 'Secondary_Dust_8100', rows: secondaryDustUploadRows });
       sheets.push({ name: 'Secondary_FG_PPG_Bridge', rows: secondaryBridgeReportRows });
       sheets.push({ name: `Waste_FIFO_${activeMonth}`, rows: traceReportRows });
       sheets.push({ name: `FIFO_Lots_${activeMonth}`, rows: fifoLotRows });
@@ -988,8 +1153,11 @@ export function LaporanMutasiStokPage({
               </div>
               <span className="font-mono text-label-sm text-light-primary tabular-nums whitespace-nowrap shrink-0">
                 {t.laporan.rowsKgBadge(
-                  secondaryDustReportRows.length,
-                  primary8100DustBalanceKg.toLocaleString('id-ID')
+                  isSecondaryWorkspace ? secondaryDustTraceRows.length : secondaryDustUploadRows.length,
+                  (isSecondaryWorkspace
+                    ? secondaryDustTraceSummary.totalDustKg
+                    : primary8100DustBalanceKg
+                  ).toLocaleString('id-ID')
                 )}
               </span>
             </div>
@@ -1002,8 +1170,8 @@ export function LaporanMutasiStokPage({
               type="button"
               onClick={() =>
                 downloadWorkbook(`secondary_dust_8100_${activeMonth}.xlsx`, [
-                  { name: 'Secondary_Dust_8100', rows: secondaryDustReportRows },
-                  { name: `Waste_FIFO_${activeMonth}`, rows: secondaryDustTraceRows },
+                  { name: `Secondary_Dust_Trace_${activeMonth}`, rows: secondaryDustTraceRows },
+                  { name: 'Secondary_Dust_8100', rows: secondaryDustUploadRows },
                 ])
               }
               className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
@@ -1016,22 +1184,27 @@ export function LaporanMutasiStokPage({
                 type="button"
                 onClick={() =>
                   toCsvFromObjects(
-                    `secondary_dust_8100_${activeMonth}.csv`,
+                    `secondary_dust_trace_${activeMonth}.csv`,
                     Object.keys(
-                      secondaryDustReportRows[0] ?? {
-                        ID: '',
-                        Timestamp: '',
-                        Origin_Stage: '',
-                        Tx_Type: '',
-                        Item_Code: '',
-                        Item_Name: '',
-                        SLOC_To: '',
-                        Qty_Kg: '',
-                        Closing_Bal_Kg: '',
-                        Doc_Ref: '',
+                      secondaryDustTraceRows[0] ?? {
+                        Month: '',
+                        Waste_Date: '',
+                        Waste_Code: '',
+                        Waste_Name: '',
+                        Secondary_FG: '',
+                        From_Cut_Rag: '',
+                        Primary_PPG_Order: '',
+                        Tobacco_Material_Code: '',
+                        Tobacco_Material_Name: '',
+                        BOM_Share_Pct: '',
+                        FIFO_Lot_ID: '',
+                        PO_No: '',
+                        AJU_Reg_No: '',
+                        Allocated_Kg: '',
+                        Status: '',
                       }
                     ),
-                    secondaryDustReportRows
+                    secondaryDustTraceRows
                   )
                 }
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
@@ -1043,7 +1216,7 @@ export function LaporanMutasiStokPage({
           </div>
         </article>
 
-        {/* Card 2: Secondary Tobacco Bridge (FG <-> Cut Rag PPG <-> PO/AJU) */}
+        {/* Card 2: Secondary Tobacco Bridge (FG <-> Cut Rag PPG <-> Tobacco Material <-> PO/AJU) */}
         <article className="p-gutter-md flex flex-col justify-between gap-gutter-sm">
           <div className="flex flex-col gap-1.5">
             <div className="flex items-baseline justify-between gap-2">
@@ -1069,8 +1242,8 @@ export function LaporanMutasiStokPage({
               type="button"
               onClick={() =>
                 downloadWorkbook(`secondary_fg_ppg_bridge_${activeMonth}.xlsx`, [
+                  { name: 'CutRag_Tobacco_Composition', rows: secondaryCutRagTobaccoRows },
                   { name: 'Secondary_FG_PPG_Bridge', rows: secondaryBridgeReportRows },
-                  { name: `Kuota_Stock_FIFO_${activeMonth}`, rows: fifoQuotaReportRows },
                 ])
               }
               className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap transition-colors duration-state-change"
@@ -1083,21 +1256,24 @@ export function LaporanMutasiStokPage({
                 type="button"
                 onClick={() =>
                   toCsvFromObjects(
-                    `secondary_fg_ppg_bridge_${activeMonth}.csv`,
+                    `cutrag_tobacco_composition_${activeMonth}.csv`,
                     Object.keys(
-                      secondaryBridgeReportRows[0] ?? {
-                        Prod_Date: '',
+                      secondaryCutRagTobaccoRows[0] ?? {
                         Secondary_Order: '',
+                        Prod_Date: '',
                         FG_Code: '',
                         FG_Name: '',
-                        FG_Qty: '',
                         CutRag_Code: '',
                         Primary_PPG_No: '',
-                        Linked_PO_AJU: '',
-                        Bridge_Status: '',
+                        Tobacco_Code: '',
+                        Tobacco_Name: '',
+                        BOM_Share_Pct: '',
+                        FIFO_Lot_IDs: '',
+                        PO_Numbers: '',
+                        AJU_Reg_Numbers: '',
                       }
                     ),
-                    secondaryBridgeReportRows
+                    secondaryCutRagTobaccoRows
                   )
                 }
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-label text-label-sm hover:bg-light-surface-container whitespace-nowrap transition-colors duration-state-change"
@@ -1193,7 +1369,7 @@ export function LaporanMutasiStokPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-gutter-sm">
-          {!isSecondaryWorkspace && canViewPage('pembatalan') && !isViewer && (
+          {canViewPage('pembatalan') && !isViewer && (
             <button
               type="button"
               onClick={() => onNavigate('pembatalan')}
@@ -1245,18 +1421,18 @@ export function LaporanMutasiStokPage({
         aria-label={t.laporan.auditHealthTitle}
         className={`rounded-md border px-gutter-lg py-3 flex flex-wrap items-center justify-between gap-2 ${
           ntmSummary.missingAjuCount === 0 &&
-          auditUntracedTotalKg <= 0.01 &&
-          pendingRevisionsCount === 0 &&
-          totalBlockStockKg <= 0.01
+          activeAuditUntracedTotalKg <= 0.01 &&
+          activePendingRevisionsCount === 0 &&
+          activeBlockStockKg <= 0.01
             ? 'bg-success-container/35 border-success/30 text-light-on-surface'
             : 'bg-warning-container/35 border-warning/40 text-light-on-surface'
         }`}
       >
         <div className="flex flex-wrap items-center gap-2 font-body text-body-md">
           {ntmSummary.missingAjuCount === 0 &&
-          auditUntracedTotalKg <= 0.01 &&
-          pendingRevisionsCount === 0 &&
-          totalBlockStockKg <= 0.01 ? (
+          activeAuditUntracedTotalKg <= 0.01 &&
+          activePendingRevisionsCount === 0 &&
+          activeBlockStockKg <= 0.01 ? (
             <>
               <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
               <span className="font-label text-label-lg">{t.laporan.auditHealthTitle}:</span>
@@ -1273,19 +1449,19 @@ export function LaporanMutasiStokPage({
                     {t.laporan.auditHealthMissingAju(ntmSummary.missingAjuCount)}
                   </span>
                 )}
-                {auditUntracedTotalKg > 0.01 && (
+                {activeAuditUntracedTotalKg > 0.01 && (
                   <span className="px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant">
-                    {t.laporan.auditHealthUntraced(auditUntracedTotalKg.toLocaleString('id-ID'))}
+                    {t.laporan.auditHealthUntraced(activeAuditUntracedTotalKg.toLocaleString('id-ID'))}
                   </span>
                 )}
-                {pendingRevisionsCount > 0 && (
+                {activePendingRevisionsCount > 0 && (
                   <span className="px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant">
-                    {t.laporan.auditHealthPendingRev(pendingRevisionsCount)}
+                    {t.laporan.auditHealthPendingRev(activePendingRevisionsCount)}
                   </span>
                 )}
-                {totalBlockStockKg > 0.01 && (
+                {!isSecondaryWorkspace && activeBlockStockKg > 0.01 && (
                   <span className="px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant">
-                    {t.laporan.auditHealthBlocked(totalBlockStockKg.toLocaleString('id-ID'))}
+                    {t.laporan.auditHealthBlocked(activeBlockStockKg.toLocaleString('id-ID'))}
                   </span>
                 )}
               </div>
@@ -1326,6 +1502,19 @@ export function LaporanMutasiStokPage({
               <button
                 type="button"
                 role="tab"
+                aria-selected={secPreviewTab === 'dust-sync'}
+                onClick={() => setSecPreviewTab('dust-sync')}
+                className={`px-3 py-1.5 rounded-sm font-label text-label-sm transition-colors duration-state-change whitespace-nowrap ${
+                  secPreviewTab === 'dust-sync'
+                    ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+                    : 'text-light-on-surface-variant hover:text-light-on-surface'
+                }`}
+              >
+                {t.laporan.secPreviewTabDustSync}
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={secPreviewTab === 'bridge'}
                 onClick={() => setSecPreviewTab('bridge')}
                 className={`px-3 py-1.5 rounded-sm font-label text-label-sm transition-colors duration-state-change whitespace-nowrap ${
@@ -1358,6 +1547,91 @@ export function LaporanMutasiStokPage({
                 <thead>
                   <tr className="bg-light-surface-container-low border-y border-light-outline-variant">
                     <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.laporan.secColDustWaste}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.laporan.secColSecFg}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.laporan.secColFromCutRag}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.laporan.secColFromTobacco}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.laporan.secColTobaccoLotDoc}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant text-right">
+                      {t.laporan.colQty}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                  {secondaryDustTraceRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-3 py-6 text-center text-light-on-surface-variant">
+                        -
+                      </td>
+                    </tr>
+                  ) : (
+                    secondaryDustTraceRows.map((row, idx) => (
+                      <tr
+                        key={`${row.Waste_Date}-${row.Waste_Code}-${row.Tobacco_Material_Code}-${row.FIFO_Lot_ID}-${idx}`}
+                        className="hover:bg-light-surface-container-low/60 align-top"
+                      >
+                        <td className="px-3 py-2">
+                          <div className="font-label text-label-lg text-light-on-surface">
+                            {row.Waste_Name}
+                          </div>
+                          <div className="font-mono text-label-sm text-light-on-surface-variant">
+                            {row.Waste_Date} · {row.Waste_Code} · {row.Waste_Batch_Ref}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 text-light-on-surface">
+                          {row.Secondary_FG}
+                        </td>
+                        <td className="px-3 py-2">
+                          <div>{row.From_Cut_Rag}</div>
+                          <div className="font-mono text-label-sm text-light-primary">
+                            {row.Primary_PPG_Order}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="font-label text-label-lg">{row.Tobacco_Material_Name}</div>
+                          <div className="font-mono text-label-sm text-light-primary">
+                            {row.Tobacco_Material_Code} · Share {row.BOM_Share_Pct}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-mono-sm">
+                          <div>
+                            {row.FIFO_Lot_ID} · {row.Batch_No} · CY {row.Crop_Year}
+                          </div>
+                          <div className="text-label-sm text-success">
+                            PO: {row.PO_No} · AJU: {row.AJU_Reg_No}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-mono-sm tabular-nums text-right whitespace-nowrap">
+                          <div className="font-semibold text-light-on-surface">
+                            {Number(row.Allocated_Kg).toLocaleString('id-ID')} kg
+                          </div>
+                          <div className="text-label-sm text-light-on-surface-variant">
+                            {row.Status}
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {secPreviewTab === 'dust-sync' && (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left">
+                <thead>
+                  <tr className="bg-light-surface-container-low border-y border-light-outline-variant">
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
                       {t.laporan.colTime}
                     </th>
                     <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
@@ -1378,27 +1652,21 @@ export function LaporanMutasiStokPage({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
-                  {secondaryDustReportRows.length === 0 ? (
+                  {secondaryDustUploadRows.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="px-3 py-6 text-center text-light-on-surface-variant">
                         -
                       </td>
                     </tr>
                   ) : (
-                    secondaryDustReportRows.map((row) => (
-                      <tr key={row.ID} className="hover:bg-light-surface-container-low/60">
+                    secondaryDustUploadRows.map((row, idx) => (
+                      <tr key={`${row.ID}-${idx}`} className="hover:bg-light-surface-container-low/60 align-top">
                         <td className="px-3 py-2 font-mono text-mono-sm whitespace-nowrap">
                           {row.Timestamp}
                         </td>
                         <td className="px-3 py-2 font-mono text-label-sm">
-                          <span
-                            className={`px-2 py-0.5 rounded-DEFAULT border ${
-                              row.Origin_Stage === 'SECONDARY'
-                                ? 'bg-light-primary/10 text-light-primary border-light-primary/25'
-                                : 'bg-light-surface-container-low text-light-on-surface-variant border-light-outline-variant'
-                            }`}
-                          >
-                            {row.Origin_Stage} → 8100
+                          <span className="px-2 py-0.5 rounded-DEFAULT border bg-light-primary/10 text-light-primary border-light-primary/25 whitespace-nowrap">
+                            SECONDARY → 8100
                           </span>
                         </td>
                         <td className="px-3 py-2">
@@ -1413,7 +1681,17 @@ export function LaporanMutasiStokPage({
                           {Number(row.Closing_Bal_Kg).toLocaleString('id-ID')}
                         </td>
                         <td className="px-3 py-2 text-light-on-surface-variant">
-                          {row.Notes}
+                          <div>{row.Notes}</div>
+                          {!isViewer && canViewPage('pembatalan') && onRequestRevision && (
+                            <button
+                              type="button"
+                              onClick={() => onRequestRevision(row.ID)}
+                              className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low text-light-primary font-label text-label-sm hover:border-light-primary whitespace-nowrap"
+                            >
+                              <FileEdit className="w-3 h-3" aria-hidden="true" />
+                              <span>{t.laporan.requestRevisionBtn}</span>
+                            </button>
+                          )}
                         </td>
                       </tr>
                     ))
@@ -1441,6 +1719,9 @@ export function LaporanMutasiStokPage({
                       {t.traceability.secColPrimaryPpg}
                     </th>
                     <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.laporan.secColTobaccoList}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
                       {t.traceability.secColRawDocs}
                     </th>
                     <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
@@ -1449,39 +1730,61 @@ export function LaporanMutasiStokPage({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
-                  {secondaryBridgeReportRows.length === 0 ? (
+                  {fifoResult.secondaryBridges.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-3 py-6 text-center text-light-on-surface-variant">
+                      <td colSpan={7} className="px-3 py-6 text-center text-light-on-surface-variant">
                         {t.traceability.bridgeEmpty}
                       </td>
                     </tr>
                   ) : (
-                    secondaryBridgeReportRows.map((b, i) => (
-                      <tr key={`${b.Secondary_Order}-${i}`} className="hover:bg-light-surface-container-low/60">
+                    fifoResult.secondaryBridges.map((b, i) => (
+                      <tr key={`${b.prodOrder}-${i}`} className="hover:bg-light-surface-container-low/60 align-top">
                         <td className="px-3 py-2 font-mono text-mono-sm whitespace-nowrap">
-                          {b.Prod_Date} · {b.Secondary_Order}
+                          {b.prodDate} · {b.prodOrder}
                         </td>
                         <td className="px-3 py-2">
-                          <div className="font-label text-label-lg">{b.FG_Name}</div>
+                          <div className="font-label text-label-lg">{b.fgName}</div>
                           <div className="font-mono text-label-sm text-light-on-surface-variant">
-                            {b.FG_Code} · {b.FG_Qty.toLocaleString('id-ID')} {b.FG_Uom}
+                            {b.fgCode} · {b.fgQty.toLocaleString('id-ID')} {b.fgUom}
                           </div>
                         </td>
                         <td className="px-3 py-2">
-                          <div>{b.CutRag_Name}</div>
+                          <div>{b.cutRagName}</div>
                           <div className="font-mono text-label-sm text-light-primary">
-                            {b.CutRag_Code} · {b.CutRag_Consumed_Kg.toLocaleString('id-ID')} kg
+                            {b.cutRagCode} · {b.cutRagConsumedKg.toLocaleString('id-ID')} kg
                           </div>
                         </td>
-                        <td className="px-3 py-2 font-mono text-mono-sm">
-                          PPG {b.Primary_PPG_No} · {b.Primary_Prod_Order}
+                        <td className="px-3 py-2 font-mono text-mono-sm whitespace-nowrap">
+                          PPG {b.primaryPpgNo} · {b.primaryProdOrder}
+                        </td>
+                        <td className="px-3 py-2">
+                          {b.tobaccoMaterials.length === 0 ? (
+                            <span className="text-light-on-surface-variant">-</span>
+                          ) : (
+                            <div className="flex flex-col gap-0.5">
+                              {b.tobaccoMaterials.slice(0, 5).map((tm) => (
+                                <div key={`${b.id}-${tm.itemCode}`} className="font-mono text-label-sm">
+                                  <span className="font-semibold text-light-on-surface">{tm.itemName}</span>{' '}
+                                  <span className="text-light-primary">({tm.itemCode} · {tm.ratioPct}%)</span>
+                                  {tm.lotIds.length > 0 && (
+                                    <span className="text-light-on-surface-variant"> · {tm.lotIds.slice(0, 2).join(', ')}</span>
+                                  )}
+                                </div>
+                              ))}
+                              {b.tobaccoMaterials.length > 5 && (
+                                <div className="font-mono text-label-sm text-light-on-surface-variant">
+                                  +{b.tobaccoMaterials.length - 5} material lainnya (unduh Excel)
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </td>
                         <td className="px-3 py-2 font-mono text-mono-sm text-light-on-surface-variant">
-                          {b.Linked_PO_AJU}
+                          {b.linkedPoAju.join(', ') || '-'}
                         </td>
                         <td className="px-3 py-2 font-mono text-label-sm">
                           <span className="px-2 py-0.5 rounded-DEFAULT bg-success-container/40 text-on-success-container">
-                            {b.Bridge_Status}
+                            {b.status}
                           </span>
                         </td>
                       </tr>
@@ -2515,7 +2818,7 @@ export function LaporanMutasiStokPage({
               {t.laporan.auditTitle}
             </h3>
             <p className="font-body text-body-md text-light-on-surface-variant">
-              {t.laporan.auditSubtitle}
+              {isSecondaryWorkspace ? t.laporan.secAuditSubtitle : t.laporan.auditSubtitle}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -2571,8 +2874,8 @@ export function LaporanMutasiStokPage({
                   </td>
                 </tr>
               ) : (
-                filteredAuditLogs.map((log) => (
-                  <tr key={log.id}>
+                filteredAuditLogs.map((log, logIdx) => (
+                  <tr key={`${log.id}-${logIdx}`}>
                     <td className="px-3 py-2 font-mono text-mono-sm tabular-nums whitespace-nowrap">
                       {log.time}
                     </td>

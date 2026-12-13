@@ -1,8 +1,11 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import {
+  canUserAccessWorkspace,
   INITIAL_ALERT_SETTINGS,
   INITIAL_AUDIT_LOGS,
   INITIAL_BOM_HIERARCHY,
+  INITIAL_BOM_UPLOAD_META,
+  INITIAL_FINISH_PRODUCT_CATALOG,
   INITIAL_GRADES,
   INITIAL_ITEMS,
   INITIAL_REFERENCES,
@@ -14,11 +17,13 @@ import {
   INITIAL_USERS,
   INITIAL_WASTE_BOM,
   INITIAL_WASTE_RECORDS,
+  resolveUserWorkspaceScope,
 } from '../data/initialData';
 import { Language, TRANSLATIONS, Translations } from '../i18n/translations';
 import {
   AlertSettings,
   AuditLogEntry,
+  BomUploadMeta,
   BulkDustStockInRow,
   BulkMesGiRow,
   BulkProductionStockInRow,
@@ -26,6 +31,7 @@ import {
   CutragBomNode,
   DustMetadata,
   DustStockOutCarton,
+  FinishProductBomTarget,
   GuiTheme,
   MasterGrade,
   NtmConversionRule,
@@ -49,10 +55,12 @@ import {
   TransactionType,
   User,
   UserRole,
+  UserWorkspaceScope,
   ViewPermissionKey,
   WasteBomEntry,
   WasteRecord,
 } from '../types/wms';
+import { deriveSecondaryBomFromHierarchy } from '../utils/bomParser';
 import { extractCartonFromReclaimBarcode } from '../utils/reclaimParser';
 import { addMonthsIso, extractBoxSeqFromDustBarcode } from '../utils/dustParser';
 import {
@@ -94,6 +102,8 @@ interface WmsState {
   bomHierarchy: CutragBomNode[];
   secondaryBoms: SecondaryBomEntry[];
   secondaryGrRecords: SecondaryProductionRecord[];
+  finishProductCatalog: FinishProductBomTarget[];
+  bomUploadMeta: Record<string, BomUploadMeta>;
   ntmLotMappings: NtmLotMapping[];
   ntmConversionRules: NtmConversionRule[];
   ntmWasteRecords: NtmWasteRecord[];
@@ -279,7 +289,12 @@ interface WmsContextValue extends WmsState {
   bulkUpsertGrades: (rows: BulkGradeRow[]) => ActionResult;
   upsertReference: (refType: ReferenceType, code: string, label: string) => ActionResult;
   bulkUpsertReferences: (rows: BulkReferenceRow[]) => ActionResult;
-  upsertUser: (username: string, password: string, role: UserRole) => ActionResult;
+  upsertUser: (
+    username: string,
+    password: string,
+    role: UserRole,
+    workspaceScope?: UserWorkspaceScope
+  ) => ActionResult;
   saveAlertSettings: (
     rules: AlertSettings,
     thresholds: Record<string, number>
@@ -297,13 +312,21 @@ interface WmsContextValue extends WmsState {
   uploadWasteBoms: (
     boms: WasteBomEntry[],
     sourceFile: string,
-    hierarchy?: CutragBomNode[]
+    hierarchy?: CutragBomNode[],
+    mode?: 'merge' | 'replace'
   ) => void;
   resetDefaultWasteBoms: () => void;
   clearWasteBoms: () => void;
-  uploadSecondaryBoms: (boms: SecondaryBomEntry[], sourceFile: string) => void;
+  uploadSecondaryBoms: (
+    boms: SecondaryBomEntry[],
+    sourceFile: string,
+    mode?: 'merge' | 'replace'
+  ) => void;
   resetDefaultSecondaryBoms: () => void;
   clearSecondaryBoms: () => void;
+  registerFinishProductTarget: (target: FinishProductBomTarget) => ActionResult;
+  removeFinishProductTarget: (fgCode: string) => ActionResult;
+  deleteBomForFg: (fgCode: string) => ActionResult;
   uploadSecondaryGrRecords: (records: SecondaryProductionRecord[], sourceFile: string) => void;
   clearSecondaryGrRecords: () => void;
   uploadNtmLotMappings: (records: NtmLotMapping[], sourceFile: string) => void;
@@ -356,8 +379,25 @@ function normalizeRolePermissions(
 
 function mergeSeedUsers(stored?: User[]): User[] {
   if (!Array.isArray(stored) || stored.length === 0) return INITIAL_USERS;
-  const existingNames = new Set(stored.map((u) => u.username.toLowerCase()));
+  const normalizedStored = stored.map((u) => ({
+    ...u,
+    workspaceScope: resolveUserWorkspaceScope(u),
+  }));
+  const existingNames = new Set(normalizedStored.map((u) => u.username.toLowerCase()));
   const missing = INITIAL_USERS.filter((u) => !existingNames.has(u.username.toLowerCase()));
+  return [...normalizedStored, ...missing];
+}
+
+function mergeFinishProductCatalog(
+  stored?: FinishProductBomTarget[]
+): FinishProductBomTarget[] {
+  if (!Array.isArray(stored) || stored.length === 0) {
+    return INITIAL_FINISH_PRODUCT_CATALOG;
+  }
+  const existingCodes = new Set(stored.map((c) => c.fgCode.trim().toUpperCase()));
+  const missing = INITIAL_FINISH_PRODUCT_CATALOG.filter(
+    (c) => !existingCodes.has(c.fgCode.trim().toUpperCase())
+  );
   return [...stored, ...missing];
 }
 
@@ -452,6 +492,35 @@ function mergeSeedGrades(stored: MasterGrade[]): MasterGrade[] {
   return [...stored, ...missing];
 }
 
+function nextUniqueId(rows: Array<{ id: number }>, floor = 100): number {
+  let maxId = floor;
+  for (const r of rows) {
+    if (typeof r.id === 'number' && Number.isFinite(r.id) && r.id > maxId) {
+      maxId = r.id;
+    }
+  }
+  return maxId + 1;
+}
+
+function dedupeNumericIdList<T extends { id: number }>(rows: T[], floor = 100): T[] {
+  const seen = new Set<number>();
+  let maxId = floor;
+  for (const r of rows) {
+    if (typeof r.id === 'number' && Number.isFinite(r.id) && r.id > maxId) {
+      maxId = r.id;
+    }
+  }
+  return rows.map((r) => {
+    if (typeof r.id === 'number' && Number.isFinite(r.id) && !seen.has(r.id)) {
+      seen.add(r.id);
+      return r;
+    }
+    maxId += 1;
+    seen.add(maxId);
+    return { ...r, id: maxId };
+  });
+}
+
 function loadInitialState(): WmsState {
   try {
     localStorage.removeItem(LEGACY_STORAGE_KEY);
@@ -481,15 +550,33 @@ function loadInitialState(): WmsState {
           ? parsed.ntmWasteRecords
           : INITIAL_NTM_WASTE_RECORDS;
 
+        const normalizedCurrentUser = parsed.currentUser
+          ? {
+              ...parsed.currentUser,
+              workspaceScope: resolveUserWorkspaceScope(parsed.currentUser),
+            }
+          : null;
+        const requestedWorkspace: ProcessStage =
+          parsed.activeWorkspace === 'SECONDARY' ? 'SECONDARY' : 'PRIMARY';
+        const safeWorkspace: ProcessStage =
+          normalizedCurrentUser && !canUserAccessWorkspace(normalizedCurrentUser, requestedWorkspace)
+            ? resolveUserWorkspaceScope(normalizedCurrentUser) === 'SECONDARY'
+              ? 'SECONDARY'
+              : 'PRIMARY'
+            : requestedWorkspace;
+
         return {
-          currentUser: parsed.currentUser ?? null,
-          activeWorkspace: parsed.activeWorkspace === 'SECONDARY' ? 'SECONDARY' : 'PRIMARY',
+          currentUser: normalizedCurrentUser,
+          activeWorkspace: safeWorkspace,
           users: mergeSeedUsers(parsed.users),
           items: mergeSeedItems(parsed.items),
           grades: mergeSeedGrades(parsed.grades ?? INITIAL_GRADES),
           references: mergeInitialReferences(parsed.references),
-          transactions: mergeInitialDocMetadata(parsed.transactions),
-          auditLogs: parsed.auditLogs ?? INITIAL_AUDIT_LOGS,
+          transactions: dedupeNumericIdList(mergeInitialDocMetadata(parsed.transactions), 650),
+          auditLogs: dedupeNumericIdList(
+            Array.isArray(parsed.auditLogs) ? parsed.auditLogs : INITIAL_AUDIT_LOGS,
+            100
+          ),
           alertSettings: parsed.alertSettings ?? INITIAL_ALERT_SETTINGS,
           rolePermissions: normalizeRolePermissions(parsed.rolePermissions),
           wasteRecords: Array.isArray(parsed.wasteRecords)
@@ -499,12 +586,20 @@ function loadInitialState(): WmsState {
           bomHierarchy: resolvedHierarchy,
           secondaryBoms: resolvedSecondaryBoms,
           secondaryGrRecords: resolvedSecondaryGr,
+          finishProductCatalog: mergeFinishProductCatalog(parsed.finishProductCatalog),
+          bomUploadMeta:
+            parsed.bomUploadMeta && typeof parsed.bomUploadMeta === 'object'
+              ? { ...INITIAL_BOM_UPLOAD_META, ...parsed.bomUploadMeta }
+              : INITIAL_BOM_UPLOAD_META,
           ntmLotMappings: resolvedNtmLots,
           ntmConversionRules: resolvedNtmRules,
           ntmWasteRecords: resolvedNtmWaste,
-          revisionRequests: Array.isArray(parsed.revisionRequests)
-            ? parsed.revisionRequests
-            : INITIAL_REVISION_REQUESTS,
+          revisionRequests: dedupeNumericIdList(
+            Array.isArray(parsed.revisionRequests)
+              ? parsed.revisionRequests
+              : INITIAL_REVISION_REQUESTS,
+            0
+          ),
         };
       }
     }
@@ -527,6 +622,8 @@ function loadInitialState(): WmsState {
     bomHierarchy: INITIAL_BOM_HIERARCHY,
     secondaryBoms: INITIAL_SECONDARY_BOMS,
     secondaryGrRecords: INITIAL_SECONDARY_GR_RECORDS,
+    finishProductCatalog: INITIAL_FINISH_PRODUCT_CATALOG,
+    bomUploadMeta: INITIAL_BOM_UPLOAD_META,
     ntmLotMappings: INITIAL_NTM_LOT_MAPPINGS,
     ntmConversionRules: INITIAL_NTM_CONVERSION_RULES,
     ntmWasteRecords: INITIAL_NTM_WASTE_RECORDS,
@@ -593,20 +690,27 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, message: t.login.errInvalid };
     }
     const targetWorkspace: ProcessStage = workspace === 'SECONDARY' ? 'SECONDARY' : 'PRIMARY';
+    const userScope = resolveUserWorkspaceScope(found);
+    if (!canUserAccessWorkspace(found, targetWorkspace)) {
+      return {
+        ok: false,
+        message: t.login.errWorkspaceDenied(found.username, userScope, targetWorkspace),
+      };
+    }
+    const normalizedFound: User = { ...found, workspaceScope: userScope };
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
     setState((prev) => ({
       ...prev,
-      currentUser: found,
+      currentUser: normalizedFound,
       activeWorkspace: targetWorkspace,
       auditLogs: [
         {
-          id: nextAuditId,
+          id: nextUniqueId(prev.auditLogs, 100),
           time: timestamp,
           user: found.username,
           action: 'USER_LOGIN',
-          target: `users (${found.role}) · ${targetWorkspace}`,
-          detail: `Operator/Admin ${found.username} login WMS (${targetWorkspace})`,
+          target: `users (${found.role} · ${userScope}) → ${targetWorkspace}`,
+          detail: `User ${found.username} (${userScope}) login WMS (${targetWorkspace})`,
         },
         ...prev.auditLogs,
       ],
@@ -615,10 +719,16 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   };
 
   const setWorkspace = (workspace: ProcessStage) => {
-    setState((prev) => ({
-      ...prev,
-      activeWorkspace: workspace === 'SECONDARY' ? 'SECONDARY' : 'PRIMARY',
-    }));
+    const target: ProcessStage = workspace === 'SECONDARY' ? 'SECONDARY' : 'PRIMARY';
+    setState((prev) => {
+      if (prev.currentUser && !canUserAccessWorkspace(prev.currentUser, target)) {
+        return prev;
+      }
+      return {
+        ...prev,
+        activeWorkspace: target,
+      };
+    });
   };
 
   const logout = () => {
@@ -958,8 +1068,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     }
 
     const timestamp = formatNowTimestamp();
-    const nextTxId = Math.max(650, state.transactions[0]?.id ?? 650) + 1;
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextTxId = nextUniqueId(state.transactions, 650);
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
 
     const resolvedBatchNo =
       input.type === 'STOCK_IN' || input.type === 'TRANSFER_WAREHOUSE'
@@ -1047,7 +1157,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
             i.code === item.code ? { ...i, stock: afterStock } : i
           ),
       transactions: [newTx, ...prev.transactions],
-      auditLogs: [newAudit, ...prev.auditLogs],
+      auditLogs: [
+        { ...newAudit, id: nextUniqueId(prev.auditLogs, 100) },
+        ...prev.auditLogs,
+      ],
     }));
 
     return {
@@ -1157,8 +1270,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const itemMap = new Map<string, StockItem>();
     nextItems.forEach((item) => itemMap.set(item.code, { ...item }));
 
-    let nextTxId = Math.max(650, state.transactions[0]?.id ?? 650) + 1;
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    let nextTxId = nextUniqueId(state.transactions, 650);
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
 
     const newTxs: StockTransaction[] = [];
     let addedCount = 0;
@@ -1295,7 +1408,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       ...prev,
       items: updatedItems,
       transactions: mergedTxs,
-      auditLogs: [auditEntry, ...prev.auditLogs],
+      auditLogs: [
+        { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+        ...prev.auditLogs,
+      ],
     }));
 
     return {
@@ -1362,8 +1478,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       live7100Map.set(code, sloc.shopFloor7100);
     }
 
-    let nextTxId = Math.max(650, state.transactions[0]?.id ?? 650) + 1;
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    let nextTxId = nextUniqueId(state.transactions, 650);
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
     const newTxs: StockTransaction[] = [];
     let count = 0;
     let totalGiKg = 0;
@@ -1424,7 +1540,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     setState((prev) => ({
       ...prev,
       transactions: mergedTxs,
-      auditLogs: [auditEntry, ...prev.auditLogs],
+      auditLogs: [
+        { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+        ...prev.auditLogs,
+      ],
     }));
 
     return {
@@ -1460,8 +1579,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const itemMap = new Map<string, StockItem>();
     nextItems.forEach((item) => itemMap.set(item.code, { ...item }));
 
-    let nextTxId = Math.max(600, state.transactions[0]?.id ?? 600) + 1;
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    let nextTxId = nextUniqueId(state.transactions, 650);
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
 
     const newTxs: StockTransaction[] = [];
     let addedCount = 0;
@@ -1589,7 +1708,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       ...prev,
       items: updatedItems,
       transactions: mergedTxs,
-      auditLogs: [auditEntry, ...prev.auditLogs],
+      auditLogs: [
+        { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+        ...prev.auditLogs,
+      ],
     }));
 
     return {
@@ -1678,8 +1800,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     }
 
     const timestamp = formatNowTimestamp();
-    let nextTxId = Math.max(600, state.transactions[0]?.id ?? 600) + 1;
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    let nextTxId = nextUniqueId(state.transactions, 650);
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
     const cleanNote = lineNote.trim() || 'Reclaim 8000 → Shop Floor (7100)';
     const newTxs: StockTransaction[] = [];
     let totalMovedKg = 0;
@@ -1733,7 +1855,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       ...prev,
       items: Array.from(itemMap.values()),
       transactions: mergedTxs,
-      auditLogs: [auditEntry, ...prev.auditLogs],
+      auditLogs: [
+        { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+        ...prev.auditLogs,
+      ],
     }));
 
     return {
@@ -1772,8 +1897,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const itemMap = new Map<string, StockItem>();
     nextItems.forEach((item) => itemMap.set(item.code, { ...item }));
 
-    let nextTxId = Math.max(650, state.transactions[0]?.id ?? 650) + 1;
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    let nextTxId = nextUniqueId(state.transactions, 650);
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
 
     const newTxs: StockTransaction[] = [];
     let addedCount = 0;
@@ -1900,7 +2025,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       ...prev,
       items: updatedItems,
       transactions: mergedTxs,
-      auditLogs: [auditEntry, ...prev.auditLogs],
+      auditLogs: [
+        { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+        ...prev.auditLogs,
+      ],
     }));
 
     return {
@@ -1994,8 +2122,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     }
 
     const timestamp = formatNowTimestamp();
-    let nextTxId = Math.max(650, state.transactions[0]?.id ?? 650) + 1;
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    let nextTxId = nextUniqueId(state.transactions, 650);
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
     const cleanDoc = docRef.trim();
     const cleanNote =
       note.trim() ||
@@ -2059,7 +2187,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       ...prev,
       items: Array.from(itemMap.values()),
       transactions: mergedTxs,
-      auditLogs: [auditEntry, ...prev.auditLogs],
+      auditLogs: [
+        { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+        ...prev.auditLogs,
+      ],
     }));
 
     return {
@@ -2096,7 +2227,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     }
 
     const nextStatus: 'BLOCKED' | 'RELEASED' = action === 'BLOCK' ? 'BLOCKED' : 'RELEASED';
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
     const timestamp = formatNowTimestamp();
 
     const auditEntry: AuditLogEntry = {
@@ -2121,7 +2252,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
             }
           : tx
       ),
-      auditLogs: [auditEntry, ...prev.auditLogs],
+      auditLogs: [
+        { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+        ...prev.auditLogs,
+      ],
     }));
 
     return {
@@ -2163,8 +2297,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     }
 
     const timestamp = formatNowTimestamp();
-    const nextTxId = (state.transactions[0]?.id ?? 400) + 1;
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextTxId = nextUniqueId(state.transactions, 650);
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
 
     if (targetTx.type === 'GOODS_ISSUE_MES') {
       const qtyRestored = Math.abs(targetTx.transferQty ?? targetTx.qtyDelta);
@@ -2203,7 +2337,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
             tx.id === txId ? { ...tx, reversed: true, reversedById: nextTxId } : tx
           ),
         ],
-        auditLogs: [auditEntry, ...prev.auditLogs],
+        auditLogs: [
+          { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+          ...prev.auditLogs,
+        ],
       }));
       return { ok: true, message: t.messages.voidRecorded(targetTx.id, nextTxId) };
     }
@@ -2269,7 +2406,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
             tx.id === txId ? { ...tx, reversed: true, reversedById: nextTxId } : tx
           ),
         ],
-        auditLogs: [auditEntry, ...prev.auditLogs],
+        auditLogs: [
+          { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+          ...prev.auditLogs,
+        ],
       }));
 
       return {
@@ -2346,7 +2486,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
           tx.id === txId ? { ...tx, reversed: true, reversedById: nextTxId } : tx
         ),
       ],
-      auditLogs: [auditEntry, ...prev.auditLogs],
+      auditLogs: [
+        { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+        ...prev.auditLogs,
+      ],
     }));
 
     return {
@@ -2400,10 +2543,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
-    const nextId = (state.revisionRequests[0]?.id ?? 0) + 1;
+    const nextId = nextUniqueId(state.revisionRequests, 0);
     const revCode = `REV-${String(nextId).padStart(3, '0')}`;
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
 
     const req: RevisionRequest = {
       id: nextId,
@@ -2454,7 +2597,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     setState((prev) => ({
       ...prev,
       revisionRequests: [req, ...prev.revisionRequests],
-      auditLogs: [auditEntry, ...prev.auditLogs],
+      auditLogs: [
+        { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+        ...prev.auditLogs,
+      ],
     }));
 
     return {
@@ -2490,7 +2636,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     }
 
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
     const nextStatus = approve ? 'APPROVED_FOR_ADMIN' : 'REJECTED_BY_MANAGER';
 
     const auditEntry: AuditLogEntry = {
@@ -2519,7 +2665,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
             }
           : r
       ),
-      auditLogs: [auditEntry, ...prev.auditLogs],
+      auditLogs: [
+        { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+        ...prev.auditLogs,
+      ],
     }));
 
     return {
@@ -2550,7 +2699,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
     const cleanAdminNote = adminNote.trim();
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
 
     if (!approve) {
       if (!cleanAdminNote) {
@@ -2577,7 +2726,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
               }
             : r
         ),
-        auditLogs: [auditEntry, ...prev.auditLogs],
+        auditLogs: [
+          { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+          ...prev.auditLogs,
+        ],
       }));
       return { ok: true, message: t.messages.revisionRejectedAdmin(rev.code) };
     }
@@ -2594,7 +2746,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, message: t.messages.itemNotFound };
     }
 
-    const nextTxId = Math.max(650, state.transactions[0]?.id ?? 650) + 1;
+    const nextTxId = nextUniqueId(state.transactions, 650);
 
     if (rev.kind === 'VOID_REVERSAL') {
       if (targetTx.type === 'GOODS_ISSUE_MES') {
@@ -2649,7 +2801,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
                 }
               : r
           ),
-          auditLogs: [auditEntry, ...prev.auditLogs],
+          auditLogs: [
+            { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+            ...prev.auditLogs,
+          ],
         }));
         return { ok: true, message: t.messages.revisionExecuted(rev.code, nextTxId) };
       }
@@ -2730,7 +2885,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
                 }
               : r
           ),
-          auditLogs: [auditEntry, ...prev.auditLogs],
+          auditLogs: [
+            { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+            ...prev.auditLogs,
+          ],
         }));
 
         return { ok: true, message: t.messages.revisionExecuted(rev.code, nextTxId) };
@@ -2813,7 +2971,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
               }
             : r
         ),
-        auditLogs: [auditEntry, ...prev.auditLogs],
+        auditLogs: [
+          { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+          ...prev.auditLogs,
+        ],
       }));
 
       return { ok: true, message: t.messages.revisionExecuted(rev.code, nextTxId) };
@@ -2949,7 +3110,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
             }
           : r
       ),
-      auditLogs: [auditEntry, ...prev.auditLogs],
+      auditLogs: [
+        { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+        ...prev.auditLogs,
+      ],
     }));
 
     return {
@@ -2970,7 +3134,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     }
     const user = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
     const existing = state.items.find((i) => i.code === cleanCode);
 
     setState((prev) => ({
@@ -2993,7 +3157,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
           ],
       auditLogs: [
         {
-          id: nextAuditId,
+          id: nextUniqueId(prev.auditLogs, 100),
           time: timestamp,
           user,
           action: 'UPSERT_ITEM',
@@ -3027,7 +3191,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const qty = Number.isNaN(defaultQty) || defaultQty < 0 ? 0 : defaultQty;
     const user = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
     const existing = state.grades.find(
       (g) => g.code.toUpperCase() === cleanCode
     );
@@ -3049,7 +3213,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       ),
       auditLogs: [
         {
-          id: nextAuditId,
+          id: nextUniqueId(prev.auditLogs, 100),
           time: timestamp,
           user,
           action: 'UPSERT_GRADE',
@@ -3081,7 +3245,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     }
     const user = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
 
     setState((prev) => ({
       ...prev,
@@ -3094,7 +3258,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       },
       auditLogs: [
         {
-          id: nextAuditId,
+          id: nextUniqueId(prev.auditLogs, 100),
           time: timestamp,
           user,
           action: 'UPSERT_REF',
@@ -3150,7 +3314,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
     const user = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
 
     setState((prev) => {
       const nextItems = [...prev.items];
@@ -3186,7 +3350,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         items: nextItems,
         auditLogs: [
           {
-            id: nextAuditId,
+            id: nextUniqueId(prev.auditLogs, 100),
             time: timestamp,
             user,
             action: 'BULK_UPSERT_ITEMS',
@@ -3238,7 +3402,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
     const user = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
 
     setState((prev) => {
       const nextGrades = [...prev.grades];
@@ -3272,7 +3436,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         items: nextItems,
         auditLogs: [
           {
-            id: nextAuditId,
+            id: nextUniqueId(prev.auditLogs, 100),
             time: timestamp,
             user,
             action: 'BULK_UPSERT_GRADES',
@@ -3309,7 +3473,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
     const user = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
 
     setState((prev) => {
       const nextRefs: ReferenceMaps = {
@@ -3328,7 +3492,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         references: nextRefs,
         auditLogs: [
           {
-            id: nextAuditId,
+            id: nextUniqueId(prev.auditLogs, 100),
             time: timestamp,
             user,
             action: 'BULK_UPSERT_REFS',
@@ -3346,7 +3510,12 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     };
   };
 
-  const upsertUser = (username: string, password: string, role: UserRole): ActionResult => {
+  const upsertUser = (
+    username: string,
+    password: string,
+    role: UserRole,
+    workspaceScope: UserWorkspaceScope = 'PRIMARY'
+  ): ActionResult => {
     if (state.currentUser?.role !== 'ADMIN') {
       return { ok: false, message: t.messages.settingAdminOnly };
     }
@@ -3357,9 +3526,12 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         message: t.messages.userFieldsRequired,
       };
     }
+    const safeScope: UserWorkspaceScope =
+      workspaceScope === 'SECONDARY' || workspaceScope === 'ALL'
+        ? workspaceScope
+        : 'PRIMARY';
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
     const existing = state.users.find(
       (u) => u.username.toLowerCase() === cleanUser.toLowerCase()
     );
@@ -3369,18 +3541,21 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       users: existing
         ? prev.users.map((u) =>
             u.username.toLowerCase() === cleanUser.toLowerCase()
-              ? { username: cleanUser, password, role }
+              ? { username: cleanUser, password, role, workspaceScope: safeScope }
               : u
           )
-        : [...prev.users, { username: cleanUser, password, role }],
+        : [
+            ...prev.users,
+            { username: cleanUser, password, role, workspaceScope: safeScope },
+          ],
       auditLogs: [
         {
-          id: nextAuditId,
+          id: nextUniqueId(prev.auditLogs, 100),
           time: timestamp,
           user: actor,
           action: existing ? 'RESET_USER' : 'CREATE_USER',
-          target: `users (${cleanUser})`,
-          detail: `${existing ? 'Reset password & role' : 'Create account'} ${cleanUser} as ${role}`,
+          target: `users (${cleanUser} · ${safeScope})`,
+          detail: `${existing ? 'Update account' : 'Create account'} ${cleanUser} as ${role} (${safeScope})`,
         },
         ...prev.auditLogs,
       ],
@@ -3388,7 +3563,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
     return {
       ok: true,
-      message: t.messages.userSaved(cleanUser, role, Boolean(existing)),
+      message: t.messages.userSaved(cleanUser, `${role} · ${safeScope}`, Boolean(existing)),
     };
   };
 
@@ -3401,7 +3576,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     }
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
 
     setState((prev) => ({
       ...prev,
@@ -3415,7 +3590,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       })),
       auditLogs: [
         {
-          id: nextAuditId,
+          id: nextUniqueId(prev.auditLogs, 100),
           time: timestamp,
           user: actor,
           action: 'UPDATE_ALERTS',
@@ -3449,7 +3624,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const normalized = normalizeRolePermissions(permissions);
     const actor = state.currentUser.username;
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
 
     const adminViews = Object.entries(normalized.ADMIN)
       .filter(([, allowed]) => allowed)
@@ -3473,7 +3648,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       rolePermissions: normalized,
       auditLogs: [
         {
-          id: nextAuditId,
+          id: nextUniqueId(prev.auditLogs, 100),
           time: timestamp,
           user: actor,
           action: 'UPDATE_VIEW_RULES',
@@ -3494,7 +3669,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     if (state.currentUser?.role === 'VIEWER') return;
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
     const totalKg = records.reduce((acc, r) => acc + r.wasteQty, 0);
 
     setState((prev) => ({
@@ -3502,7 +3677,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       wasteRecords: records,
       auditLogs: [
         {
-          id: nextAuditId,
+          id: nextUniqueId(prev.auditLogs, 100),
           time: timestamp,
           user: actor,
           action: 'UPLOAD_WASTE_EXCEL',
@@ -3519,7 +3694,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
     setState((prev) => {
-      const nextAuditId = (prev.auditLogs[0]?.id ?? 100) + 1;
+      const nextAuditId = nextUniqueId(prev.auditLogs, 100);
       const clearedCount = prev.wasteRecords.length;
       const clearedKg = prev.wasteRecords.reduce((acc, r) => acc + r.wasteQty, 0);
       return {
@@ -3566,8 +3741,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const itemMap = new Map<string, StockItem>();
     nextItems.forEach((item) => itemMap.set(item.code, { ...item }));
 
-    let nextTxId = Math.max(650, state.transactions[0]?.id ?? 650) + 1;
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    let nextTxId = nextUniqueId(state.transactions, 650);
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
     const newTxs: StockTransaction[] = [];
     let addedCount = 0;
     let totalAddedKg = 0;
@@ -3688,7 +3863,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       items: updatedItems,
       transactions: mergedTxs,
       wasteRecords: [...wasteRows, ...prev.wasteRecords],
-      auditLogs: [auditEntry, ...prev.auditLogs],
+      auditLogs: [
+        { ...auditEntry, id: nextUniqueId(prev.auditLogs, 100) },
+        ...prev.auditLogs,
+      ],
     }));
 
     return {
@@ -3703,30 +3881,102 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   const uploadWasteBoms = (
     boms: WasteBomEntry[],
     sourceFile: string,
-    hierarchy?: CutragBomNode[]
+    hierarchy?: CutragBomNode[],
+    mode: 'merge' | 'replace' = 'merge'
   ) => {
     if (state.currentUser?.role !== 'ADMIN') return;
     const actor = state.currentUser.username;
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
     const wasteCount = new Set(boms.map((b) => b.wasteCode)).size;
 
-    setState((prev) => ({
-      ...prev,
-      wasteBoms: boms,
-      bomHierarchy: hierarchy ?? prev.bomHierarchy,
-      auditLogs: [
-        {
-          id: nextAuditId,
-          time: timestamp,
-          user: actor,
-          action: 'UPLOAD_WASTE_BOM',
-          target: `waste_bom (${sourceFile})`,
-          detail: `Upload ${boms.length} BOM rows across ${wasteCount} waste codes`,
-        },
-        ...prev.auditLogs,
-      ],
-    }));
+    const uploadedFgMap = new Map<string, string>();
+    boms.forEach((b) => {
+      if (b.finishedGoodCode) {
+        uploadedFgMap.set(b.finishedGoodCode, b.finishedGoodName || b.finishedGoodCode);
+      }
+    });
+    (hierarchy ?? []).forEach((n) => {
+      if (n.fgCode) {
+        uploadedFgMap.set(n.fgCode, n.fgName || n.fgCode);
+      }
+    });
+    const uploadedFgCodes = new Set(uploadedFgMap.keys());
+    const derivedSecondary = hierarchy ? deriveSecondaryBomFromHierarchy(hierarchy) : [];
+
+    setState((prev) => {
+      const baseWaste =
+        mode === 'replace'
+          ? []
+          : prev.wasteBoms.filter((b) => !uploadedFgCodes.has(b.finishedGoodCode));
+      const nextWasteBoms = [...baseWaste, ...boms];
+
+      const nextHierarchy =
+        hierarchy && hierarchy.length > 0
+          ? mode === 'replace'
+            ? hierarchy
+            : [
+                ...prev.bomHierarchy.filter((n) => !uploadedFgCodes.has(n.fgCode)),
+                ...hierarchy,
+              ]
+          : prev.bomHierarchy;
+
+      const derivedFgSet = new Set(derivedSecondary.map((s) => s.fgCode));
+      const nextSecondaryBoms =
+        derivedSecondary.length > 0
+          ? [
+              ...prev.secondaryBoms.filter((s) => !derivedFgSet.has(s.fgCode)),
+              ...derivedSecondary,
+            ]
+          : prev.secondaryBoms;
+
+      const nextMeta: Record<string, BomUploadMeta> =
+        mode === 'replace' ? {} : { ...prev.bomUploadMeta };
+      for (const fg of uploadedFgCodes) {
+        nextMeta[fg] = {
+          fgCode: fg,
+          sourceFile,
+          uploadedAt: timestamp,
+          uploadedBy: actor,
+        };
+      }
+
+      const existingCatalogCodes = new Set(
+        prev.finishProductCatalog.map((c) => c.fgCode.trim().toUpperCase())
+      );
+      const nextCatalog = [...prev.finishProductCatalog];
+      for (const [fgCode, fgName] of uploadedFgMap.entries()) {
+        if (!existingCatalogCodes.has(fgCode.trim().toUpperCase())) {
+          existingCatalogCodes.add(fgCode.trim().toUpperCase());
+          const hasSecMatch = derivedFgSet.has(fgCode);
+          nextCatalog.push({
+            fgCode,
+            fgName,
+            stage: hasSecMatch ? 'SECONDARY' : 'PRIMARY',
+            uom: hasSecMatch ? 'BOX' : 'KG',
+          });
+        }
+      }
+
+      return {
+        ...prev,
+        wasteBoms: nextWasteBoms,
+        bomHierarchy: nextHierarchy,
+        secondaryBoms: nextSecondaryBoms,
+        bomUploadMeta: nextMeta,
+        finishProductCatalog: nextCatalog,
+        auditLogs: [
+          {
+            id: nextUniqueId(prev.auditLogs, 100),
+            time: timestamp,
+            user: actor,
+            action: 'UPLOAD_WASTE_BOM',
+            target: `waste_bom (${Array.from(uploadedFgCodes).join(', ') || sourceFile})`,
+            detail: `${mode === 'merge' ? 'Merged' : 'Loaded'} ${boms.length} BOM rows (${hierarchy?.length ?? 0} hierarchy nodes) across ${wasteCount} waste codes from ${sourceFile}`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
   };
 
   const resetDefaultWasteBoms = () => {
@@ -3734,7 +3984,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     uploadWasteBoms(
       INITIAL_WASTE_BOM,
       'sap_cutrag_1000051968_bom.xlsx',
-      INITIAL_BOM_HIERARCHY
+      INITIAL_BOM_HIERARCHY,
+      'merge'
     );
   };
 
@@ -3743,11 +3994,21 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const actor = state.currentUser.username;
     const timestamp = formatNowTimestamp();
     setState((prev) => {
-      const nextAuditId = (prev.auditLogs[0]?.id ?? 100) + 1;
+      const nextAuditId = nextUniqueId(prev.auditLogs, 100);
+      const clearedFgs = new Set([
+        ...prev.wasteBoms.map((b) => b.finishedGoodCode),
+        ...prev.bomHierarchy.map((n) => n.fgCode),
+      ]);
+      const nextMeta = { ...prev.bomUploadMeta };
+      for (const fg of clearedFgs) {
+        const stillInSec = prev.secondaryBoms.some((s) => s.fgCode === fg);
+        if (!stillInSec) delete nextMeta[fg];
+      }
       return {
         ...prev,
         wasteBoms: [],
         bomHierarchy: [],
+        bomUploadMeta: nextMeta,
         auditLogs: [
           {
             id: nextAuditId,
@@ -3763,33 +4024,85 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
-  const uploadSecondaryBoms = (boms: SecondaryBomEntry[], sourceFile: string) => {
+  const uploadSecondaryBoms = (
+    boms: SecondaryBomEntry[],
+    sourceFile: string,
+    mode: 'merge' | 'replace' = 'merge'
+  ) => {
     if (state.currentUser?.role !== 'ADMIN') return;
     const actor = state.currentUser.username;
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
-    const fgCount = new Set(boms.map((b) => b.fgCode)).size;
+    const uploadedFgs = new Map<string, { fgName: string; cutRagCode: string }>();
+    for (const b of boms) {
+      if (b.fgCode) {
+        uploadedFgs.set(b.fgCode, { fgName: b.fgName || b.fgCode, cutRagCode: b.cutRagCode });
+      }
+    }
+    const fgSet = new Set(uploadedFgs.keys());
 
-    setState((prev) => ({
-      ...prev,
-      secondaryBoms: boms,
-      auditLogs: [
-        {
-          id: nextAuditId,
-          time: timestamp,
-          user: actor,
-          action: 'UPLOAD_SECONDARY_BOM',
-          target: `secondary_bom (${sourceFile})`,
-          detail: `Upload ${boms.length} Secondary BOM rows across ${fgCount} Finish Products`,
-        },
-        ...prev.auditLogs,
-      ],
-    }));
+    setState((prev) => {
+      const nextSecondary =
+        mode === 'replace'
+          ? boms
+          : [
+              ...prev.secondaryBoms.filter((s) => !fgSet.has(s.fgCode)),
+              ...boms,
+            ];
+
+      const nextMeta: Record<string, BomUploadMeta> = { ...prev.bomUploadMeta };
+      for (const fg of fgSet) {
+        nextMeta[fg] = {
+          fgCode: fg,
+          sourceFile,
+          uploadedAt: timestamp,
+          uploadedBy: actor,
+        };
+      }
+
+      const existingCatalogCodes = new Set(
+        prev.finishProductCatalog.map((c) => c.fgCode.trim().toUpperCase())
+      );
+      const nextCatalog = [...prev.finishProductCatalog];
+      for (const [fgCode, meta] of uploadedFgs.entries()) {
+        if (!existingCatalogCodes.has(fgCode.trim().toUpperCase())) {
+          existingCatalogCodes.add(fgCode.trim().toUpperCase());
+          nextCatalog.push({
+            fgCode,
+            fgName: meta.fgName,
+            stage: 'SECONDARY',
+            cutRagCode: meta.cutRagCode,
+            uom: 'BOX',
+          });
+        }
+      }
+
+      return {
+        ...prev,
+        secondaryBoms: nextSecondary,
+        bomUploadMeta: nextMeta,
+        finishProductCatalog: nextCatalog,
+        auditLogs: [
+          {
+            id: nextUniqueId(prev.auditLogs, 100),
+            time: timestamp,
+            user: actor,
+            action: 'UPLOAD_SECONDARY_BOM',
+            target: `secondary_bom (${Array.from(fgSet).join(', ') || sourceFile})`,
+            detail: `${mode === 'merge' ? 'Merged' : 'Loaded'} ${boms.length} Secondary BOM rows across ${fgSet.size} Finish Products from ${sourceFile}`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
   };
 
   const resetDefaultSecondaryBoms = () => {
     if (state.currentUser?.role !== 'ADMIN') return;
-    uploadSecondaryBoms(INITIAL_SECONDARY_BOMS, 'secondary_finish_product_bom.xlsx');
+    uploadSecondaryBoms(
+      INITIAL_SECONDARY_BOMS,
+      'secondary_finish_product_bom.xlsx',
+      'merge'
+    );
   };
 
   const clearSecondaryBoms = () => {
@@ -3797,10 +4110,19 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const actor = state.currentUser.username;
     const timestamp = formatNowTimestamp();
     setState((prev) => {
-      const nextAuditId = (prev.auditLogs[0]?.id ?? 100) + 1;
+      const nextAuditId = nextUniqueId(prev.auditLogs, 100);
+      const clearedFgs = new Set(prev.secondaryBoms.map((s) => s.fgCode));
+      const nextMeta = { ...prev.bomUploadMeta };
+      for (const fg of clearedFgs) {
+        const stillInHier =
+          prev.bomHierarchy.some((n) => n.fgCode === fg) ||
+          prev.wasteBoms.some((w) => w.finishedGoodCode === fg);
+        if (!stillInHier) delete nextMeta[fg];
+      }
       return {
         ...prev,
         secondaryBoms: [],
+        bomUploadMeta: nextMeta,
         auditLogs: [
           {
             id: nextAuditId,
@@ -3816,6 +4138,124 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
+  const registerFinishProductTarget = (
+    target: FinishProductBomTarget
+  ): ActionResult => {
+    if (state.currentUser?.role !== 'ADMIN') {
+      return { ok: false, message: t.messages.settingAdminOnly };
+    }
+    const cleanCode = target.fgCode.trim().toUpperCase();
+    const cleanName = target.fgName.trim();
+    if (!cleanCode || !cleanName) {
+      return { ok: false, message: t.messages.finishProductCodeRequired };
+    }
+    const actor = state.currentUser.username;
+    const timestamp = formatNowTimestamp();
+    const normalized: FinishProductBomTarget = {
+      ...target,
+      fgCode: cleanCode,
+      fgName: cleanName,
+      cutRagCode: target.cutRagCode?.trim() || undefined,
+      uom: target.uom?.trim().toUpperCase() || (target.stage === 'PRIMARY' ? 'KG' : 'BOX'),
+    };
+    setState((prev) => {
+      const exists = prev.finishProductCatalog.some(
+        (c) => c.fgCode.trim().toUpperCase() === cleanCode
+      );
+      const nextCatalog = exists
+        ? prev.finishProductCatalog.map((c) =>
+            c.fgCode.trim().toUpperCase() === cleanCode ? normalized : c
+          )
+        : [normalized, ...prev.finishProductCatalog];
+      return {
+        ...prev,
+        finishProductCatalog: nextCatalog,
+        auditLogs: [
+          {
+            id: nextUniqueId(prev.auditLogs, 100),
+            time: timestamp,
+            user: actor,
+            action: 'REGISTER_FG_BOM_TARGET',
+            target: `bom_catalog (${cleanCode})`,
+            detail: `Registered Finish Product BOM target ${cleanCode} — ${cleanName} (${normalized.stage})`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
+    return {
+      ok: true,
+      message: t.messages.finishProductTargetSaved(cleanCode, normalized.stage),
+    };
+  };
+
+  const removeFinishProductTarget = (fgCode: string): ActionResult => {
+    if (state.currentUser?.role !== 'ADMIN') {
+      return { ok: false, message: t.messages.settingAdminOnly };
+    }
+    const cleanCode = fgCode.trim().toUpperCase();
+    const actor = state.currentUser.username;
+    const timestamp = formatNowTimestamp();
+    setState((prev) => ({
+      ...prev,
+      finishProductCatalog: prev.finishProductCatalog.filter(
+        (c) => c.fgCode.trim().toUpperCase() !== cleanCode
+      ),
+      auditLogs: [
+        {
+          id: nextUniqueId(prev.auditLogs, 100),
+          time: timestamp,
+          user: actor,
+          action: 'REMOVE_FG_BOM_TARGET',
+          target: `bom_catalog (${cleanCode})`,
+          detail: `Removed Finish Product ${cleanCode} from BOM Registry target list`,
+        },
+        ...prev.auditLogs,
+      ],
+    }));
+    return { ok: true, message: t.messages.finishProductTargetRemoved(cleanCode) };
+  };
+
+  const deleteBomForFg = (fgCode: string): ActionResult => {
+    if (state.currentUser?.role !== 'ADMIN') {
+      return { ok: false, message: t.messages.settingAdminOnly };
+    }
+    const cleanCode = fgCode.trim().toUpperCase();
+    const actor = state.currentUser.username;
+    const timestamp = formatNowTimestamp();
+    setState((prev) => {
+      const nextMeta = { ...prev.bomUploadMeta };
+      Object.keys(nextMeta).forEach((k) => {
+        if (k.trim().toUpperCase() === cleanCode) delete nextMeta[k];
+      });
+      return {
+        ...prev,
+        wasteBoms: prev.wasteBoms.filter(
+          (w) => w.finishedGoodCode.trim().toUpperCase() !== cleanCode
+        ),
+        bomHierarchy: prev.bomHierarchy.filter(
+          (n) => n.fgCode.trim().toUpperCase() !== cleanCode
+        ),
+        secondaryBoms: prev.secondaryBoms.filter(
+          (s) => s.fgCode.trim().toUpperCase() !== cleanCode
+        ),
+        bomUploadMeta: nextMeta,
+        auditLogs: [
+          {
+            id: nextUniqueId(prev.auditLogs, 100),
+            time: timestamp,
+            user: actor,
+            action: 'DELETE_FG_BOM',
+            target: `bom (${cleanCode})`,
+            detail: `Deleted uploaded BOM data for Finish Product ${cleanCode}`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
+    return { ok: true, message: t.messages.bomFgRemoved(cleanCode) };
+  };
+
   const uploadSecondaryGrRecords = (
     records: SecondaryProductionRecord[],
     sourceFile: string
@@ -3823,7 +4263,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     if (state.currentUser?.role === 'VIEWER') return;
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
     const totalCutRagKg = records.reduce((acc, r) => acc + r.cutRagConsumedKg, 0);
 
     setState((prev) => ({
@@ -3831,7 +4271,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       secondaryGrRecords: records,
       auditLogs: [
         {
-          id: nextAuditId,
+          id: nextUniqueId(prev.auditLogs, 100),
           time: timestamp,
           user: actor,
           action: 'UPLOAD_SECONDARY_GR',
@@ -3850,7 +4290,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
     setState((prev) => {
-      const nextAuditId = (prev.auditLogs[0]?.id ?? 100) + 1;
+      const nextAuditId = nextUniqueId(prev.auditLogs, 100);
       return {
         ...prev,
         secondaryGrRecords: [],
@@ -3873,13 +4313,13 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     if (state.currentUser?.role === 'VIEWER') return;
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
     setState((prev) => ({
       ...prev,
       ntmLotMappings: records,
       auditLogs: [
         {
-          id: nextAuditId,
+          id: nextUniqueId(prev.auditLogs, 100),
           time: timestamp,
           user: actor,
           action: 'UPLOAD_NTM_LOTS',
@@ -3901,7 +4341,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const result = mergeNtmLotWithAju(state.ntmLotMappings, lookups, sourceFile);
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
     setState((prev) => {
       const mergedLive = mergeNtmLotWithAju(prev.ntmLotMappings, lookups, sourceFile);
       return {
@@ -3909,7 +4349,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         ntmLotMappings: mergedLive.merged,
         auditLogs: [
           {
-            id: nextAuditId,
+            id: nextUniqueId(prev.auditLogs, 100),
             time: timestamp,
             user: actor,
             action: 'MAP_NTM_AJU',
@@ -3946,7 +4386,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const cleanPo = poNo?.trim() || undefined;
     const timestamp = formatNowTimestamp();
     setState((prev) => {
-      const nextAuditId = (prev.auditLogs[0]?.id ?? 100) + 1;
+      const nextAuditId = nextUniqueId(prev.auditLogs, 100);
       return {
         ...prev,
         ntmLotMappings: prev.ntmLotMappings.map((l) => {
@@ -3989,7 +4429,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
     setState((prev) => {
-      const nextAuditId = (prev.auditLogs[0]?.id ?? 100) + 1;
+      const nextAuditId = nextUniqueId(prev.auditLogs, 100);
       return {
         ...prev,
         ntmLotMappings: [],
@@ -4013,13 +4453,13 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     if (role !== 'ADMIN' && role !== 'MANAGER') return;
     const actor = state.currentUser?.username ?? 'supervisor';
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
     setState((prev) => ({
       ...prev,
       ntmConversionRules: rules,
       auditLogs: [
         {
-          id: nextAuditId,
+          id: nextUniqueId(prev.auditLogs, 100),
           time: timestamp,
           user: actor,
           action: 'UPLOAD_NTM_CONVERSION',
@@ -4087,7 +4527,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
     const timestamp = formatNowTimestamp();
     setState((prev) => {
-      const nextAuditId = (prev.auditLogs[0]?.id ?? 100) + 1;
+      const nextAuditId = nextUniqueId(prev.auditLogs, 100);
       const nextRules = existing
         ? prev.ntmConversionRules.map((r) => (r.id === existing.id ? savedRule : r))
         : [savedRule, ...prev.ntmConversionRules];
@@ -4132,14 +4572,14 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     if (state.currentUser?.role === 'VIEWER') return;
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
-    const nextAuditId = (state.auditLogs[0]?.id ?? 100) + 1;
+    const nextAuditId = nextUniqueId(state.auditLogs, 100);
     const totalKg = records.reduce((acc, r) => acc + r.wasteKg, 0);
     setState((prev) => ({
       ...prev,
       ntmWasteRecords: records,
       auditLogs: [
         {
-          id: nextAuditId,
+          id: nextUniqueId(prev.auditLogs, 100),
           time: timestamp,
           user: actor,
           action: 'UPLOAD_NTM_WASTE',
@@ -4161,7 +4601,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
     setState((prev) => {
-      const nextAuditId = (prev.auditLogs[0]?.id ?? 100) + 1;
+      const nextAuditId = nextUniqueId(prev.auditLogs, 100);
       const totalKg = prev.ntmWasteRecords.reduce((acc, r) => acc + r.wasteKg, 0);
       return {
         ...prev,
@@ -4226,6 +4666,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         uploadSecondaryBoms,
         resetDefaultSecondaryBoms,
         clearSecondaryBoms,
+        registerFinishProductTarget,
+        removeFinishProductTarget,
+        deleteBomForFg,
         uploadSecondaryGrRecords,
         clearSecondaryGrRecords,
         uploadNtmLotMappings,

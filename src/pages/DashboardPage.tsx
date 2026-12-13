@@ -34,7 +34,11 @@ import {
   isDustCategoryItem,
   resolveTxCropYear,
 } from '../utils/barcode';
-import { computeFifoTraceability } from '../utils/fifoTraceability';
+import {
+  computeFifoTraceability,
+  isSecondaryDustTransaction,
+  isSecondaryScopeRevision,
+} from '../utils/fifoTraceability';
 import { computeNtmTraceability } from '../utils/ntmTraceability';
 import {
   downloadChamberCapacityCsv,
@@ -60,10 +64,13 @@ export function DashboardPage({
     items,
     grades,
     transactions,
+    revisionRequests,
     references,
     wasteRecords,
     wasteBoms,
     bomHierarchy,
+    secondaryBoms,
+    secondaryGrRecords,
     ntmLotMappings,
     ntmConversionRules,
     ntmWasteRecords,
@@ -72,6 +79,7 @@ export function DashboardPage({
   } = useWms();
 
   const isAdmin = currentUser?.role === 'ADMIN';
+  const isViewer = currentUser?.role === 'VIEWER';
 
   const availableMonths = useMemo(() => {
     const set = new Set<string>();
@@ -112,6 +120,7 @@ export function DashboardPage({
   const canBalance = canViewPage('saldo');
   const canAddStock = canViewPage('tambah-stok');
   const canTrace = canViewPage('traceability');
+  const canApprovals = canViewPage('pembatalan');
 
   const stockSummary = useMemo(() => {
     let totalStock = 0;
@@ -436,14 +445,27 @@ export function DashboardPage({
       items,
       wasteBoms,
       wasteTraceMonth,
-      bomHierarchy
+      bomHierarchy,
+      secondaryBoms,
+      secondaryGrRecords
     );
     const pct =
       result.totalWaste > 0
         ? ((result.totalTraced / result.totalWaste) * 100).toFixed(1)
         : '0.0';
     return { ...result, pct };
-  }, [transactions, wasteRecords, references, grades, items, wasteBoms, wasteTraceMonth, bomHierarchy]);
+  }, [
+    transactions,
+    wasteRecords,
+    references,
+    grades,
+    items,
+    wasteBoms,
+    wasteTraceMonth,
+    bomHierarchy,
+    secondaryBoms,
+    secondaryGrRecords,
+  ]);
 
   const ntmSnapshot = useMemo(
     () =>
@@ -454,6 +476,111 @@ export function DashboardPage({
       ),
     [ntmLotMappings, ntmConversionRules, ntmWasteRecords]
   );
+
+  const secondaryDustStats = useMemo(() => {
+    const dustRows = wasteSnapshot.traceRows.filter(
+      (r) => r.processStage === 'SECONDARY'
+    );
+    const totalKg = Number(
+      dustRows.reduce((s, r) => s + r.waste.wasteQty, 0).toFixed(2)
+    );
+    const tracedKg = Number(
+      dustRows.reduce((s, r) => s + r.tracedQty, 0).toFixed(2)
+    );
+    const untracedKg = Number(
+      dustRows.reduce((s, r) => s + r.unallocatedQty, 0).toFixed(2)
+    );
+    const pct = totalKg > 0 ? ((tracedKg / totalKg) * 100).toFixed(1) : '0.0';
+
+    const secDustTxs = transactions.filter(
+      (tx) => !tx.reversed && isSecondaryDustTransaction(tx)
+    );
+    const syncKg = Number(
+      secDustTxs
+        .reduce(
+          (s, tx) =>
+            s +
+            (tx.type === 'TRANSFER_WAREHOUSE'
+              ? tx.transferQty ?? 0
+              : Math.abs(tx.qtyDelta)),
+          0
+        )
+        .toFixed(2)
+    );
+
+    const txMap = new Map(transactions.map((tx) => [tx.id, tx]));
+    const itemCatMap = new Map(items.map((it) => [it.code, it.category]));
+    const pendingRevisions = revisionRequests.filter(
+      (r) =>
+        (r.status === 'PENDING_MANAGER' || r.status === 'APPROVED_FOR_ADMIN') &&
+        isSecondaryScopeRevision(r, txMap, itemCatMap)
+    ).length;
+
+    const totalAuditGapKg = Number(
+      (untracedKg + ntmSnapshot.totalUntracedKg).toFixed(2)
+    );
+    const issueCount =
+      pendingRevisions +
+      ntmSnapshot.missingAjuCount +
+      (totalAuditGapKg > 0.01 ? 1 : 0);
+
+    const chartData = [
+      {
+        name: t.dashboard.secChartCatDustTrace,
+        traced: tracedKg,
+        untraced: untracedKg,
+      },
+      {
+        name: t.dashboard.secChartCatDust8100,
+        traced: syncKg,
+        untraced: Number(Math.max(0, totalKg - syncKg).toFixed(2)),
+      },
+      {
+        name: t.dashboard.secChartCatNtmWaste,
+        traced: Number(
+          ntmSnapshot.traceRows
+            .filter((r) => r.status === 'TRACED')
+            .reduce((s, r) => s + r.waste.wasteKg, 0)
+            .toFixed(2)
+        ),
+        untraced: Number(
+          ntmSnapshot.traceRows
+            .filter((r) => r.status !== 'TRACED')
+            .reduce((s, r) => s + r.waste.wasteKg, 0)
+            .toFixed(2)
+        ),
+      },
+      {
+        name: t.dashboard.secChartCatNtmConv,
+        traced: ntmSnapshot.totalTracedToAjuKg,
+        untraced: ntmSnapshot.totalUntracedKg,
+      },
+    ];
+
+    return {
+      dustRows,
+      totalKg,
+      tracedKg,
+      untracedKg,
+      pct,
+      secDustTxs,
+      syncKg,
+      pendingRevisions,
+      totalAuditGapKg,
+      issueCount,
+      chartData,
+    };
+  }, [
+    wasteSnapshot.traceRows,
+    transactions,
+    items,
+    revisionRequests,
+    ntmSnapshot,
+    t.dashboard.secChartCatDustTrace,
+    t.dashboard.secChartCatDust8100,
+    t.dashboard.secChartCatNtmWaste,
+    t.dashboard.secChartCatNtmConv,
+  ]);
 
   const recentTransactions = useMemo(() => {
     return transactions
@@ -475,20 +602,582 @@ export function DashboardPage({
       .slice(0, 8);
   }, [transactions, activePeriod, txFilter]);
 
+  if (activeWorkspace === 'SECONDARY') {
+    return (
+      <>
+        {/* Secondary Workspace Header & Quick Actions */}
+        <div className="flex flex-wrap items-end justify-between gap-gutter-md">
+          <div className="flex flex-col gap-gutter-xs max-w-3xl">
+            <h2 className="font-headline text-headline-lg text-light-on-surface [text-wrap:balance]">
+              {t.dashboard.secOnlyTitle}
+            </h2>
+            <p className="font-body text-body-md text-light-on-surface-variant">
+              {t.dashboard.secOnlySubtitle}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-gutter-sm">
+            <label className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant">
+              <Calendar className="w-4 h-4 text-light-on-surface-variant shrink-0" aria-hidden="true" />
+              <span className="font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                {t.dashboard.periodLabel}:
+              </span>
+              <select
+                value={activePeriod}
+                onChange={(e) => setSelectedPeriod(e.target.value)}
+                aria-label={t.dashboard.periodLabel}
+                className="bg-transparent font-mono text-mono-sm text-light-on-surface focus:outline-none tabular-nums"
+              >
+                <option value="ALL">{t.dashboard.allPeriods}</option>
+                {availableMonths.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {canTrace && (
+              <button
+                type="button"
+                onClick={() => onNavigate('traceability')}
+                className="inline-flex items-center justify-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-secondary text-light-on-primary font-label text-label-lg hover:opacity-90 transition-opacity duration-state-change whitespace-nowrap shrink-0"
+              >
+                <GitBranch className="w-4 h-4" aria-hidden="true" />
+                <span>{t.dashboard.secCtaTrace}</span>
+              </button>
+            )}
+
+            {canReport && (
+              <button
+                type="button"
+                onClick={() => onNavigate('laporan')}
+                className="inline-flex items-center justify-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant font-label text-label-lg hover:bg-light-surface-container-low transition-colors duration-state-change whitespace-nowrap shrink-0"
+              >
+                <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
+                <span>{t.dashboard.secCtaReports}</span>
+              </button>
+            )}
+
+            {canApprovals && !isViewer && (
+              <button
+                type="button"
+                onClick={() => onNavigate('pembatalan')}
+                className="inline-flex items-center justify-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors duration-state-change whitespace-nowrap shrink-0"
+              >
+                <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                <span>{t.dashboard.secCtaApprovals}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* 4 Secondary KPI Cards */}
+        <section
+          aria-label={t.dashboard.secOnlyTitle}
+          className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-gutter-md items-stretch"
+        >
+          <article className="h-full rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg flex flex-col justify-between gap-gutter-xs">
+            <span className="font-label text-label-lg text-light-on-surface-variant">
+              {t.dashboard.secKpiDustTitle}
+            </span>
+            <p className="font-display text-display-lg text-light-primary tabular-nums">
+              {secondaryDustStats.totalKg.toLocaleString('id-ID')} kg
+            </p>
+            <p className="font-body text-body-md text-light-on-surface-variant tabular-nums">
+              {t.dashboard.secKpiDustDesc(
+                secondaryDustStats.tracedKg.toLocaleString('id-ID'),
+                secondaryDustStats.pct
+              )}
+            </p>
+          </article>
+
+          <article className="h-full rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg flex flex-col justify-between gap-gutter-xs">
+            <span className="font-label text-label-lg text-light-on-surface-variant">
+              {t.dashboard.secKpi8100Title}
+            </span>
+            <p className="font-display text-display-lg text-warning tabular-nums">
+              {secondaryDustStats.syncKg.toLocaleString('id-ID')} kg
+            </p>
+            <p className="font-body text-body-md text-light-on-surface-variant tabular-nums">
+              {t.dashboard.secKpi8100Desc(
+                slocOverview.warehouse8100Total.toLocaleString('id-ID'),
+                secondaryDustStats.secDustTxs.length
+              )}
+            </p>
+          </article>
+
+          <article className="h-full rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg flex flex-col justify-between gap-gutter-xs">
+            <span className="font-label text-label-lg text-light-on-surface-variant">
+              {t.dashboard.secKpiNtmTitle}
+            </span>
+            <p className="font-display text-display-lg text-light-secondary tabular-nums">
+              {ntmSnapshot.totalWasteKg.toLocaleString('id-ID')} kg
+            </p>
+            <p className="font-body text-body-md text-light-on-surface-variant tabular-nums">
+              {t.dashboard.secKpiNtmDesc(
+                ntmSnapshot.totalConvertedSourceKg.toLocaleString('id-ID'),
+                ntmSnapshot.totalMappedLots,
+                ntmLotMappings.length
+              )}
+            </p>
+          </article>
+
+          <article className="h-full rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg flex flex-col justify-between gap-gutter-xs">
+            <span className="font-label text-label-lg text-light-on-surface-variant">
+              {t.dashboard.secKpiAuditTitle}
+            </span>
+            <p
+              className={`font-display text-display-lg tabular-nums ${
+                secondaryDustStats.issueCount === 0 ? 'text-success' : 'text-warning'
+              }`}
+            >
+              {secondaryDustStats.issueCount === 0
+                ? t.dashboard.secKpiAuditClean
+                : t.dashboard.secKpiAuditPending(secondaryDustStats.issueCount)}
+            </p>
+            <p className="font-body text-body-md text-light-on-surface-variant tabular-nums">
+              {t.dashboard.secKpiAuditDesc(
+                secondaryDustStats.pendingRevisions,
+                ntmSnapshot.missingAjuCount,
+                secondaryDustStats.totalAuditGapKg.toLocaleString('id-ID')
+              )}
+            </p>
+          </article>
+        </section>
+
+        {/* Secondary Chart & Cut Rag -> Tobacco Material Sources */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-stretch">
+          <section className="lg:col-span-6 rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
+            <header className="flex flex-col gap-gutter-xs">
+              <h3 className="font-headline text-headline-md text-light-on-surface">
+                {t.dashboard.secChartTitle}
+              </h3>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.dashboard.secChartSubtitle}
+              </p>
+            </header>
+
+            <div className="flex flex-wrap items-center gap-gutter-md font-label text-label-sm text-light-on-surface-variant">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-light-primary" aria-hidden="true" />
+                <span>{t.dashboard.secChartSeriesTraced}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-warning" aria-hidden="true" />
+                <span>{t.dashboard.secChartSeriesUntraced}</span>
+              </span>
+            </div>
+
+            <div className="w-full h-72">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={secondaryDustStats.chartData}
+                  margin={{ top: 10, right: 12, left: 4, bottom: 4 }}
+                  barCategoryGap="26%"
+                >
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    vertical={false}
+                    stroke="var(--color-light-outline-variant)"
+                    opacity={0.6}
+                  />
+                  <XAxis
+                    dataKey="name"
+                    tick={{
+                      fill: 'var(--color-light-on-surface-variant)',
+                      fontSize: 11,
+                      fontFamily: 'var(--font-label)',
+                    }}
+                    axisLine={{ stroke: 'var(--color-light-outline-variant)' }}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    tickFormatter={(v: number) => `${v.toLocaleString('id-ID')}`}
+                    tick={{
+                      fill: 'var(--color-light-on-surface-variant)',
+                      fontSize: 11,
+                      fontFamily: 'var(--font-mono)',
+                    }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={56}
+                  />
+                  <Tooltip
+                    cursor={{ fill: 'var(--color-light-surface-container-low)', opacity: 0.7 }}
+                    content={({ active, payload }) => {
+                      if (!active || !payload || payload.length === 0) return null;
+                      const row = payload[0]?.payload as
+                        | (typeof secondaryDustStats.chartData)[number]
+                        | undefined;
+                      if (!row) return null;
+                      return (
+                        <div className="rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant px-3 py-2 shadow-md flex flex-col gap-1">
+                          <span className="font-headline text-title-md text-light-on-surface">
+                            {row.name}
+                          </span>
+                          <span className="font-mono text-mono-sm text-light-primary tabular-nums">
+                            {t.dashboard.secChartSeriesTraced}:{' '}
+                            {row.traced.toLocaleString('id-ID')} kg
+                          </span>
+                          <span className="font-mono text-mono-sm text-warning tabular-nums">
+                            {t.dashboard.secChartSeriesUntraced}:{' '}
+                            {row.untraced.toLocaleString('id-ID')} kg
+                          </span>
+                        </div>
+                      );
+                    }}
+                  />
+                  <Bar
+                    dataKey="traced"
+                    stackId="secVol"
+                    name={t.dashboard.secChartSeriesTraced}
+                    fill="var(--color-light-primary)"
+                    radius={[0, 0, 4, 4]}
+                  />
+                  <Bar
+                    dataKey="untraced"
+                    stackId="secVol"
+                    name={t.dashboard.secChartSeriesUntraced}
+                    fill="var(--color-warning)"
+                    radius={[4, 4, 0, 0]}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </section>
+
+          <section className="lg:col-span-6 rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
+            <header className="flex flex-wrap items-start justify-between gap-gutter-sm">
+              <div className="flex flex-col gap-gutter-xs">
+                <h3 className="font-headline text-headline-md text-light-on-surface">
+                  {t.dashboard.secBridgeSummaryTitle}
+                </h3>
+                <p className="font-body text-body-md text-light-on-surface-variant">
+                  {t.dashboard.secBridgeSummarySubtitle}
+                </p>
+              </div>
+              {canReport && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('laporan')}
+                  className="inline-flex items-center gap-1 font-label text-label-lg text-light-primary hover:underline whitespace-nowrap shrink-0"
+                >
+                  <span>{t.dashboard.secCtaReports}</span>
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </header>
+
+            {wasteSnapshot.secondaryBridges.length === 0 ? (
+              <p className="py-8 text-center font-body text-body-md text-light-on-surface-variant border-t border-light-outline-variant">
+                {t.dashboard.secBridgeEmpty}
+              </p>
+            ) : (
+              <div className="flex flex-col gap-gutter-sm">
+                {wasteSnapshot.secondaryBridges.map((b) => (
+                  <article
+                    key={b.id}
+                    className="rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-col gap-2"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="font-label text-label-lg text-light-on-surface">
+                          {b.fgName} ({b.fgCode})
+                        </div>
+                        <div className="font-mono text-label-sm text-light-primary tabular-nums">
+                          {b.cutRagName} ({b.cutRagCode}) · PPG {b.primaryPpgNo} · Order{' '}
+                          {b.primaryProdOrder} · {b.cutRagConsumedKg.toLocaleString('id-ID')} kg
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-DEFAULT bg-success-container text-on-success-container font-mono text-label-sm whitespace-nowrap">
+                        {b.status}
+                      </span>
+                    </div>
+
+                    {b.tobaccoMaterials.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1 border-t border-light-outline-variant/60">
+                        {b.tobaccoMaterials.slice(0, 6).map((tm) => (
+                          <span
+                            key={tm.itemCode}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-on-surface"
+                          >
+                            <span>{tm.itemName}</span>
+                            <span className="text-light-primary">{tm.ratioPct}%</span>
+                          </span>
+                        ))}
+                        {b.tobaccoMaterials.length > 6 && (
+                          <span className="font-mono text-label-sm text-light-on-surface-variant self-center">
+                            +{b.tobaccoMaterials.length - 6} mat
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {b.linkedPoAju.length > 0 && (
+                      <div className="font-mono text-label-sm text-light-on-surface-variant truncate">
+                        {b.linkedPoAju.join(' · ')}
+                      </div>
+                    )}
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Secondary Waste Dust Table (Dust -> Cut Rag -> Tobacco Material) */}
+        <section className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
+          <header className="flex flex-wrap items-start justify-between gap-gutter-sm">
+            <div className="flex flex-col gap-gutter-xs">
+              <h3 className="font-headline text-headline-md text-light-on-surface">
+                {t.dashboard.secDustTableTitle}
+              </h3>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.dashboard.secDustTableSubtitle}
+              </p>
+            </div>
+            {canTrace && (
+              <button
+                type="button"
+                onClick={() => onNavigate('traceability')}
+                className="inline-flex items-center gap-1 font-label text-label-lg text-light-primary hover:underline whitespace-nowrap shrink-0"
+              >
+                <span>{t.dashboard.secCtaTrace}</span>
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </header>
+
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left">
+              <thead>
+                <tr className="bg-light-surface-container-low border-y border-light-outline-variant">
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                    {t.dashboard.secColDustWaste}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                    {t.dashboard.secColCutRag}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                    {t.dashboard.secColTobaccoMaterials}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                    {t.dashboard.secColStatus}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                {secondaryDustStats.dustRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-3 py-6 text-center text-light-on-surface-variant">
+                      {t.dashboard.wasteEmpty}
+                    </td>
+                  </tr>
+                ) : (
+                  secondaryDustStats.dustRows.map((row) => {
+                    const sl = row.secondaryLinks?.[0];
+                    const cutRagCode = sl?.viaCutRagCode || row.waste.cutRagCodeRef || '-';
+                    const cutRagName = sl?.viaCutRagName || cutRagCode;
+                    const ppg = sl?.viaPrimaryPpgNo || row.waste.ppgNoRef || '-';
+                    const prodOrder = sl?.viaPrimaryProdOrder || '-';
+                    return (
+                      <tr key={row.waste.id} className="hover:bg-light-surface-container-low/60">
+                        <td className="px-3 py-3">
+                          <div className="font-label text-label-lg text-light-on-surface">
+                            {row.waste.itemName} ({row.waste.itemCode})
+                          </div>
+                          <div className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
+                            {row.waste.wasteDate} · Batch {row.waste.batchRef} ·{' '}
+                            {row.waste.wasteQty.toLocaleString('id-ID')} kg
+                          </div>
+                          {(sl?.fgName || row.waste.finishedGoodName) && (
+                            <div className="font-mono text-label-sm text-light-secondary">
+                              FG: {sl?.fgName || row.waste.finishedGoodName} (
+                              {sl?.fgCode || row.waste.finishedGoodCode || '-'})
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-3">
+                          <div className="font-label text-label-lg text-light-on-surface">
+                            {cutRagName}
+                          </div>
+                          <div className="font-mono text-label-sm text-light-primary tabular-nums">
+                            {cutRagCode} · PPG {ppg} · Order {prodOrder}
+                          </div>
+                        </td>
+                        <td className="px-3 py-3">
+                          {row.allocations.length === 0 ? (
+                            <span className="font-mono text-label-sm text-light-on-surface-variant">
+                              -
+                            </span>
+                          ) : (
+                            <div className="flex flex-col gap-1">
+                              {row.allocations.slice(0, 4).map((a, idx) => (
+                                <div
+                                  key={`${a.txId}-${idx}`}
+                                  className="font-mono text-label-sm text-light-on-surface tabular-nums"
+                                >
+                                  <span className="text-light-primary font-semibold">
+                                    {a.itemName}
+                                  </span>{' '}
+                                  ({a.itemCode})
+                                  {a.bomSharePct !== undefined ? ` ${a.bomSharePct}%` : ''} ·{' '}
+                                  {a.lotId} · CY {a.cropYear} ·{' '}
+                                  {a.ajuNumbers[0] || a.poNumbers[0] || '-'} (
+                                  {a.allocatedQty.toLocaleString('id-ID')} kg)
+                                </div>
+                              ))}
+                              {row.allocations.length > 4 && (
+                                <span className="font-mono text-label-sm text-light-on-surface-variant">
+                                  +{row.allocations.length - 4} tobacco materials
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-3 font-mono text-label-sm whitespace-nowrap">
+                          <span
+                            className={`px-2 py-0.5 rounded-DEFAULT ${
+                              row.status === 'TRACED'
+                                ? 'bg-success-container text-on-success-container'
+                                : row.status === 'PARTIAL'
+                                ? 'bg-warning-container text-on-warning-container'
+                                : 'bg-light-error-container text-light-on-error-container'
+                            }`}
+                          >
+                            {row.status}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* Secondary Waste NTM Table */}
+        <section className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
+          <header className="flex flex-wrap items-start justify-between gap-gutter-sm">
+            <div className="flex flex-col gap-gutter-xs">
+              <h3 className="font-headline text-headline-md text-light-on-surface">
+                {t.dashboard.secNtmTableTitle}
+              </h3>
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                {t.dashboard.secNtmTableSubtitle}
+              </p>
+            </div>
+            {canTrace && (
+              <button
+                type="button"
+                onClick={() => onNavigate('traceability')}
+                className="inline-flex items-center gap-1 font-label text-label-lg text-light-secondary hover:underline whitespace-nowrap shrink-0"
+              >
+                <span>{t.dashboard.secondaryNtmOpenBtn}</span>
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </header>
+
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left">
+              <thead>
+                <tr className="bg-light-surface-container-low border-y border-light-outline-variant">
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                    {t.dashboard.secColNtmWaste}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                    {t.dashboard.secColNtmUnderlying}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                    {t.dashboard.secColNtmLotAju}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                    {t.dashboard.secColStatus}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                {ntmSnapshot.traceRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-3 py-6 text-center text-light-on-surface-variant">
+                      {t.traceability.ntmEmptyTrace}
+                    </td>
+                  </tr>
+                ) : (
+                  ntmSnapshot.traceRows.map((r, i) => (
+                    <tr
+                      key={`${r.waste.wasteDate}-${r.waste.wasteCode}-${i}`}
+                      className="hover:bg-light-surface-container-low/60"
+                    >
+                      <td className="px-3 py-3">
+                        <div className="font-label text-label-lg text-light-on-surface">
+                          {r.waste.wasteName} ({r.waste.wasteCode})
+                        </div>
+                        <div className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
+                          {r.waste.wasteDate} · {r.waste.fgName} ({r.waste.fgCode}) ·{' '}
+                          {r.waste.wasteKg.toLocaleString('id-ID')} kg
+                        </div>
+                      </td>
+                      <td className="px-3 py-3">
+                        <div className="font-label text-label-lg text-light-on-surface">
+                          {r.resolvedNtmName} ({r.resolvedNtmCode})
+                        </div>
+                        <div className="font-mono text-label-sm text-light-primary tabular-nums">
+                          × {r.conversionFactor} = {r.convertedSourceKg.toLocaleString('id-ID')} kg
+                          ({r.convertedSourceUnits.toLocaleString('id-ID')} {r.sourceUom})
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 font-mono text-label-sm">
+                        {r.allocations.length === 0 ? (
+                          <span className="text-light-on-surface-variant">-</span>
+                        ) : (
+                          r.allocations.map((a, idx) => (
+                            <div key={`${a.wmsLot}-${idx}`} className="tabular-nums">
+                              {a.wmsLot} / {a.originalLot} ·{' '}
+                              <span className={a.ajuNo ? 'text-success' : 'text-warning'}>
+                                {a.ajuNo || 'MISSING_AJU'}
+                              </span>
+                            </div>
+                          ))
+                        )}
+                      </td>
+                      <td className="px-3 py-3 font-mono text-label-sm whitespace-nowrap">
+                        <span
+                          className={`px-2 py-0.5 rounded-DEFAULT ${
+                            r.status === 'TRACED'
+                              ? 'bg-success-container text-on-success-container'
+                              : r.status === 'MISSING_AJU' || r.status === 'PARTIAL'
+                              ? 'bg-warning-container text-on-warning-container'
+                              : 'bg-light-error-container text-light-on-error-container'
+                          }`}
+                        >
+                          {r.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </>
+    );
+  }
+
   return (
     <>
       {/* Page Header & Period Control */}
       <div className="flex flex-wrap items-end justify-between gap-gutter-md">
         <div className="flex flex-col gap-gutter-xs max-w-2xl">
           <h2 className="font-headline text-headline-lg text-light-on-surface [text-wrap:balance]">
-            {activeWorkspace === 'SECONDARY'
-              ? t.dashboard.secondaryTitle
-              : t.dashboard.title}
+            {t.dashboard.title}
           </h2>
           <p className="font-body text-body-md text-light-on-surface-variant">
-            {activeWorkspace === 'SECONDARY'
-              ? t.dashboard.secondarySubtitle
-              : t.dashboard.subtitle}
+            {t.dashboard.subtitle}
           </p>
         </div>
 
@@ -537,40 +1226,6 @@ export function DashboardPage({
         </div>
       </div>
 
-      {/* Secondary Workspace NTM & Bonded Zone Highlight Banner */}
-      {activeWorkspace === 'SECONDARY' && (
-        <section
-          aria-label={t.dashboard.secondaryNtmCardTitle}
-          className="rounded-md bg-light-surface-container-lowest border border-light-secondary/40 p-gutter-lg shadow-sm flex flex-wrap items-center justify-between gap-gutter-md"
-        >
-          <div className="flex flex-col gap-1 max-w-2xl">
-            <div className="flex items-center gap-2">
-              <GitBranch className="w-5 h-5 text-light-secondary shrink-0" aria-hidden="true" />
-              <h3 className="font-headline text-headline-md text-light-on-surface">
-                {t.dashboard.secondaryNtmCardTitle}
-              </h3>
-            </div>
-            <p className="font-body text-body-md text-light-on-surface-variant">
-              {t.dashboard.secondaryNtmCardDesc(
-                ntmSnapshot.totalWasteKg.toLocaleString('id-ID'),
-                ntmSnapshot.totalConvertedSourceKg.toLocaleString('id-ID'),
-                ntmSnapshot.totalMappedLots,
-                ntmLotMappings.length
-              )}
-            </p>
-          </div>
-          {canTrace && (
-            <button
-              type="button"
-              onClick={() => onNavigate('traceability')}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-DEFAULT bg-light-secondary text-light-on-primary font-label text-label-lg hover:opacity-90 transition-opacity duration-state-change whitespace-nowrap shrink-0"
-            >
-              <span>{t.dashboard.secondaryNtmOpenBtn}</span>
-              <ArrowRight className="w-4 h-4" aria-hidden="true" />
-            </button>
-          )}
-        </section>
-      )}
 
       {/* Section 1: 4-Column Executive KPI Strip */}
       <section

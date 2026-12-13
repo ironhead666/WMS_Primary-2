@@ -4,8 +4,8 @@ import {
   GitBranch,
   History,
   LayoutDashboard,
+  Lock,
   LogOut,
-  Package,
   QrCode,
   SlidersHorizontal,
   User as UserIcon,
@@ -13,6 +13,7 @@ import {
   Workflow,
 } from 'lucide-react';
 import { useWms } from '../context/WmsContext';
+import { resolveUserWorkspaceScope } from '../data/initialData';
 import { PageId } from '../types/wms';
 import { isSecondaryScopeRevision } from '../utils/fifoTraceability';
 import { LanguageSwitcher } from './LanguageSwitcher';
@@ -136,6 +137,15 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
     return canViewPage(item.id);
   });
   const homePage: PageId = navItems[0]?.id ?? 'dashboard';
+  const userScope = resolveUserWorkspaceScope(currentUser);
+  const canAccessPrimary = userScope === 'ALL' || userScope === 'PRIMARY';
+  const canAccessSecondary = userScope === 'ALL' || userScope === 'SECONDARY';
+  const userScopeShort =
+    userScope === 'ALL'
+      ? t.common.workspaceAllShort
+      : userScope === 'SECONDARY'
+      ? t.common.workspaceSecondaryShort
+      : t.common.workspacePrimaryShort;
 
   return (
     <div className="min-h-screen flex flex-col bg-light-surface text-light-on-surface">
@@ -147,8 +157,13 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
             onClick={() => onNavigate(homePage)}
             className="flex items-center gap-gutter-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-inverse-primary rounded-DEFAULT"
           >
-            <div className="w-9 h-9 rounded-DEFAULT bg-light-primary-container text-light-on-primary flex items-center justify-center shrink-0">
-              <Package className="w-5 h-5" aria-hidden="true" />
+            <div className="bg-white rounded-DEFAULT px-2.5 py-1.5 shrink-0 flex items-center justify-center shadow-sm">
+              <img
+                src="/assets/aistudio/Logo_ktng_TSPM_16badb63.png"
+                alt="KT&G TSPM"
+                className="h-6 sm:h-7 w-auto object-contain"
+                referrerPolicy="no-referrer"
+              />
             </div>
             <div className="flex flex-col">
               <h1 className="font-headline text-title-md text-light-inverse-on-surface whitespace-nowrap">
@@ -172,27 +187,49 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
             >
               <button
                 type="button"
+                disabled={!canAccessPrimary}
                 onClick={() => setWorkspace('PRIMARY')}
                 aria-pressed={activeWorkspace === 'PRIMARY'}
-                className={`px-2.5 py-1 rounded-sm font-mono text-label-sm whitespace-nowrap transition-colors duration-state-change ${
+                title={
+                  !canAccessPrimary
+                    ? t.login.errWorkspaceDenied(
+                        currentUser?.username ?? '',
+                        userScopeShort,
+                        t.common.workspacePrimaryShort
+                      )
+                    : undefined
+                }
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-sm font-mono text-label-sm whitespace-nowrap transition-colors duration-state-change disabled:opacity-40 disabled:cursor-not-allowed ${
                   activeWorkspace === 'PRIMARY'
                     ? 'bg-light-primary text-light-on-primary'
                     : 'text-light-outline-variant hover:text-light-inverse-on-surface'
                 }`}
               >
-                {t.common.workspacePrimaryShort}
+                {!canAccessPrimary && <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                <span>{t.common.workspacePrimaryShort}</span>
               </button>
               <button
                 type="button"
+                disabled={!canAccessSecondary}
                 onClick={() => setWorkspace('SECONDARY')}
                 aria-pressed={activeWorkspace === 'SECONDARY'}
-                className={`px-2.5 py-1 rounded-sm font-mono text-label-sm whitespace-nowrap transition-colors duration-state-change ${
+                title={
+                  !canAccessSecondary
+                    ? t.login.errWorkspaceDenied(
+                        currentUser?.username ?? '',
+                        userScopeShort,
+                        t.common.workspaceSecondaryShort
+                      )
+                    : undefined
+                }
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-sm font-mono text-label-sm whitespace-nowrap transition-colors duration-state-change disabled:opacity-40 disabled:cursor-not-allowed ${
                   activeWorkspace === 'SECONDARY'
                     ? 'bg-light-secondary text-light-on-primary'
                     : 'text-light-outline-variant hover:text-light-inverse-on-surface'
                 }`}
               >
-                {t.common.workspaceSecondaryShort}
+                {!canAccessSecondary && <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                <span>{t.common.workspaceSecondaryShort}</span>
               </button>
             </div>
 
@@ -215,6 +252,12 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
                 className="font-mono text-label-sm text-light-inverse-primary"
               >
                 {currentUser?.role ?? 'ADMIN'}
+              </span>
+              <span className="text-light-outline-variant" aria-hidden="true">
+                ·
+              </span>
+              <span className="font-mono text-label-sm text-light-outline-variant">
+                {userScopeShort}
               </span>
             </div>
 

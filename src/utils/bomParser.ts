@@ -1,3 +1,4 @@
+import * as XLSX from 'xlsx';
 import { BomNodeType, CutragBomNode, WasteBomEntry } from '../types/wms';
 
 export interface SapBomRow {
@@ -7,6 +8,16 @@ export interface SapBomRow {
   'Object description': string;
   'Comp. Qty (CUn)': number;
   'Component UoM': string;
+}
+
+export interface SapCs12BomRow {
+  Level: number;
+  'Item Number': string;
+  'Component number': string;
+  'Object description': string;
+  'Comp. Qty (CUn)': number;
+  'Component UoM': string;
+  'Assembly indicator': string;
 }
 
 export interface WasteHeaderBranchSummary {
@@ -110,6 +121,184 @@ export const CUTRAG_SAP_BOM_ROWS: SapBomRow[] = [
   { Level: 4, 'Header material': '1000052069', 'Component number': '1000056426', 'Object description': 'MIDP2', 'Comp. Qty (CUn)': -0.15, 'Component UoM': 'KG' },
 ];
 
+export const SECONDARY_10000214A0_FG_CODE = '10000214A0';
+export const SECONDARY_10000214A0_FG_NAME = 'ESSE LIGHTS INA 20CIG (10000214A0)';
+
+export const SECONDARY_WITH_PRIMARY_10000214A0_ROWS: SapCs12BomRow[] = [
+  // Level 1: Secondary Finish Good 10000214A0 (Cut Rag, Filter, Paper, NTM, Maker & Packer Wastes)
+  { Level: 1, 'Item Number': '0010', 'Component number': '1000024789', 'Object description': 'CUT-RAG;ESSE B;13;3B;4;GENERAL;AN', 'Comp. Qty (CUn)': 375.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0011', 'Component number': '1000051974', 'Object description': 'CUTRAG;X;12.7;3A(INA);61(INA);GENERAL;AN', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'Yes' },
+  { Level: 1, 'Item Number': '0020', 'Component number': '1000048030', 'Object description': 'CIG. PAPER;WOOD;WOOD VERGE;35;19;6000', 'Comp. Qty (CUn)': 11.67, 'Component UoM': 'RL', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0030', 'Component number': '1000052060', 'Object description': 'FILTER;NON FLAVORED;MONO(NORMAL);EU(TF);', 'Comp. Qty (CUn)': 250.0, 'Component UoM': 'KST', 'Assembly indicator': 'Yes' },
+  { Level: 1, 'Item Number': '0040', 'Component number': '1000046422', 'Object description': 'TIP PAPER;70;N;Z;0;TF_BMJ;ESSE LIGHT [IN', 'Comp. Qty (CUn)': 3.17, 'Component UoM': 'RL', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0050', 'Component number': '1000053817', 'Object description': 'MIDSRC(SW)', 'Comp. Qty (CUn)': -1.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0070', 'Component number': '1000026764', 'Object description': 'IN.LINER;FOIL;SILVER DOVE;ALL PRODUCT SS', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'RL', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0071', 'Component number': '1000052929', 'Object description': 'IN.LINER;FOIL;SILVER DOVE;ALL PRODUCT SS', 'Comp. Qty (CUn)': 5.68, 'Component UoM': 'RL', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0080', 'Component number': '1000047477', 'Object description': 'IN. FRAME;99 SS_RECT;ESSE L(INA_LOCAL);N', 'Comp. Qty (CUn)': 2.62, 'Component UoM': 'RL', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0090', 'Component number': '1000028915', 'Object description': 'HARD PACK;INA_100SS(20CIG.);ESSE LIGHTS;', 'Comp. Qty (CUn)': 50.0, 'Component UoM': 'KSH', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0100', 'Component number': '1000024572', 'Object description': 'OPP FILM;FOR PACK;CONTRACTIVE TYPE;121;4', 'Comp. Qty (CUn)': 1.69, 'Component UoM': 'RL', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0110', 'Component number': '1000055957', 'Object description': 'TEAR TAPE;FOR SOFT/HARD PACK;PRINTED;2;5', 'Comp. Qty (CUn)': 0.135, 'Component UoM': 'RL', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0120', 'Component number': '1000028919', 'Object description': 'HARD CARTON;INA_100SS(20CIG.);ESSE LIGHT', 'Comp. Qty (CUn)': 5.0, 'Component UoM': 'KSH', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0130', 'Component number': '1000024564', 'Object description': 'OPP FILM;FOR CARTON;CONTRACTIVE TYPE;330', 'Comp. Qty (CUn)': 0.457, 'Component UoM': 'RL', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0140', 'Component number': '1000056267', 'Object description': 'TEAR TAPE;FOR CARTON;PRINTED;2;12000;38;', 'Comp. Qty (CUn)': 0.102, 'Component UoM': 'RL', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0150', 'Component number': '1000028896', 'Object description': 'PE FILM;PE FILM;650;1000;40', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'RL', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0151', 'Component number': '1000008947', 'Object description': 'PE FILM;PE FILM;650;1000;40', 'Comp. Qty (CUn)': 0.17, 'Component UoM': 'RL', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0160', 'Component number': '1000048141', 'Object description': 'BOX;BROWN;530;278;290;N;ESSE LIGHT(INA_L', 'Comp. Qty (CUn)': 100.0, 'Component UoM': 'SH', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0170', 'Component number': '1000008831', 'Object description': 'ADHESIVE TAPE;GENERAL/EXPORT;NEW CI;BROW', 'Comp. Qty (CUn)': 0.261, 'Component UoM': 'RL', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0180', 'Component number': '1000041713', 'Object description': 'ADHESIVE;FOR CIG. PAPER(SKM)_INA;EVA;VIS', 'Comp. Qty (CUn)': 2.202, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0190', 'Component number': '1000046817', 'Object description': 'ADHESIVE;FOR TIPPING PAPER(SKM)_INA;EVA;', 'Comp. Qty (CUn)': 3.19, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0200', 'Component number': '1000028999', 'Object description': 'ADHESIVE;HARD PACK_GENERAL;EVA;VIS260-32', 'Comp. Qty (CUn)': 3.432, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0210', 'Component number': '1000045088', 'Object description': 'HOT MELT;SLAT_CORRUGATED BOX;HOT MELT;VI', 'Comp. Qty (CUn)': 0.69, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0220', 'Component number': '1000056458', 'Object description': 'WASTE_CIG. PAPER_MAKER', 'Comp. Qty (CUn)': -0.3, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0230', 'Component number': '1000056449', 'Object description': 'WASTE_TIP. PAPER_MAKER;-;-;-;NOT FIXED', 'Comp. Qty (CUn)': -0.16, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0240', 'Component number': '1000056454', 'Object description': 'WASTE_CIG. AVAL_RECLAIM', 'Comp. Qty (CUn)': -0.5, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0250', 'Component number': '1000056584', 'Object description': 'WASTE_FILTER ROD_MAKER;-;0', 'Comp. Qty (CUn)': -0.5, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0260', 'Component number': '1000056426', 'Object description': 'MIDP2', 'Comp. Qty (CUn)': -0.5, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0270', 'Component number': '1000056453', 'Object description': 'WASTE INNER LINER PACKER;-;-;GENERAL', 'Comp. Qty (CUn)': -0.22, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0280', 'Component number': '1000056452', 'Object description': 'WASTE INNER FRAME PACKER;-;-;0', 'Comp. Qty (CUn)': -0.36, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0290', 'Component number': '1000056580', 'Object description': ';WASTE_BLANK-PACK_PACKER;-;-;-;-;-;0;NOT', 'Comp. Qty (CUn)': -0.5, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0300', 'Component number': '1000056459', 'Object description': 'WASTE_CIGARETTE PACK_PACKER', 'Comp. Qty (CUn)': -3.19, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0310', 'Component number': '1000056582', 'Object description': 'WASTE OPP PLASTIC PACKER;-;NOT FIXED;-', 'Comp. Qty (CUn)': -0.15, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0320', 'Component number': '1000056585', 'Object description': ';WASTE_CARTON_BLANK_PACKER;-;-;-;-;-;0', 'Comp. Qty (CUn)': -0.38, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 1, 'Item Number': '0330', 'Component number': '1000056579', 'Object description': 'WASTE SHIPPNG CASE PACKER;-;-;-;-', 'Comp. Qty (CUn)': -1.56, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+
+  // Level 1 -> Level 2: Primary Cutrag 1000051974
+  { Level: 1, 'Item Number': '', 'Component number': '1000051974', 'Object description': 'CUTRAG;X;12.7;3A(INA);61(INA);GENERAL;AN', 'Comp. Qty (CUn)': 0.0, 'Component UoM': '', 'Assembly indicator': 'No' },
+  { Level: 2, 'Item Number': '0010', 'Component number': '1000026270', 'Object description': 'EXPANDED STEM;A;NONE;NONE', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 2, 'Item Number': '0020', 'Component number': '1000052067', 'Object description': 'EXPAND TOB.;ZG;31;PROCESSED;DIET IV;FOR', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'Yes' },
+  { Level: 2, 'Item Number': '0030', 'Component number': '1000053834', 'Object description': 'MIXED CASING FLAVOR;X;FLAVORING;61', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'Yes' },
+  { Level: 2, 'Item Number': '0040', 'Component number': '1000053831', 'Object description': 'MIX TOB;X;3A(INA);61;LAMINA+TOAST;FOR MA', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'Yes' },
+  { Level: 2, 'Item Number': '0050', 'Component number': '1000044055', 'Object description': 'LEAF TOB. CARTON BOX;C48;STANDARD;NEW;44', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'SET', 'Assembly indicator': 'No' },
+  { Level: 2, 'Item Number': '0060', 'Component number': '1000049786', 'Object description': 'PE FILM;OXY-LOW FILM;680;1900;80', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'SH', 'Assembly indicator': 'No' },
+  { Level: 2, 'Item Number': '0070', 'Component number': '1000053817', 'Object description': 'MIDSRC(SW)', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+
+  // Level 1 -> Level 2: Filter 1000052060
+  { Level: 1, 'Item Number': '', 'Component number': '1000052060', 'Object description': 'FILTER;NON FLAVORED;MONO(NORMAL);EU(TF);', 'Comp. Qty (CUn)': 0.0, 'Component UoM': '', 'Assembly indicator': 'No' },
+  { Level: 2, 'Item Number': '0010', 'Component number': '1000020232', 'Object description': 'TOW(TF);6.0/17K;17000;6.0;0;GENERAL', 'Comp. Qty (CUn)': 73.85, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 2, 'Item Number': '0020', 'Component number': '1000051931', 'Object description': 'FILTER WRAPPING PAPE;NON POROUS;0;19;600', 'Comp. Qty (CUn)': 5.0, 'Component UoM': 'RL', 'Assembly indicator': 'No' },
+  { Level: 2, 'Item Number': '0030', 'Component number': '1000045238', 'Object description': 'TRIACETIN;TA(TRIACETIN)', 'Comp. Qty (CUn)': 9.883, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 2, 'Item Number': '0040', 'Component number': '1000049436', 'Object description': 'HOT MELT;GALA TYPE_FILTER;EVA;VISCOSITY', 'Comp. Qty (CUn)': 0.343, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 2, 'Item Number': '0050', 'Component number': '1000046817', 'Object description': 'ADHESIVE;FOR TIPPING PAPER(SKM)_INA;EVA;', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 2, 'Item Number': '0051', 'Component number': '1000054949', 'Object description': 'ADHESIVE;FILTER_WATER BASED EVA;EVA;VIS', 'Comp. Qty (CUn)': 0.903, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 2, 'Item Number': '0060', 'Component number': '1000049430', 'Object description': 'BOX;BROWN;616;357;124;N;NON COATED 120MM', 'Comp. Qty (CUn)': 29.516, 'Component UoM': 'SH', 'Assembly indicator': 'No' },
+  { Level: 2, 'Item Number': '0070', 'Component number': '1000056456', 'Object description': 'WASTE TOW FILTER PRODUCTION;-;-;-;-;GENE', 'Comp. Qty (CUn)': -0.5, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 2, 'Item Number': '0080', 'Component number': '1000056457', 'Object description': 'WASTE PLUG WRAP FILTER PRODUCTION;-;-;-;', 'Comp. Qty (CUn)': -0.5, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 2, 'Item Number': '0090', 'Component number': '1000056455', 'Object description': 'WASTE CAPSULE FILTER PROD;-;-;BLACK;-', 'Comp. Qty (CUn)': -0.5, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 2, 'Item Number': '0100', 'Component number': '1000056583', 'Object description': 'WASTE_ROD FILTER PROD;-;0', 'Comp. Qty (CUn)': -0.02, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 2, 'Item Number': '0110', 'Component number': '1000056581', 'Object description': 'WASTE_PROD_TRAY;-;-;-;NOT FIXED;-', 'Comp. Qty (CUn)': -0.5, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+
+  // Level 2 -> Level 3: Expand Tob DIET IV 1000052067
+  { Level: 2, 'Item Number': '', 'Component number': '1000052067', 'Object description': 'EXPAND TOB.;ZG;31;PROCESSED;DIET IV;FOR', 'Comp. Qty (CUn)': 0.0, 'Component UoM': '', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0010', 'Component number': '1000012651', 'Object description': 'FLAVOR PRODUCED;EXPANDED TOBACCO;EXPANED', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'Yes' },
+  { Level: 3, 'Item Number': '0020', 'Component number': '1000053856', 'Object description': 'EXPAND TOB.;ZG;31;NOT PROCESSED;DIET IV.', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'Yes' },
+  { Level: 3, 'Item Number': '0030', 'Component number': '1000011303', 'Object description': 'FLAVOR&EXTRACT;ETC;LIQUEFIED CARBON DIOX', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0040', 'Component number': '1000058337', 'Object description': 'MIDSCE', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+
+  // Level 2 -> Level 3: Mixed Casing Flavor 1000053834
+  { Level: 2, 'Item Number': '', 'Component number': '1000053834', 'Object description': 'MIXED CASING FLAVOR;X;FLAVORING;61', 'Comp. Qty (CUn)': 0.0, 'Component UoM': '', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0010', 'Component number': '1000024662', 'Object description': 'FLAVOR&EXTRACT;ETC;FTF 053.290;COMPANY S', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0020', 'Component number': '1000011300', 'Object description': 'FLAVOR&EXTRACT;ETC;PROPYLENE GLYCOL;COMP', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0030', 'Component number': '1000011307', 'Object description': 'FLAVOR&EXTRACT;ETC;GLYCERIN;COMPANY SPEC', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0040', 'Component number': '1000011311', 'Object description': 'FLAVOR&EXTRACT;ETC;ETHYL ALCOHOL;COMPANY', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0050', 'Component number': '1000011315', 'Object description': 'FLAVOR&EXTRACT;ETC;L-MENTHOL(SINGAPORE A', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0060', 'Component number': '1000014280', 'Object description': 'FLAVOR&EXTRACT;ETC;WATER;COMPANY SPEC', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+
+  // Level 2 -> Level 3: Mix Tob Lamina+Toast 1000053831
+  { Level: 2, 'Item Number': '', 'Component number': '1000053831', 'Object description': 'MIX TOB;X;3A(INA);61;LAMINA+TOAST;FOR MA', 'Comp. Qty (CUn)': 0.0, 'Component UoM': '', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0010', 'Component number': '1000001249', 'Object description': 'FBRAER', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0020', 'Component number': '1000001245', 'Object description': 'FBRBRAO', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0030', 'Component number': '1000001198', 'Object description': 'FINCRO', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0040', 'Component number': '1000001202', 'Object description': 'FISBAO', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0050', 'Component number': '1000001200', 'Object description': 'FITCAO', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0060', 'Component number': '1000001208', 'Object description': 'FTZBDR', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0070', 'Component number': '1000001210', 'Object description': 'FTZCGO', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0080', 'Component number': '1000021701', 'Object description': 'FZWCRO', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0090', 'Component number': '1000001254', 'Object description': 'OTHPRK', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0100', 'Component number': '1000001253', 'Object description': 'OTHPRA', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0110', 'Component number': '1000001159', 'Object description': 'OIDMDV', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0120', 'Component number': '1000013792', 'Object description': 'PAPER TYPE;KT&G;PV4 (PAPER TYPE);139', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 3, 'Item Number': '0130', 'Component number': '1000053835', 'Object description': 'MIXED CASING FLAVOR;X;CASING_LAMINA;61', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'Yes' },
+  { Level: 3, 'Item Number': '0140', 'Component number': '1000053819', 'Object description': 'TOAST;PROCESSED;X;3A(INA);61;FOR MANUFAC', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'Yes' },
+  { Level: 3, 'Item Number': '0150', 'Component number': '1000056426', 'Object description': 'MIDP2', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+
+  // Level 3 -> Level 4: Flavor Produced Expanded Tobacco 1000012651
+  { Level: 3, 'Item Number': '', 'Component number': '1000012651', 'Object description': 'FLAVOR PRODUCED;EXPANDED TOBACCO;EXPANED', 'Comp. Qty (CUn)': 0.0, 'Component UoM': '', 'Assembly indicator': 'No' },
+  { Level: 4, 'Item Number': '0010', 'Component number': '1000011300', 'Object description': 'FLAVOR&EXTRACT;ETC;PROPYLENE GLYCOL;COMP', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 4, 'Item Number': '0020', 'Component number': '1000011307', 'Object description': 'FLAVOR&EXTRACT;ETC;GLYCERIN;COMPANY SPEC', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 4, 'Item Number': '0030', 'Component number': '1000014280', 'Object description': 'FLAVOR&EXTRACT;ETC;WATER;COMPANY SPEC', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+
+  // Level 3 -> Level 4: Expand Tob Not Processed 1000053856
+  { Level: 3, 'Item Number': '', 'Component number': '1000053856', 'Object description': 'EXPAND TOB.;ZG;31;NOT PROCESSED;DIET IV.', 'Comp. Qty (CUn)': 0.0, 'Component UoM': '', 'Assembly indicator': 'No' },
+  { Level: 4, 'Item Number': '0010', 'Component number': '1000053984', 'Object description': 'MIX TOB.;DIET IV;ZG;31;FOR EXPANDED;FOR', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'Yes' },
+
+  // Level 3 -> Level 4: Casing Lamina 1000053835
+  { Level: 3, 'Item Number': '', 'Component number': '1000053835', 'Object description': 'MIXED CASING FLAVOR;X;CASING_LAMINA;61', 'Comp. Qty (CUn)': 0.0, 'Component UoM': '', 'Assembly indicator': 'No' },
+  { Level: 4, 'Item Number': '0010', 'Component number': '1000011300', 'Object description': 'FLAVOR&EXTRACT;ETC;PROPYLENE GLYCOL;COMP', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 4, 'Item Number': '0020', 'Component number': '1000011307', 'Object description': 'FLAVOR&EXTRACT;ETC;GLYCERIN;COMPANY SPEC', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 4, 'Item Number': '0030', 'Component number': '1000011325', 'Object description': 'FLAVOR&EXTRACT;ETC;INVERT SUGAR;COMPANY', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 4, 'Item Number': '0040', 'Component number': '1000014280', 'Object description': 'FLAVOR&EXTRACT;ETC;WATER;COMPANY SPEC', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+
+  // Level 3 -> Level 4: Toast Processed 1000053819
+  { Level: 3, 'Item Number': '', 'Component number': '1000053819', 'Object description': 'TOAST;PROCESSED;X;3A(INA);61;FOR MANUFAC', 'Comp. Qty (CUn)': 0.0, 'Component UoM': '', 'Assembly indicator': 'No' },
+  { Level: 4, 'Item Number': '0010', 'Component number': '1000052069', 'Object description': 'TOAST;NOT PROCESSED;EN;G;FOR MANUFACTURI', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'Yes' },
+  { Level: 4, 'Item Number': '0020', 'Component number': '1000053836', 'Object description': 'FLAVOR PRODUCED;X;TOAST CASING(1ST);61', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'Yes' },
+  { Level: 4, 'Item Number': '0030', 'Component number': '1000053839', 'Object description': 'FLAVOR PRODUCED;X;TOAST CASING(2ND);61', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'Yes' },
+
+  // Level 4 -> Level 5: Mix Tob DIET IV Leaf Mix 1000053984
+  { Level: 4, 'Item Number': '', 'Component number': '1000053984', 'Object description': 'MIX TOB.;DIET IV;ZG;31;FOR EXPANDED;FOR', 'Comp. Qty (CUn)': 0.0, 'Component UoM': '', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0010', 'Component number': '1000001183', 'Object description': 'FPTBAO', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0020', 'Component number': '1000001186', 'Object description': 'FPHADR', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0030', 'Component number': '1000001191', 'Object description': 'FIMCRO', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0040', 'Component number': '1000001192', 'Object description': 'FIMDVR', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0050', 'Component number': '1000001195', 'Object description': 'FINBAH', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0060', 'Component number': '1000001196', 'Object description': 'FIMBAR', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0070', 'Component number': '1000001197', 'Object description': 'FINMDR', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0080', 'Component number': '1000001209', 'Object description': 'FTZBER', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0090', 'Component number': '1000001215', 'Object description': 'FZWADR', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0100', 'Component number': '1000001249', 'Object description': 'FBRAER', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0110', 'Component number': '1000001250', 'Object description': 'FBRAVR', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0120', 'Component number': '1000021700', 'Object description': 'FZWBRO', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0130', 'Component number': '1000021704', 'Object description': 'FZMDDO', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0140', 'Component number': '1000021707', 'Object description': 'FITDVR', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0150', 'Component number': '1000043361', 'Object description': 'FBDMRO', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0160', 'Component number': '1000043362', 'Object description': 'FBDBAO', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0170', 'Component number': '1000056426', 'Object description': 'MIDP2', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+
+  // Level 4 -> Level 5: Toast Not Processed Leaf Mix 1000052069
+  { Level: 4, 'Item Number': '', 'Component number': '1000052069', 'Object description': 'TOAST;NOT PROCESSED;EN;G;FOR MANUFACTURI', 'Comp. Qty (CUn)': 0.0, 'Component UoM': '', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0010', 'Component number': '1000001221', 'Object description': 'BMWBRT', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0020', 'Component number': '1000001222', 'Object description': 'BMWCGW', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0030', 'Component number': '1000001224', 'Object description': 'BMWDAW', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0040', 'Component number': '1000001227', 'Object description': 'BIHBAT', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0050', 'Component number': '1000001228', 'Object description': 'BIHCAW', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0060', 'Component number': '1000001236', 'Object description': 'BIVBGT', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0070', 'Component number': '1000001237', 'Object description': 'BIVBRT', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0080', 'Component number': '1000001238', 'Object description': 'BIVCRW', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0090', 'Component number': '1000001239', 'Object description': 'BIVCDW', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0100', 'Component number': '1000013154', 'Object description': 'BMWDDW', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0110', 'Component number': '1000021907', 'Object description': 'BUGBRT', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0120', 'Component number': '1000044607', 'Object description': 'BMZBRT', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0130', 'Component number': '1000056426', 'Object description': 'MIDP2', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+
+  // Level 4 -> Level 5: Toast Casing 1st 1000053836
+  { Level: 4, 'Item Number': '', 'Component number': '1000053836', 'Object description': 'FLAVOR PRODUCED;X;TOAST CASING(1ST);61', 'Comp. Qty (CUn)': 0.0, 'Component UoM': '', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0010', 'Component number': '1000018420', 'Object description': 'FLAVOR&EXTRACT;ETC;LIQUORICEXT 0371;COMP', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0020', 'Component number': '1000011307', 'Object description': 'FLAVOR&EXTRACT;ETC;GLYCERIN;COMPANY SPEC', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0030', 'Component number': '1000011325', 'Object description': 'FLAVOR&EXTRACT;ETC;INVERT SUGAR;COMPANY', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0040', 'Component number': '1000020114', 'Object description': "FLAVOR&EXTRACT;ETC;ST. JOHN'S BREAD EXT.", 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0050', 'Component number': '1000011346', 'Object description': 'FLAVOR&EXTRACT;ETC;COCOA POWDER;COMPANY', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0060', 'Component number': '1000014280', 'Object description': 'FLAVOR&EXTRACT;ETC;WATER;COMPANY SPEC', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+
+  // Level 4 -> Level 5: Toast Casing 2nd 1000053839
+  { Level: 4, 'Item Number': '', 'Component number': '1000053839', 'Object description': 'FLAVOR PRODUCED;X;TOAST CASING(2ND);61', 'Comp. Qty (CUn)': 0.0, 'Component UoM': '', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0010', 'Component number': '1000024120', 'Object description': 'FLAVOR&EXTRACT;ETC;BUTC 1007947;COMPANY', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0020', 'Component number': '1000011300', 'Object description': 'FLAVOR&EXTRACT;ETC;PROPYLENE GLYCOL;COMP', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0030', 'Component number': '1000011305', 'Object description': 'FLAVOR&EXTRACT;ETC;CITRIC ACID;COMPANY S', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0040', 'Component number': '1000011307', 'Object description': 'FLAVOR&EXTRACT;ETC;GLYCERIN;COMPANY SPEC', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0050', 'Component number': '1000011325', 'Object description': 'FLAVOR&EXTRACT;ETC;INVERT SUGAR;COMPANY', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+  { Level: 5, 'Item Number': '0060', 'Component number': '1000014280', 'Object description': 'FLAVOR&EXTRACT;ETC;WATER;COMPANY SPEC', 'Comp. Qty (CUn)': 0.0, 'Component UoM': 'KG', 'Assembly indicator': 'No' },
+];
+
 function normKey(key: string): string {
   return key.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
 }
@@ -209,29 +398,64 @@ export function parseSapHierarchicalBom(
   rawRows: Record<string, unknown>[],
   fgCode = CUTRAG_FG_CODE,
   fgName = CUTRAG_FG_NAME,
-  baseKg = CUTRAG_BOM_BASE_KG
+  baseKg = CUTRAG_BOM_BASE_KG,
+  forceExplicitFg = false
 ): CutragBomNode[] {
   if (!Array.isArray(rawRows) || rawRows.length === 0) return [];
 
-  // Auto-detect Finished Good code from Level 1 non-header `Header material` if provided
+  const hasItemNumberCol = rawRows.some((row) =>
+    Object.keys(row).some((k) => normKey(k) === 'itemnumber')
+  );
+
+  // Auto-detect Finished Good code from Level 1 non-header `Header material` / `FG_Code` or known Secondary FG components
   let detectedFgCode = fgCode;
-  for (const row of rawRows) {
-    const lvl = Math.round(parseFlexNum(getField(row, ['level', 'lvl', 'hierlevel', 'tingkat'])) || 0);
-    const hdr = getField(row, ['headermaterial', 'header', 'parentmaterial']);
-    const qty = parseFlexNum(getField(row, ['compqtycun', 'compqty', 'qtykg', 'bomqtykg', 'bomqty', 'qty']));
-    if (lvl === 1 && hdr && qty !== 0) {
-      detectedFgCode = hdr;
-      break;
+  let detectedFgName = fgName;
+  let foundExplicitFg = false;
+  if (!forceExplicitFg) {
+    for (const row of rawRows) {
+      const explicitFg = getField(row, ['fgcode', 'finishedgoodcode', 'finishproductcode']);
+      const explicitFgName = getField(row, ['fgname', 'finishedgoodname', 'finishproductname']);
+      if (explicitFg) {
+        detectedFgCode = explicitFg;
+        if (explicitFgName) detectedFgName = explicitFgName;
+        foundExplicitFg = true;
+        break;
+      }
+      const lvl = Math.round(parseFlexNum(getField(row, ['level', 'lvl', 'hierlevel', 'tingkat'])) || 0);
+      const hdr = getField(row, ['headermaterial', 'header', 'parentmaterial']);
+      const qty = parseFlexNum(getField(row, ['compqtycun', 'compqty', 'qtykg', 'bomqtykg', 'bomqty', 'qty']));
+      if (lvl === 1 && hdr && qty !== 0) {
+        detectedFgCode = hdr;
+        foundExplicitFg = true;
+        break;
+      }
     }
+    if (!foundExplicitFg && fgCode === CUTRAG_FG_CODE) {
+      const has10000214Components = rawRows.some((row) => {
+        const comp = getField(row, ['componentnumber', 'componentcode', 'component']);
+        return comp === '1000024789' || comp === '1000051974' || comp === '1000052060';
+      });
+      if (has10000214Components) {
+        detectedFgCode = SECONDARY_10000214A0_FG_CODE;
+        detectedFgName = SECONDARY_10000214A0_FG_NAME;
+      }
+    }
+  } else {
+    foundExplicitFg = true;
   }
+
   const resolvedFgName =
-    detectedFgCode === CUTRAG_FG_CODE
-      ? fgName
-      : `CUTRAG BLEND (${detectedFgCode})`;
+    detectedFgName && (detectedFgName !== CUTRAG_FG_NAME || detectedFgCode === CUTRAG_FG_CODE)
+      ? detectedFgName
+      : detectedFgCode === SECONDARY_10000214A0_FG_CODE
+      ? SECONDARY_10000214A0_FG_NAME
+      : `BOM HEADER (${detectedFgCode})`;
 
   interface RawParsedNode {
     idx: number;
     level: number;
+    itemNumber?: string;
+    assemblyIndicator?: string;
     code: string;
     desc: string;
     qty: number;
@@ -255,6 +479,8 @@ export function parseSapHierarchicalBom(
       'parentmaterial',
       'parentcode',
     ]);
+    const itemNumber = getField(row, ['itemnumber', 'itemno', 'posnr']);
+    const assemblyIndicator = getField(row, ['assemblyindicator', 'assembly']);
     const code = getField(row, [
       'componentnumber',
       'componentcode',
@@ -291,13 +517,21 @@ export function parseSapHierarchicalBom(
     }
 
     const qty = parseFlexNum(qtyRaw);
+    const upperDesc = desc.toUpperCase();
     const isWaste =
       qty < 0 ||
       code.startsWith('1000053817') ||
       code.startsWith('1000058337') ||
-      code.startsWith('1000056426') ||
-      desc.toUpperCase().startsWith('MID');
-    const isGroupHeader = qty === 0;
+      code.startsWith('10000564') ||
+      code.startsWith('10000565') ||
+      upperDesc.includes('WASTE') ||
+      upperDesc.startsWith('MID');
+
+    // In CS12 exports with `Item Number`, assembly expansion headers have blank `Item Number` & blank `Header material`.
+    // Without `Item Number`, legacy CS12 exports identify expansion headers via `qty === 0 && !explicitHeader`.
+    const isGroupHeader = hasItemNumberCol
+      ? !explicitHeader && !itemNumber
+      : qty === 0 && !explicitHeader;
 
     if (qty > 0 && (uom === 'KG' || !uom)) {
       levelSummaryQty.set(code, qty);
@@ -334,6 +568,8 @@ export function parseSapHierarchicalBom(
     staged.push({
       idx,
       level,
+      itemNumber: itemNumber || undefined,
+      assemblyIndicator: assemblyIndicator || undefined,
       code,
       desc: desc || code,
       qty,
@@ -375,13 +611,21 @@ export function parseSapHierarchicalBom(
       ? levelSummaryQty.get(node.code) ?? childKgSumByParent.get(node.code) ?? 0
       : node.qty;
 
-    const isPackaging = node.uom === 'SET' || node.uom === 'SH';
+    const isPackaging =
+      node.uom === 'SET' ||
+      node.uom === 'SH' ||
+      node.uom === 'RL' ||
+      node.uom === 'KSH';
+    const isAssemblyFlag =
+      (node.assemblyIndicator ?? '').trim().toUpperCase() === 'YES';
     const isSemiProduct =
       !node.isGroupHeader &&
       !node.isWaste &&
       !isPackaging &&
       !isFlavorOrCasingCode(node.code, node.desc) &&
-      (groupHeaderCodes.has(node.code) || isLikelySemiProductDesc(node.desc));
+      (isAssemblyFlag ||
+        groupHeaderCodes.has(node.code) ||
+        isLikelySemiProductDesc(node.desc));
 
     const nodeType: BomNodeType = node.isGroupHeader
       ? 'HEADER'
@@ -408,6 +652,8 @@ export function parseSapHierarchicalBom(
       fgCode: detectedFgCode,
       fgName: resolvedFgName,
       level: node.level,
+      itemNumber: node.itemNumber,
+      assemblyIndicator: node.assemblyIndicator,
       componentCode: node.code,
       description: node.desc,
       compQtyPer100Kg: node.isGroupHeader ? effectiveHeaderQty : node.qty,
@@ -426,6 +672,42 @@ export function parseSapHierarchicalBom(
 export const CUTRAG_HIERARCHICAL_BOM: CutragBomNode[] = parseSapHierarchicalBom(
   CUTRAG_SAP_BOM_ROWS as unknown as Record<string, unknown>[]
 );
+
+export const SECONDARY_10000214A0_HIERARCHICAL_BOM: CutragBomNode[] = parseSapHierarchicalBom(
+  SECONDARY_WITH_PRIMARY_10000214A0_ROWS as unknown as Record<string, unknown>[],
+  SECONDARY_10000214A0_FG_CODE,
+  SECONDARY_10000214A0_FG_NAME,
+  375
+);
+
+export function downloadSampleBom10000214A0Excel(): void {
+  const hierarchyRows = SECONDARY_10000214A0_HIERARCHICAL_BOM.map((n) => ({
+    FG_Code: n.fgCode,
+    FG_Name: n.fgName,
+    Level: n.level,
+    Item_Number: n.itemNumber || '-',
+    Parent_Code: n.parentCode,
+    Parent_Desc: n.parentDesc,
+    Component_Number: n.componentCode,
+    Object_Description: n.description,
+    Comp_Qty: n.compQtyPer100Kg,
+    UoM: n.uom,
+    Assembly_Indicator: n.assemblyIndicator || (n.isGroupHeader ? 'Header' : 'No'),
+    Node_Type: n.nodeType,
+  }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(SECONDARY_WITH_PRIMARY_10000214A0_ROWS),
+    'SAP_CS12_10000214A0'
+  );
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(hierarchyRows),
+    'Hierarchy_10000214A0'
+  );
+  XLSX.writeFile(wb, 'sample_bom_secondary_primary_10000214A0.xlsx');
+}
 
 /**
  * Helper to recursively explode a Header material down to ONLY Raw Materials
@@ -695,7 +977,9 @@ export function computeWasteCodeSummaries(
 }
 
 export function parseBomWorkbookWithHierarchy(
-  rawRows: Record<string, unknown>[]
+  rawRows: Record<string, unknown>[],
+  fgCodeOverride?: string,
+  fgNameOverride?: string
 ): {
   entries: WasteBomEntry[];
   hierarchy: CutragBomNode[];
@@ -713,7 +997,13 @@ export function parseBomWorkbookWithHierarchy(
     (keys.includes('compqtycun') || keys.includes('compqty') || keys.includes('qtykg'));
 
   if (looksLikeSapCs12) {
-    const hierarchy = parseSapHierarchicalBom(rawRows);
+    const hierarchy = parseSapHierarchicalBom(
+      rawRows,
+      fgCodeOverride || CUTRAG_FG_CODE,
+      fgNameOverride || CUTRAG_FG_NAME,
+      CUTRAG_BOM_BASE_KG,
+      Boolean(fgCodeOverride)
+    );
     const derived = deriveWasteEntriesFromHierarchy(hierarchy);
     if (derived.length > 0 || hierarchy.length > 0) {
       return { entries: derived, hierarchy };
@@ -743,9 +1033,13 @@ export function parseBomWorkbookWithHierarchy(
 
     if (wasteCode && sourceCode && isWasteFlag !== 'Y') {
       const fgCode =
-        getField(row, ['finishedgoodcode', 'fgcode', 'cutragcode']) || CUTRAG_FG_CODE;
+        getField(row, ['finishedgoodcode', 'fgcode', 'cutragcode']) ||
+        fgCodeOverride ||
+        CUTRAG_FG_CODE;
       const fgName =
-        getField(row, ['finishedgoodname', 'fgdesc', 'fgname']) || CUTRAG_FG_NAME;
+        getField(row, ['finishedgoodname', 'fgdesc', 'fgname']) ||
+        fgNameOverride ||
+        CUTRAG_FG_NAME;
       const processName =
         getField(row, ['processname', 'process', 'proses']) || 'Primary Blending';
       const qtyRaw = getField(row, [
@@ -793,4 +1087,50 @@ export function parseBomWorkbookWithHierarchy(
 
 export function parseBomWorkbook(rawRows: Record<string, unknown>[]): WasteBomEntry[] {
   return parseBomWorkbookWithHierarchy(rawRows).entries;
+}
+
+export function deriveSecondaryBomFromHierarchy(nodes: CutragBomNode[]): import('../types/wms').SecondaryBomEntry[] {
+  if (nodes.length === 0) return [];
+  const fgCode = nodes[0].fgCode;
+  const fgName = nodes[0].fgName;
+  const cutRagNodes = nodes.filter(
+    (n) =>
+      n.level === 1 &&
+      !n.isGroupHeader &&
+      (n.description.toUpperCase().includes('CUT-RAG') ||
+        n.description.toUpperCase().includes('CUTRAG')) &&
+      n.compQtyPer100Kg > 0
+  );
+  const dustNodes = nodes.filter(
+    (n) =>
+      !n.isGroupHeader &&
+      n.isWaste &&
+      (n.componentCode === '1000053817' ||
+        n.componentCode === '1000058337' ||
+        n.componentCode === '1000056426' ||
+        n.description.toUpperCase().startsWith('MID'))
+  );
+  if (cutRagNodes.length === 0 || dustNodes.length === 0) return [];
+  const totalCutRag = cutRagNodes.reduce((s, c) => s + c.compQtyPer100Kg, 0) || 1;
+  const out: import('../types/wms').SecondaryBomEntry[] = [];
+  let idx = 0;
+  for (const cr of cutRagNodes) {
+    for (const d of dustNodes) {
+      idx += 1;
+      out.push({
+        id: `sec-hier-${fgCode}-${idx}`,
+        fgCode,
+        fgName,
+        cutRagCode: cr.componentCode,
+        cutRagName: cr.description,
+        cutRagQtyPerUnitKg: Number(cr.compQtyPer100Kg.toFixed(3)),
+        cutRagShareRatio: Number((cr.compQtyPer100Kg / totalCutRag).toFixed(4)),
+        wasteCode: d.componentCode,
+        wasteName: d.description,
+        processName: d.parentDesc || 'Secondary Maker / Packer',
+        stdWastePct: Number(((Math.abs(d.compQtyPer100Kg) / totalCutRag) * 100).toFixed(2)),
+      });
+    }
+  }
+  return out;
 }
