@@ -8,40 +8,65 @@ import {
   Download,
   FileSpreadsheet,
   FlaskConical,
+  GitBranch,
+  Layers,
   Link2,
   Lock,
   Pencil,
   Plus,
   RotateCcw,
   Save,
+  Search,
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { useWms } from '../context/WmsContext';
+import {
+  explodeFilterSapBom,
+  explodeFgSapBom,
+  SAP_FILTER_ALIAS_MAP,
+  SAP_FILTER_INHOUSE_BOMS,
+  SAP_FINISH_GOOD_BOMS,
+} from '../data/secondarySapBoms';
 import { NtmCategory, NtmConversionRule } from '../types/wms';
 import { exportToCsv } from '../utils/barcode';
 import {
+  buildNtmAuditSummarySheet,
+  calcNtmDaysAge,
   computeNtmTraceability,
   downloadNtmAjuLookupTemplate,
+  downloadNtmItInventoryGrTemplate,
   downloadNtmWasteConversionTemplate,
-  downloadNtmWmsOriginalTemplate,
+  downloadSapSecondaryGrGiTemplate,
+  getNtmReferenceDate,
+  lookupNtmChain,
   parseNtmAjuLookupWorkbook,
+  parseNtmBomRatioWorkbook,
   parseNtmConversionWorkbook,
+  parseNtmItInventoryBzBuffer,
   parseNtmLotMappingWorkbook,
   parseNtmWasteWorkbook,
+  parseSapSecondaryProdGiWorkbook,
+  parseSapSecondaryProdGrWorkbook,
 } from '../utils/ntmTraceability';
 
-type NtmSubTab = 'trace' | 'lots' | 'rules';
+type NtmSubTab = 'trace' | 'gi_fifo' | 'lots' | 'rules' | 'bom_master';
 type TraceStatusFilter = 'ALL' | 'TRACED' | 'MISSING_AJU' | 'PARTIAL' | 'UNTRACED';
 
 export function SecondaryNtmTraceabilityPanel() {
   const {
     currentUser,
+    bomHierarchy,
     ntmLotMappings,
     ntmConversionRules,
     ntmWasteRecords,
+    ntmBomRatios,
+    ntmProdGrRecords,
+    ntmProdGiRecords,
+    interfaceSettings,
     uploadNtmLotMappings,
     applyNtmAjuMappings,
     assignNtmLotAju,
@@ -53,15 +78,25 @@ export function SecondaryNtmTraceabilityPanel() {
     uploadNtmWasteRecords,
     loadDefaultNtmWasteRecords,
     clearNtmWasteRecords,
+    uploadNtmBomRatios,
+    uploadNtmProdGrRecords,
+    uploadNtmProdGiRecords,
+    resetDefaultNtmProdGrGi,
+    clearNtmProdGrGi,
+    syncSapSecondaryBoms,
     t,
   } = useWms();
 
   const isViewer = currentUser?.role === 'VIEWER';
   const isSupervisorSecondary =
     currentUser?.role === 'MANAGER' || currentUser?.role === 'ADMIN';
+  const sapEnabled = interfaceSettings.sap.enabled;
 
   const lotFileRef = useRef<HTMLInputElement>(null);
   const ajuFileRef = useRef<HTMLInputElement>(null);
+  const sapGrGiFileRef = useRef<HTMLInputElement>(null);
+  const sapGrOnlyFileRef = useRef<HTMLInputElement>(null);
+  const sapGiOnlyFileRef = useRef<HTMLInputElement>(null);
   const wasteFileRef = useRef<HTMLInputElement>(null);
   const ruleFileRef = useRef<HTMLInputElement>(null);
   const converterCardRef = useRef<HTMLElement>(null);
@@ -95,14 +130,41 @@ export function SecondaryNtmTraceabilityPanel() {
   const [editAjuInput, setEditAjuInput] = useState('');
   const [editPoInput, setEditPoInput] = useState('');
 
+  // 360 Audit Inspector Modal query (WMS Lot / Original Lot / AJU / Prod Order)
+  const [inspectorQuery, setInspectorQuery] = useState<string | null>(null);
+
+  // Master BOM 2-Level Explorer state (62 Finish Goods + 30 In-house Filters)
+  const [bomExplorerMode, setBomExplorerMode] = useState<'fg' | 'filter'>('fg');
+  const [selectedBomFgCode, setSelectedBomFgCode] = useState<string>(
+    SAP_FINISH_GOOD_BOMS[0]?.fgCode ?? ''
+  );
+  const [selectedBomFilterCode, setSelectedBomFilterCode] = useState<string>(
+    SAP_FILTER_INHOUSE_BOMS[0]?.filterCode ?? ''
+  );
+  const [bomTargetMcs, setBomTargetMcs] = useState<string>('100');
+  const [bomTargetKst, setBomTargetKst] = useState<string>('1000');
+  const [showAlternateBomLines, setShowAlternateBomLines] = useState<boolean>(true);
+
   const summary = useMemo(
     () =>
       computeNtmTraceability(
         ntmLotMappings,
         ntmConversionRules,
-        ntmWasteRecords
+        ntmWasteRecords,
+        ntmProdGrRecords,
+        ntmProdGiRecords,
+        ntmBomRatios,
+        bomHierarchy
       ),
-    [ntmLotMappings, ntmConversionRules, ntmWasteRecords]
+    [
+      ntmLotMappings,
+      ntmConversionRules,
+      ntmWasteRecords,
+      ntmProdGrRecords,
+      ntmProdGiRecords,
+      ntmBomRatios,
+      bomHierarchy,
+    ]
   );
 
   const activeCalcRule = useMemo(() => {
@@ -235,6 +297,33 @@ export function SecondaryNtmTraceabilityPanel() {
     });
   }, [summary.traceRows, statusFilter, search]);
 
+  const filteredGiRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return summary.giTraceRows.filter((row) => {
+      if (statusFilter !== 'ALL' && row.status !== statusFilter) return false;
+      if (!q) return true;
+      return [
+        row.prodOrder,
+        row.fgCode,
+        row.fgName,
+        row.sapGrDoc ?? '',
+        row.sapGiDoc ?? '',
+        row.ntmCode,
+        row.ntmName,
+        ...row.allocations.flatMap((a) => [
+          a.wmsLot,
+          a.originalLot,
+          a.ajuNo,
+          a.regNo ?? '',
+          a.matDoc101 ?? '',
+        ]),
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [summary.giTraceRows, statusFilter, search]);
+
   const filteredLots = useMemo(() => {
     const q = search.trim().toLowerCase();
     return summary.lotLedger.filter(({ lot }) => {
@@ -244,6 +333,8 @@ export function SecondaryNtmTraceabilityPanel() {
         lot.wmsLot,
         lot.originalLot,
         lot.ajuNo,
+        lot.customsDocType ?? '',
+        lot.regNo ?? '',
         lot.poNo ?? '',
         lot.blNo ?? '',
         lot.matDoc101 ?? '',
@@ -284,6 +375,213 @@ export function SecondaryNtmTraceabilityPanel() {
       ? ((summary.totalTracedToAjuKg / summary.totalConvertedSourceKg) * 100).toFixed(1)
       : '0.0';
 
+  const ntmRefDate = useMemo(() => getNtmReferenceDate(summary), [summary]);
+
+  const massBalanceStats = useMemo(() => {
+    const received = summary.totalPurchaseReceivedKg;
+    const giConsumed = summary.totalGiConsumedKg;
+    const directWaste = Number(
+      summary.lotLedger
+        .reduce((s, r) => s + Math.max(0, r.consumedKg - r.giConsumedKg), 0)
+        .toFixed(2)
+    );
+    const remaining = summary.totalRemainingPurchaseKg;
+    const denom = received > 0 ? received : Math.max(1, giConsumed + directWaste + remaining);
+    const giPct = Number(((giConsumed / denom) * 100).toFixed(1));
+    const directPct = Number(((directWaste / denom) * 100).toFixed(1));
+    const remainPct = Number(Math.max(0, 100 - giPct - directPct).toFixed(1));
+    const bomVarianceKg = Number((giConsumed - summary.totalBomStdKg).toFixed(2));
+    const bomVariancePct =
+      summary.totalBomStdKg > 0
+        ? Number(((bomVarianceKg / summary.totalBomStdKg) * 100).toFixed(1))
+        : 0;
+    return {
+      received,
+      giConsumed,
+      directWaste,
+      remaining,
+      giPct,
+      directPct,
+      remainPct,
+      bomVarianceKg,
+      bomVariancePct,
+    };
+  }, [summary]);
+
+  const auditChain = useMemo(
+    () => (inspectorQuery ? lookupNtmChain(summary, inspectorQuery) : null),
+    [summary, inspectorQuery]
+  );
+
+  const filteredMasterFgs = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return SAP_FINISH_GOOD_BOMS;
+    return SAP_FINISH_GOOD_BOMS.filter((fg) =>
+      [
+        fg.fgCode,
+        fg.fgName,
+        fg.primaryCutRagCode,
+        fg.primaryCutRagName,
+        fg.primaryFilterCode,
+        fg.resolvedInhouseFilterCode ?? '',
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [search]);
+
+  const filteredMasterFilters = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return SAP_FILTER_INHOUSE_BOMS;
+    return SAP_FILTER_INHOUSE_BOMS.filter((fl) =>
+      [
+        fl.filterCode,
+        fl.filterName,
+        ...fl.items.map((it) => `${it.componentCode} ${it.componentName}`),
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [search]);
+
+  const activeMasterFgCode = useMemo(() => {
+    if (filteredMasterFgs.some((f) => f.fgCode === selectedBomFgCode)) {
+      return selectedBomFgCode;
+    }
+    return filteredMasterFgs[0]?.fgCode ?? SAP_FINISH_GOOD_BOMS[0]?.fgCode ?? '';
+  }, [filteredMasterFgs, selectedBomFgCode]);
+
+  const activeMasterFilterCode = useMemo(() => {
+    if (filteredMasterFilters.some((f) => f.filterCode === selectedBomFilterCode)) {
+      return selectedBomFilterCode;
+    }
+    return filteredMasterFilters[0]?.filterCode ?? SAP_FILTER_INHOUSE_BOMS[0]?.filterCode ?? '';
+  }, [filteredMasterFilters, selectedBomFilterCode]);
+
+  const explodedFg = useMemo(() => {
+    const qty = Number(bomTargetMcs);
+    return explodeFgSapBom(
+      activeMasterFgCode,
+      Number.isFinite(qty) && qty > 0 ? qty : 100,
+      showAlternateBomLines
+    );
+  }, [activeMasterFgCode, bomTargetMcs, showAlternateBomLines]);
+
+  const explodedFilter = useMemo(() => {
+    const qty = Number(bomTargetKst);
+    return explodeFilterSapBom(
+      activeMasterFilterCode,
+      Number.isFinite(qty) && qty > 0 ? qty : 1000,
+      showAlternateBomLines
+    );
+  }, [activeMasterFilterCode, bomTargetKst, showAlternateBomLines]);
+
+  const handleExportMasterBomWorkbook = () => {
+    const fgSheetRows = SAP_FINISH_GOOD_BOMS.flatMap((fg) =>
+      fg.components.map((c) => ({
+        FG_Code: fg.fgCode,
+        FG_Name: fg.fgName,
+        Base_Qty_MCS: fg.baseQtyMcs,
+        Primary_CutRag_Code: fg.primaryCutRagCode,
+        Primary_Filter_Code: fg.primaryFilterCode,
+        Resolved_Inhouse_Filter: fg.resolvedInhouseFilterCode ?? '-',
+        Component_Code: c.componentCode,
+        Component_Name: c.componentName,
+        Material_Group: c.family || '-',
+        Qty_Per_100Mcs: c.qtyPer100Mcs,
+        UoM: c.uom,
+        Kg_Per_Unit: c.kgPerUnit,
+        Role: c.isWaste ? 'WASTE' : c.isAlternate ? 'ALTERNATE' : 'PRIMARY',
+      }))
+    );
+
+    const filterSheetRows = SAP_FILTER_INHOUSE_BOMS.flatMap((fl) =>
+      fl.items.map((it) => ({
+        Filter_Code: fl.filterCode,
+        Filter_Name: fl.filterName,
+        Alt_BOM: fl.altBom,
+        Base_Qty_KST: fl.baseQtyKst,
+        Item_ID: it.itemId,
+        Mat_Group: it.matGroupDesc,
+        Component_Code: it.componentCode,
+        Component_Name: it.componentName,
+        Qty_Per_1000KST: it.qtyPer1000Kst,
+        UoM: it.uom,
+        Role: it.isWaste ? 'WASTE' : it.isAlternate ? 'ALTERNATE' : 'PRIMARY',
+      }))
+    );
+
+    const aliasRows = Object.entries(SAP_FILTER_ALIAS_MAP).map(([overseas, inhouse]) => ({
+      FG_Filter_Code: overseas,
+      Resolved_Inhouse_Filter_1ID4: inhouse,
+    }));
+
+    const selectedRows: Record<string, string | number>[] = [];
+    if (bomExplorerMode === 'fg' && explodedFg) {
+      for (const row of [
+        ...explodedFg.cutRagItems,
+        ...explodedFg.filterItems,
+        ...explodedFg.ntmItems,
+        ...explodedFg.wasteItems,
+      ]) {
+        selectedRows.push({
+          Level: 'L1_FINISH_GOOD',
+          Parent_Code: explodedFg.fg.fgCode,
+          Target_Output: `${explodedFg.targetMcs} MCS`,
+          Component_Code: row.componentCode,
+          Component_Name: row.componentName,
+          Material_Group: row.family || '-',
+          Std_Per_Base: row.qtyPer100Mcs,
+          Scaled_Qty: row.scaledQty,
+          UoM: row.uom,
+          Role: row.isWaste ? 'WASTE' : row.isAlternate ? 'ALTERNATE' : 'PRIMARY',
+        });
+      }
+      if (explodedFg.filterInhouseBom) {
+        for (const l2 of [...explodedFg.level2FilterMaterials, ...explodedFg.level2FilterWastes]) {
+          selectedRows.push({
+            Level: 'L2_FILTER_INHOUSE',
+            Parent_Code: explodedFg.filterInhouseBom.filterCode,
+            Target_Output: `${explodedFg.filterRequiredKst} KST`,
+            Component_Code: l2.componentCode,
+            Component_Name: l2.componentName,
+            Material_Group: l2.matGroupDesc,
+            Std_Per_Base: l2.qtyPer1000Kst,
+            Scaled_Qty: l2.scaledQty,
+            UoM: l2.uom,
+            Role: l2.isWaste ? 'WASTE' : l2.isAlternate ? 'ALTERNATE' : 'PRIMARY',
+          });
+        }
+      }
+    } else if (bomExplorerMode === 'filter' && explodedFilter) {
+      for (const l2 of [...explodedFilter.materials, ...explodedFilter.wastes]) {
+        selectedRows.push({
+          Level: 'L2_FILTER_INHOUSE',
+          Parent_Code: explodedFilter.filter.filterCode,
+          Target_Output: `${explodedFilter.targetKst} KST`,
+          Component_Code: l2.componentCode,
+          Component_Name: l2.componentName,
+          Material_Group: l2.matGroupDesc,
+          Std_Per_Base: l2.qtyPer1000Kst,
+          Scaled_Qty: l2.scaledQty,
+          UoM: l2.uom,
+          Role: l2.isWaste ? 'WASTE' : l2.isAlternate ? 'ALTERNATE' : 'PRIMARY',
+        });
+      }
+    }
+
+    const wb = XLSX.utils.book_new();
+    const safeSheet = (rows: Record<string, string | number>[]) =>
+      XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ Info: '-' }]);
+    XLSX.utils.book_append_sheet(wb, safeSheet(selectedRows), 'Exploded_Selection');
+    XLSX.utils.book_append_sheet(wb, safeSheet(fgSheetRows), 'FG_BOM_100Mcs');
+    XLSX.utils.book_append_sheet(wb, safeSheet(filterSheetRows), 'Filter_Inhouse_1000KST');
+    XLSX.utils.book_append_sheet(wb, safeSheet(aliasRows), 'Filter_Alias_Map');
+    XLSX.writeFile(wb, 'secondary_master_bom_fg_filter.xlsx');
+  };
+
   const readFirstSheet = async (file: File): Promise<Record<string, unknown>[]> => {
     const buffer = await file.arrayBuffer();
     const workbook = XLSX.read(buffer, { type: 'array' });
@@ -297,6 +595,47 @@ export function SecondaryNtmTraceabilityPanel() {
 
   const handleUploadLots = async (file: File) => {
     try {
+      const buffer = await file.arrayBuffer();
+      const bzBundle = parseNtmItInventoryBzBuffer(
+        buffer,
+        file.name,
+        ntmLotMappings,
+        ntmConversionRules
+      );
+      if (bzBundle.isBzFormat) {
+        const lotsCount = bzBundle.lots.length;
+        if (lotsCount > 0) {
+          uploadNtmLotMappings(bzBundle.lots, file.name);
+        }
+        if (bzBundle.prodGr.length > 0) {
+          uploadNtmProdGrRecords(bzBundle.prodGr, file.name);
+        }
+        if (bzBundle.prodGi.length > 0) {
+          uploadNtmProdGiRecords(bzBundle.prodGi, file.name);
+        }
+        if (bzBundle.waste.length > 0) {
+          uploadNtmWasteRecords(bzBundle.waste, file.name);
+        }
+        if (
+          lotsCount === 0 &&
+          bzBundle.prodGr.length === 0 &&
+          bzBundle.prodGi.length === 0 &&
+          bzBundle.waste.length === 0
+        ) {
+          setFeedback({ ok: false, text: t.traceability.ntmUploadError });
+          return;
+        }
+        setSubTab(lotsCount > 0 ? 'lots' : bzBundle.waste.length > 0 ? 'trace' : 'gi_fifo');
+        setFeedback({
+          ok: true,
+          text: t.traceability.ntmLotsUploaded(
+            lotsCount || bzBundle.prodGr.length + bzBundle.prodGi.length + bzBundle.waste.length,
+            file.name
+          ),
+        });
+        return;
+      }
+
       const rows = await readFirstSheet(file);
       const parsed = parseNtmLotMappingWorkbook(rows, file.name);
       if (parsed.length === 0) {
@@ -333,7 +672,44 @@ export function SecondaryNtmTraceabilityPanel() {
   const handleUploadWaste = async (file: File) => {
     try {
       const buffer = await file.arrayBuffer();
+      const bzBundle = parseNtmItInventoryBzBuffer(
+        buffer,
+        file.name,
+        ntmLotMappings,
+        ntmConversionRules
+      );
       const workbook = XLSX.read(buffer, { type: 'array' });
+
+      // If workbook also contains Conversion/Mapping sheet, parse & update it simultaneously
+      const convSheetName = workbook.SheetNames.find(
+        (n) =>
+          n.toLowerCase().includes('conv') ||
+          n.toLowerCase().includes('rule') ||
+          n.toLowerCase().includes('mapping')
+      );
+      let convCount = 0;
+      if (convSheetName) {
+        const convRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+          workbook.Sheets[convSheetName],
+          { defval: '' }
+        );
+        const parsedRules = parseNtmConversionWorkbook(convRows);
+        if (parsedRules.length > 0) {
+          uploadNtmConversionRules(parsedRules, file.name);
+          convCount = parsedRules.length;
+        }
+      }
+
+      if (bzBundle.isBzFormat && bzBundle.waste.length > 0) {
+        uploadNtmWasteRecords(bzBundle.waste, file.name);
+        setSubTab('trace');
+        setFeedback({
+          ok: true,
+          text: t.traceability.ntmWasteUploaded(bzBundle.waste.length, convCount, file.name),
+        });
+        return;
+      }
+
       const wasteSheetName =
         workbook.SheetNames.find((n) => n.toLowerCase().includes('waste')) ??
         workbook.SheetNames[0];
@@ -346,26 +722,6 @@ export function SecondaryNtmTraceabilityPanel() {
         { defval: '' }
       );
       const parsedWaste = parseNtmWasteWorkbook(wasteRows, file.name);
-
-      // If workbook also contains Conversion/Mapping sheet, parse & update it simultaneously
-      const convSheetName = workbook.SheetNames.find(
-        (n) =>
-          n.toLowerCase().includes('conv') ||
-          n.toLowerCase().includes('rule') ||
-          n.toLowerCase().includes('mapping')
-      );
-      let convCount = 0;
-      if (convSheetName && convSheetName !== wasteSheetName) {
-        const convRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
-          workbook.Sheets[convSheetName],
-          { defval: '' }
-        );
-        const parsedRules = parseNtmConversionWorkbook(convRows);
-        if (parsedRules.length > 0) {
-          uploadNtmConversionRules(parsedRules, file.name);
-          convCount = parsedRules.length;
-        }
-      }
 
       if (parsedWaste.length === 0) {
         setFeedback({ ok: false, text: t.traceability.ntmUploadError });
@@ -393,6 +749,184 @@ export function SecondaryNtmTraceabilityPanel() {
       uploadNtmConversionRules(parsed, file.name);
       setSubTab('rules');
       setFeedback({ ok: true, text: t.traceability.ntmRulesUploaded(parsed.length, file.name) });
+    } catch {
+      setFeedback({ ok: false, text: t.traceability.ntmUploadError });
+    }
+  };
+
+  const handleUploadSapGrGiWorkbook = async (
+    file: File,
+    forcedMode: 'AUTO' | 'GR_ONLY' | 'GI_ONLY' = 'AUTO'
+  ) => {
+    if (!sapEnabled) {
+      setFeedback({ ok: false, text: t.messages.interfaceSapDisabled });
+      return;
+    }
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: 'array' });
+      if (workbook.SheetNames.length === 0) {
+        setFeedback({ ok: false, text: t.traceability.ntmUploadError });
+        return;
+      }
+
+      let grCount = 0;
+      let giCount = 0;
+      let bomCount = 0;
+      let auxCount = 0;
+
+      const bzBundle = parseNtmItInventoryBzBuffer(
+        buffer,
+        file.name,
+        ntmLotMappings,
+        ntmConversionRules
+      );
+
+      if (bzBundle.isBzFormat) {
+        if (forcedMode === 'GR_ONLY') {
+          if (bzBundle.prodGr.length === 0) {
+            setFeedback({ ok: false, text: t.traceability.ntmUploadError });
+            return;
+          }
+          const res = uploadNtmProdGrRecords(bzBundle.prodGr, file.name);
+          if (!res.ok) {
+            setFeedback({ ok: res.ok, text: res.message });
+            return;
+          }
+          grCount = bzBundle.prodGr.length;
+        } else if (forcedMode === 'GI_ONLY') {
+          if (bzBundle.prodGi.length === 0) {
+            setFeedback({ ok: false, text: t.traceability.ntmUploadError });
+            return;
+          }
+          const res = uploadNtmProdGiRecords(bzBundle.prodGi, file.name);
+          if (!res.ok) {
+            setFeedback({ ok: res.ok, text: res.message });
+            return;
+          }
+          giCount = bzBundle.prodGi.length;
+        } else {
+          if (bzBundle.lots.length > 0) {
+            uploadNtmLotMappings(bzBundle.lots, file.name);
+            auxCount += bzBundle.lots.length;
+          }
+          if (bzBundle.prodGr.length > 0) {
+            uploadNtmProdGrRecords(bzBundle.prodGr, file.name);
+            grCount += bzBundle.prodGr.length;
+          }
+          if (bzBundle.prodGi.length > 0) {
+            uploadNtmProdGiRecords(bzBundle.prodGi, file.name);
+            giCount += bzBundle.prodGi.length;
+          }
+          if (bzBundle.waste.length > 0) {
+            uploadNtmWasteRecords(bzBundle.waste, file.name);
+            auxCount += bzBundle.waste.length;
+          }
+          for (const sheetName of workbook.SheetNames) {
+            const lower = sheetName.toLowerCase();
+            if (!lower.includes('bom') && !lower.includes('ratio')) continue;
+            const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+              workbook.Sheets[sheetName],
+              { defval: '' }
+            );
+            const parsedBom = parseNtmBomRatioWorkbook(rows);
+            if (parsedBom.length > 0) {
+              uploadNtmBomRatios(parsedBom, file.name);
+              bomCount += parsedBom.length;
+            }
+          }
+        }
+      } else if (forcedMode === 'GR_ONLY') {
+        const rows = await readFirstSheet(file);
+        const parsedGr = parseSapSecondaryProdGrWorkbook(rows, file.name);
+        if (parsedGr.length === 0) {
+          setFeedback({ ok: false, text: t.traceability.ntmUploadError });
+          return;
+        }
+        const res = uploadNtmProdGrRecords(parsedGr, file.name);
+        if (!res.ok) {
+          setFeedback({ ok: res.ok, text: res.message });
+          return;
+        }
+        grCount = parsedGr.length;
+      } else if (forcedMode === 'GI_ONLY') {
+        const rows = await readFirstSheet(file);
+        const parsedGi = parseSapSecondaryProdGiWorkbook(
+          rows,
+          file.name,
+          ntmLotMappings,
+          ntmConversionRules
+        );
+        if (parsedGi.length === 0) {
+          setFeedback({ ok: false, text: t.traceability.ntmUploadError });
+          return;
+        }
+        const res = uploadNtmProdGiRecords(parsedGi, file.name);
+        if (!res.ok) {
+          setFeedback({ ok: res.ok, text: res.message });
+          return;
+        }
+        giCount = parsedGi.length;
+      } else {
+        for (const sheetName of workbook.SheetNames) {
+          const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+            workbook.Sheets[sheetName],
+            { defval: '' }
+          );
+          if (rows.length === 0) continue;
+          const lower = sheetName.toLowerCase();
+          if (lower.includes('bom') || lower.includes('ratio')) {
+            const parsedBom = parseNtmBomRatioWorkbook(rows);
+            if (parsedBom.length > 0) {
+              uploadNtmBomRatios(parsedBom, file.name);
+              bomCount += parsedBom.length;
+            }
+          } else if (lower.includes('gi')) {
+            const parsedGi = parseSapSecondaryProdGiWorkbook(
+              rows,
+              file.name,
+              ntmLotMappings,
+              ntmConversionRules
+            );
+            if (parsedGi.length > 0) {
+              uploadNtmProdGiRecords(parsedGi, file.name);
+              giCount += parsedGi.length;
+            }
+          } else if (lower.includes('gr')) {
+            const parsedGr = parseSapSecondaryProdGrWorkbook(rows, file.name);
+            if (parsedGr.length > 0) {
+              uploadNtmProdGrRecords(parsedGr, file.name);
+              grCount += parsedGr.length;
+            }
+          } else {
+            // Auto-detect by columns
+            const parsedGi = parseSapSecondaryProdGiWorkbook(
+              rows,
+              file.name,
+              ntmLotMappings,
+              ntmConversionRules
+            );
+            const parsedGr = parseSapSecondaryProdGrWorkbook(rows, file.name);
+            if (parsedGi.length >= parsedGr.length && parsedGi.length > 0) {
+              uploadNtmProdGiRecords(parsedGi, file.name);
+              giCount += parsedGi.length;
+            } else if (parsedGr.length > 0) {
+              uploadNtmProdGrRecords(parsedGr, file.name);
+              grCount += parsedGr.length;
+            }
+          }
+        }
+      }
+
+      if (grCount === 0 && giCount === 0 && bomCount === 0 && auxCount === 0) {
+        setFeedback({ ok: false, text: t.traceability.ntmUploadError });
+        return;
+      }
+      setSubTab('gi_fifo');
+      setFeedback({
+        ok: true,
+        text: t.traceability.ntmSapGrGiUploaded(grCount, giCount, bomCount, file.name),
+      });
     } catch {
       setFeedback({ ok: false, text: t.traceability.ntmUploadError });
     }
@@ -548,24 +1082,91 @@ export function SecondaryNtmTraceabilityPanel() {
       }
     }
 
-    const lotSheetRows = summary.lotLedger.map(({ lot, consumedKg, remainingKg }) => ({
-      WMS_Lot: lot.wmsLot,
-      Original_Lot: lot.originalLot,
-      No_AJU: lot.ajuNo || '-',
-      PO_No: lot.poNo ?? '-',
-      BL_No: lot.blNo ?? '-',
-      GR_Doc_No: lot.matDoc101 ?? '-',
-      NTM_Code: lot.ntmCode,
-      NTM_Name: lot.ntmName,
-      Received_Date: lot.receivedDate,
-      Received_Qty: lot.receivedQty,
-      Received_UoM: lot.receivedUom,
-      Kg_Per_Unit: lot.kgPerUnit,
-      Received_Kg: lot.receivedKg,
-      Waste_Allocated_Kg: consumedKg,
-      Remaining_Kg: remainingKg,
-      Status: lot.status,
-    }));
+    const giSheetRows: Record<string, string | number>[] = [];
+    for (const g of filteredGiRows) {
+      if (g.allocations.length === 0) {
+        giSheetRows.push({
+          Posting_Date: g.postingDate,
+          Prod_Order: g.prodOrder,
+          SAP_GR_Doc: g.sapGrDoc ?? '-',
+          SAP_GI_Doc: g.sapGiDoc ?? '-',
+          FG_Code: g.fgCode,
+          FG_Name: g.fgName,
+          FG_Output: g.fgQty > 0 ? `${g.fgQty} ${g.fgUom}` : '-',
+          Usage_Source: g.sourceType,
+          NTM_Code: g.ntmCode,
+          NTM_Name: g.ntmName,
+          BOM_Ratio_Per_Base: g.bomQtyPerBase > 0 ? `${g.bomQtyPerBase} / ${g.bomBaseQty} ${g.bomBaseUom}` : '-',
+          BOM_Std_Kg: g.bomStdKg,
+          Actual_GI_Kg: g.actualGiKg,
+          Effective_Consumed_Kg: g.effectiveConsumedKg,
+          Variance_Kg: g.varianceKg,
+          Variance_Pct: `${g.variancePct}%`,
+          WMS_Lot: '-',
+          Original_Lot: '-',
+          Jenis_Dokumen: '-',
+          No_AJU: '-',
+          No_Bukti_Penerimaan: '-',
+          FIFO_Allocated_Kg: 0,
+          Unallocated_Kg: g.unallocatedKg,
+          Status: g.status,
+        });
+      } else {
+        for (const a of g.allocations) {
+          giSheetRows.push({
+            Posting_Date: g.postingDate,
+            Prod_Order: g.prodOrder,
+            SAP_GR_Doc: g.sapGrDoc ?? '-',
+            SAP_GI_Doc: g.sapGiDoc ?? '-',
+            FG_Code: g.fgCode,
+            FG_Name: g.fgName,
+            FG_Output: g.fgQty > 0 ? `${g.fgQty} ${g.fgUom}` : '-',
+            Usage_Source: g.sourceType,
+            NTM_Code: g.ntmCode,
+            NTM_Name: g.ntmName,
+            BOM_Ratio_Per_Base: g.bomQtyPerBase > 0 ? `${g.bomQtyPerBase} / ${g.bomBaseQty} ${g.bomBaseUom}` : '-',
+            BOM_Std_Kg: g.bomStdKg,
+            Actual_GI_Kg: g.actualGiKg,
+            Effective_Consumed_Kg: g.effectiveConsumedKg,
+            Variance_Kg: g.varianceKg,
+            Variance_Pct: `${g.variancePct}%`,
+            WMS_Lot: a.wmsLot,
+            Original_Lot: a.originalLot,
+            Jenis_Dokumen: a.customsDocType ?? '-',
+            No_AJU: a.ajuNo || '-',
+            No_Bukti_Penerimaan: a.matDoc101 ?? '-',
+            FIFO_Allocated_Kg: a.allocatedSourceKg,
+            Unallocated_Kg: g.unallocatedKg,
+            Status: g.status,
+          });
+        }
+      }
+    }
+
+    const lotSheetRows = summary.lotLedger.map(
+      ({ lot, giConsumedKg, wasteAttributedKg, remainingKg }) => ({
+        WMS_Lot: lot.wmsLot,
+        Original_Lot: lot.originalLot,
+        Jenis_Dokumen: lot.customsDocType ?? '-',
+        Nomor_AJU: lot.ajuNo || '-',
+        Nomor_Pendaftaran: lot.regNo ?? '-',
+        Tanggal_Pendaftaran: lot.regDate ?? '-',
+        No_Bukti_Penerimaan: lot.matDoc101 ?? '-',
+        Tanggal_Penerimaan: lot.receivedDate,
+        PO_No: lot.poNo ?? '-',
+        BL_No: lot.blNo ?? '-',
+        NTM_Code: lot.ntmCode,
+        NTM_Name: lot.ntmName,
+        Received_Qty: lot.receivedQty,
+        Received_UoM: lot.receivedUom,
+        Kg_Per_Unit: lot.kgPerUnit,
+        Received_Kg: lot.receivedKg,
+        GI_Prod_Consumed_Kg: giConsumedKg,
+        Waste_Attributed_Kg: wasteAttributedKg,
+        FIFO_Remaining_Kg: remainingKg,
+        Status: lot.status,
+      })
+    );
 
     const ruleSheetRows = ntmConversionRules.map((r) => ({
       Waste_Code: r.wasteCode,
@@ -580,11 +1181,14 @@ export function SecondaryNtmTraceabilityPanel() {
       Process_Name: r.processName,
     }));
 
+    const summarySheetRows = buildNtmAuditSummarySheet(summary);
     const wb = XLSX.utils.book_new();
     const safeSheet = (rows: Record<string, string | number>[]) =>
       XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ Info: '-' }]);
+    XLSX.utils.book_append_sheet(wb, safeSheet(summarySheetRows), 'Summary_Mass_Balance');
     XLSX.utils.book_append_sheet(wb, safeSheet(traceSheetRows), 'NTM_Traceability_AJU');
-    XLSX.utils.book_append_sheet(wb, safeSheet(lotSheetRows), 'NTM_WMS_Orig_AJU_Lots');
+    XLSX.utils.book_append_sheet(wb, safeSheet(giSheetRows), 'NTM_Pemakaian_GI_BOM_FIFO');
+    XLSX.utils.book_append_sheet(wb, safeSheet(lotSheetRows), 'NTM_IT_Inv_GR_Lots_FIFO');
     XLSX.utils.book_append_sheet(wb, safeSheet(ruleSheetRows), 'NTM_Conversion_Rules');
     XLSX.writeFile(wb, 'ntm_bonded_zone_audit_pack.xlsx');
   };
@@ -830,6 +1434,95 @@ export function SecondaryNtmTraceabilityPanel() {
             {t.traceability.ntmKpiUntracedDesc}
           </p>
         </article>
+      </section>
+
+      {/* Bonded-Zone Mass-Balance Reconciliation Bar */}
+      <section className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-headline text-headline-md text-light-on-surface">
+              {t.traceability.ntmMbTitle}
+            </h3>
+            <p className="font-body text-body-md text-light-on-surface-variant">
+              {t.traceability.ntmMbFormula}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 font-mono text-label-sm tabular-nums">
+            <span className="text-light-on-surface-variant">
+              {t.traceability.ntmMbBomVariance}:{' '}
+              <strong
+                className={
+                  Math.abs(massBalanceStats.bomVariancePct) > 5
+                    ? 'text-warning'
+                    : 'text-success'
+                }
+              >
+                {massBalanceStats.bomVarianceKg >= 0 ? '+' : ''}
+                {massBalanceStats.bomVarianceKg.toLocaleString('id-ID')} kg (
+                {massBalanceStats.bomVariancePct >= 0 ? '+' : ''}
+                {massBalanceStats.bomVariancePct}%)
+              </strong>
+            </span>
+          </div>
+        </div>
+
+        {/* Visual Mass Conservation Bar */}
+        <div className="flex flex-col gap-2">
+          <div className="h-2.5 w-full rounded-full overflow-hidden bg-light-surface-container-high flex">
+            <div
+              className="h-full bg-light-primary transition-all duration-300"
+              style={{ width: `${Math.min(100, massBalanceStats.giPct)}%` }}
+              title={`${t.traceability.ntmMbGiConsumed}: ${massBalanceStats.giPct}%`}
+            />
+            <div
+              className="h-full bg-warning transition-all duration-300"
+              style={{ width: `${Math.min(100, massBalanceStats.directPct)}%` }}
+              title={`${t.traceability.ntmMbDirectWaste}: ${massBalanceStats.directPct}%`}
+            />
+            <div
+              className="h-full bg-success transition-all duration-300"
+              style={{ width: `${Math.min(100, massBalanceStats.remainPct)}%` }}
+              title={`${t.traceability.ntmMbRemaining}: ${massBalanceStats.remainPct}%`}
+            />
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-gutter-sm pt-1">
+            <div className="flex flex-col">
+              <span className="font-label text-label-sm text-light-on-surface-variant">
+                {t.traceability.ntmMbReceived}
+              </span>
+              <span className="font-mono text-title-md font-semibold text-light-on-surface tabular-nums">
+                {massBalanceStats.received.toLocaleString('id-ID')} kg
+              </span>
+            </div>
+            <div className="flex flex-col">
+              <span className="font-label text-label-sm text-light-on-surface-variant inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-light-primary inline-block" aria-hidden="true" />
+                <span>{t.traceability.ntmMbGiConsumed}</span>
+              </span>
+              <span className="font-mono text-title-md font-semibold text-light-primary tabular-nums">
+                {massBalanceStats.giConsumed.toLocaleString('id-ID')} kg ({massBalanceStats.giPct}%)
+              </span>
+            </div>
+            <div className="flex flex-col">
+              <span className="font-label text-label-sm text-light-on-surface-variant inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-warning inline-block" aria-hidden="true" />
+                <span>{t.traceability.ntmMbDirectWaste}</span>
+              </span>
+              <span className="font-mono text-title-md font-semibold text-warning tabular-nums">
+                {massBalanceStats.directWaste.toLocaleString('id-ID')} kg ({massBalanceStats.directPct}%)
+              </span>
+            </div>
+            <div className="flex flex-col">
+              <span className="font-label text-label-sm text-light-on-surface-variant inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-success inline-block" aria-hidden="true" />
+                <span>{t.traceability.ntmMbRemaining}</span>
+              </span>
+              <span className="font-mono text-title-md font-semibold text-success tabular-nums">
+                {massBalanceStats.remaining.toLocaleString('id-ID')} kg ({massBalanceStats.remainPct}%)
+              </span>
+            </div>
+          </div>
+        </div>
       </section>
 
       {/* Interactive Calculator & Excel Uploads */}
@@ -1112,17 +1805,17 @@ export function SecondaryNtmTraceabilityPanel() {
           </div>
         </article>
 
-        {/* Upload Centers for WMS Lot + Original Lot, No. AJU Mapping, and NTM Waste */}
+        {/* Upload Pipeline Checklist (Step 1 -> 5) */}
         <article className="lg:col-span-7 rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
           <div className="flex flex-col gap-0.5">
             <div className="flex items-center gap-2">
               <Link2 className="w-5 h-5 text-light-primary shrink-0" aria-hidden="true" />
               <h3 className="font-headline text-headline-md text-light-on-surface">
-                {t.traceability.ntmUploadTitle}
+                {t.traceability.ntmChainTitle}
               </h3>
             </div>
             <p className="font-body text-body-md text-light-on-surface-variant">
-              {t.traceability.ntmUploadSubtitle}
+              {t.traceability.ntmChainSubtitle}
             </p>
           </div>
 
@@ -1149,6 +1842,39 @@ export function SecondaryNtmTraceabilityPanel() {
             }}
           />
           <input
+            ref={sapGrGiFileRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void handleUploadSapGrGiWorkbook(f, 'AUTO');
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={sapGrOnlyFileRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void handleUploadSapGrGiWorkbook(f, 'GR_ONLY');
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={sapGiOnlyFileRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void handleUploadSapGrGiWorkbook(f, 'GI_ONLY');
+              e.target.value = '';
+            }}
+          />
+          <input
             ref={wasteFileRef}
             type="file"
             accept=".xlsx,.xls,.csv"
@@ -1171,31 +1897,43 @@ export function SecondaryNtmTraceabilityPanel() {
             }}
           />
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">
-            {/* Card 1: WMS Lot & Original Lot */}
-            <div className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low p-3 flex flex-col justify-between gap-2">
-              <div>
-                <div className="font-label text-label-lg text-light-on-surface">
-                  {t.traceability.ntmBtnUploadLots}
+          {/* Clean Numbered Pipeline Rows (Single-elevation surface, no nested card borders) */}
+          <div className="divide-y divide-light-outline-variant rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low/50">
+            {/* Step 1: Purchase GR NTM (IT Inventory Send) */}
+            <div className="p-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-[220px] flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-label text-label-lg text-light-on-surface">
+                    {t.traceability.ntmBtnUploadLots}
+                  </span>
+                  <span
+                    className={`font-mono text-label-sm tabular-nums ${
+                      ntmLotMappings.length > 0 ? 'text-success' : 'text-warning'
+                    }`}
+                  >
+                    {ntmLotMappings.length > 0
+                      ? `${t.traceability.ntmStepReady} · ${ntmLotMappings.length} lots · ${summary.totalPurchaseReceivedKg.toLocaleString('id-ID')} kg`
+                      : t.traceability.ntmStepPending}
+                  </span>
                 </div>
                 <div className="font-body text-label-sm text-light-on-surface-variant">
-                  WMS_Lot · Original_Lot · NTM_Code · Qty/UoM · GR Doc
+                  Dokumen BC, No. AJU, Bukti Penerimaan, Kode &amp; Netto (kg), WMS Lot &amp; Original Lot
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={downloadNtmWmsOriginalTemplate}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary"
+                  onClick={downloadNtmItInventoryGrTemplate}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary whitespace-nowrap"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{t.traceability.ntmTemplateShort}</span>
+                  <span>{t.traceability.ntmItInvTplShort}</span>
                 </button>
                 {!isViewer && (
                   <button
                     type="button"
                     onClick={() => lotFileRef.current?.click()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap"
                   >
                     <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{t.traceability.uploadExcelBtn}</span>
@@ -1204,21 +1942,34 @@ export function SecondaryNtmTraceabilityPanel() {
               </div>
             </div>
 
-            {/* Card 2: Mapping No. AJU */}
-            <div className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low p-3 flex flex-col justify-between gap-2">
-              <div>
-                <div className="font-label text-label-lg text-light-on-surface">
-                  {t.traceability.ntmBtnUploadAju}
+            {/* Step 2: Mapping No. AJU / Customs */}
+            <div className="p-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-[220px] flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-label text-label-lg text-light-on-surface">
+                    {t.traceability.ntmBtnUploadAju}
+                  </span>
+                  <span
+                    className={`font-mono text-label-sm tabular-nums ${
+                      summary.missingAjuCount === 0 && ntmLotMappings.length > 0
+                        ? 'text-success'
+                        : 'text-warning'
+                    }`}
+                  >
+                    {summary.missingAjuCount === 0 && ntmLotMappings.length > 0
+                      ? `${t.traceability.ntmStepReady} · ${summary.totalMappedLots}/${ntmLotMappings.length} AJU`
+                      : t.traceability.ntmStepMissingAju(summary.missingAjuCount)}
+                  </span>
                 </div>
                 <div className="font-body text-label-sm text-light-on-surface-variant">
-                  Original_Lot / WMS_Lot → No_AJU · PO_No · BL_No
+                  Kaitkan Original Lot / WMS Lot dengan Jenis Dokumen, Nomor AJU, Nopen &amp; PO
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={downloadNtmAjuLookupTemplate}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary whitespace-nowrap"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>{t.traceability.ntmTemplateShort}</span>
@@ -1227,7 +1978,7 @@ export function SecondaryNtmTraceabilityPanel() {
                   <button
                     type="button"
                     onClick={() => ajuFileRef.current?.click()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-secondary text-light-on-primary font-label text-label-sm hover:opacity-90"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-secondary text-light-on-primary font-label text-label-sm hover:opacity-90 whitespace-nowrap"
                   >
                     <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{t.traceability.mapAjuBtn}</span>
@@ -1236,21 +1987,98 @@ export function SecondaryNtmTraceabilityPanel() {
               </div>
             </div>
 
-            {/* Card 3: Upload Waste (KG) */}
-            <div className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low p-3 flex flex-col justify-between gap-2">
-              <div>
-                <div className="font-label text-label-lg text-light-on-surface">
-                  {t.traceability.ntmBtnUploadWaste}
+            {/* Step 3: SAP Production GR & GI (BOM Ratio FIFO) */}
+            <div className="p-3 bg-light-primary/5 flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-[220px] flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-label text-label-lg text-light-on-surface">
+                      {t.traceability.ntmBtnUploadSapGrGi}
+                    </span>
+                    <span className="font-mono text-label-sm text-light-primary tabular-nums">
+                      {ntmProdGrRecords.length} GR · {ntmProdGiRecords.length} GI ·{' '}
+                      {summary.totalGiConsumedKg.toLocaleString('id-ID')} kg FIFO
+                    </span>
+                  </div>
+                  <div className="font-body text-label-sm text-light-on-surface-variant">
+                    Output Finish Product (GR) + Pemakaian Aktual NTM (GI) &amp; Rasio BOM untuk deplesi FIFO
+                  </div>
+                </div>
+              </div>
+              {!sapEnabled && (
+                <div className="font-body text-label-sm text-warning">
+                  {t.messages.interfaceSapDisabled}
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={downloadSapSecondaryGrGiTemplate}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t.traceability.ntmTemplateShort}</span>
+                </button>
+                {!isViewer && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!sapEnabled}
+                      onClick={() => sapGrGiFileRef.current?.click()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{t.traceability.ntmSapBothBtn}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!sapEnabled}
+                      onClick={() => sapGrOnlyFileRef.current?.click()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{t.traceability.ntmSapGrBtn}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!sapEnabled}
+                      onClick={() => sapGiOnlyFileRef.current?.click()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{t.traceability.ntmSapGiBtn}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Step 4: Upload Waste (KG) */}
+            <div className="p-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-[220px] flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-label text-label-lg text-light-on-surface">
+                    {t.traceability.ntmBtnUploadWaste}
+                  </span>
+                  <span
+                    className={`font-mono text-label-sm tabular-nums ${
+                      ntmWasteRecords.length > 0 ? 'text-success' : 'text-warning'
+                    }`}
+                  >
+                    {ntmWasteRecords.length > 0
+                      ? `${ntmWasteRecords.length} baris · ${summary.totalWasteKg.toLocaleString('id-ID')} kg`
+                      : t.traceability.ntmStepPending}
+                  </span>
                 </div>
                 <div className="font-body text-label-sm text-light-on-surface-variant">
-                  Waste_Doc_No · Work_Order_Issue · FG_Code · Waste_Kg · WMS/Orig Lot
+                  Dokumen Waste, Work Order, Finish Product &amp; Berat Waste Aktual (kg)
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={downloadNtmWasteConversionTemplate}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary whitespace-nowrap"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>{t.traceability.ntmTemplateShort}</span>
@@ -1259,7 +2087,7 @@ export function SecondaryNtmTraceabilityPanel() {
                   <button
                     type="button"
                     onClick={() => wasteFileRef.current?.click()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap"
                   >
                     <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{t.traceability.uploadWasteBtn}</span>
@@ -1268,14 +2096,19 @@ export function SecondaryNtmTraceabilityPanel() {
               </div>
             </div>
 
-            {/* Card 4: Conversion Rules & Quick Reset */}
-            <div className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low p-3 flex flex-col justify-between gap-2">
-              <div>
-                <div className="font-label text-label-lg text-light-on-surface">
-                  {t.traceability.ntmBtnUploadRules}
+            {/* Step 5: Conversion Rules & Quick Reset */}
+            <div className="p-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-[220px] flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-label text-label-lg text-light-on-surface">
+                    {t.traceability.ntmBtnUploadRules}
+                  </span>
+                  <span className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
+                    {ntmConversionRules.length} aturan konversi
+                  </span>
                 </div>
                 <div className="font-body text-label-sm text-light-on-surface-variant">
-                  Waste_Code (KG) → Material Asal · UoM · Conversion_Factor
+                  Mapping Kode Waste (kg) → Material Asal, Satuan &amp; Faktor Konversi
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1285,7 +2118,7 @@ export function SecondaryNtmTraceabilityPanel() {
                       <button
                         type="button"
                         onClick={() => ruleFileRef.current?.click()}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary whitespace-nowrap"
                       >
                         <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>{t.traceability.uploadConvBtn}</span>
@@ -1295,6 +2128,7 @@ export function SecondaryNtmTraceabilityPanel() {
                       type="button"
                       onClick={() => {
                         resetDefaultNtmLots();
+                        resetDefaultNtmProdGrGi();
                         if (isSupervisorSecondary) {
                           resetDefaultNtmConversionRules();
                         }
@@ -1302,7 +2136,7 @@ export function SecondaryNtmTraceabilityPanel() {
                         setConfirmClearNtm(false);
                         setFeedback({ ok: true, text: t.traceability.sampleLoaded });
                       }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary whitespace-nowrap"
                     >
                       <FlaskConical className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>1-Cycle</span>
@@ -1316,18 +2150,19 @@ export function SecondaryNtmTraceabilityPanel() {
                           type="button"
                           onClick={() => {
                             clearNtmWasteRecords();
+                            clearNtmProdGrGi();
                             clearNtmLots();
                             setConfirmClearNtm(false);
                             setFeedback({ ok: true, text: t.traceability.ntmCleared });
                           }}
-                          className="px-2 py-0.5 rounded-DEFAULT bg-light-error text-light-on-primary font-label text-label-sm"
+                          className="px-2 py-0.5 rounded-DEFAULT bg-light-error text-light-on-primary font-label text-label-sm whitespace-nowrap"
                         >
                           {t.common.confirmClear}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmClearNtm(false)}
-                          className="px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface"
+                          className="px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface whitespace-nowrap"
                         >
                           {t.common.cancel}
                         </button>
@@ -1336,7 +2171,7 @@ export function SecondaryNtmTraceabilityPanel() {
                       <button
                         type="button"
                         onClick={() => setConfirmClearNtm(true)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm hover:opacity-90"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm hover:opacity-90 whitespace-nowrap"
                       >
                         <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>{t.traceability.clearData}</span>
@@ -1385,6 +2220,17 @@ export function SecondaryNtmTraceabilityPanel() {
             </button>
             <button
               type="button"
+              onClick={() => setSubTab('gi_fifo')}
+              className={`px-3.5 py-1.5 rounded-DEFAULT font-label text-label-lg transition-colors duration-state-change ${
+                subTab === 'gi_fifo'
+                  ? 'bg-light-primary text-light-on-primary'
+                  : 'bg-light-surface-container-low text-light-on-surface-variant hover:text-light-on-surface'
+              }`}
+            >
+              {t.traceability.ntmTabGiFifo} ({summary.giTraceRows.length})
+            </button>
+            <button
+              type="button"
               onClick={() => setSubTab('lots')}
               className={`px-3.5 py-1.5 rounded-DEFAULT font-label text-label-lg transition-colors duration-state-change ${
                 subTab === 'lots'
@@ -1397,7 +2243,7 @@ export function SecondaryNtmTraceabilityPanel() {
             <button
               type="button"
               onClick={() => setSubTab('rules')}
-              className={`px-3.5 py-1.5 rounded-DEFAULT font-label text-label-lg transition-colors duration-state-change ${
+              className={`px-3.5 py-1.5 rounded-DEFAULT font-label text-label-lg whitespace-nowrap shrink-0 transition-colors duration-state-change ${
                 subTab === 'rules'
                   ? 'bg-light-primary text-light-on-primary'
                   : 'bg-light-surface-container-low text-light-on-surface-variant hover:text-light-on-surface'
@@ -1405,10 +2251,21 @@ export function SecondaryNtmTraceabilityPanel() {
             >
               {t.traceability.ntmTabRules} ({ntmConversionRules.length})
             </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('bom_master')}
+              className={`px-3.5 py-1.5 rounded-DEFAULT font-label text-label-lg whitespace-nowrap shrink-0 transition-colors duration-state-change ${
+                subTab === 'bom_master'
+                  ? 'bg-light-primary text-light-on-primary'
+                  : 'bg-light-surface-container-low text-light-on-surface-variant hover:text-light-on-surface'
+              }`}
+            >
+              {t.traceability.ntmTabBomMaster} ({SAP_FINISH_GOOD_BOMS.length}+{SAP_FILTER_INHOUSE_BOMS.length})
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {subTab === 'trace' && (
+            {(subTab === 'trace' || subTab === 'gi_fifo') && (
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value as TraceStatusFilter)}
@@ -1549,11 +2406,35 @@ export function SecondaryNtmTraceabilityPanel() {
                           ({row.convertedSourceUnits.toLocaleString('id-ID')} {row.sourceUom})
                         </div>
                         <div className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
-                          {row.kgPerSourceUnit} kg/{row.sourceUom}
+                          {row.kgPerSourceUnit} kg/{row.sourceUom} · BOM Share: {row.bomSharePct}%
                         </div>
                       </td>
 
                       <td className="px-3 py-2.5">
+                        <div className="mb-1 flex flex-wrap items-center gap-1.5 font-mono text-label-sm">
+                          <span className="font-label text-label-sm text-light-primary font-semibold">
+                            {row.traceChannel === 'PROD_GI_FIFO'
+                              ? t.traceability.ntmBadgeProdGiFifo
+                              : row.traceChannel === 'DIRECT_LOT_REF'
+                              ? t.traceability.ntmBadgeDirectLot
+                              : t.traceability.ntmBadgePurchaseFifo}
+                          </span>
+                          {row.linkedSapGiDoc && (
+                            <span className="text-light-on-surface-variant">
+                              · GI {row.linkedSapGiDoc}
+                            </span>
+                          )}
+                          {row.linkedProdOrder && (
+                            <button
+                              type="button"
+                              onClick={() => setInspectorQuery(row.linkedProdOrder ?? null)}
+                              className="text-light-primary hover:underline inline-flex items-center gap-0.5"
+                            >
+                              <Search className="w-3 h-3" aria-hidden="true" />
+                              <span>{t.traceability.inspectChainBtn}</span>
+                            </button>
+                          )}
+                        </div>
                         {row.allocations.length === 0 ? (
                           <span className="font-body text-label-sm text-light-on-surface-variant">
                             {t.traceability.unlinkedDoc}
@@ -1562,35 +2443,34 @@ export function SecondaryNtmTraceabilityPanel() {
                               : ''}
                           </span>
                         ) : (
-                          <div className="flex flex-col gap-1.5">
-                            {row.allocations.map((a, idx) => (
+                          <div className="divide-y divide-light-outline-variant/60">
+                            {row.allocations.map((a) => (
                               <div
-                                key={`${row.rowKey}-${a.lotId}-${idx}`}
-                                className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low px-2.5 py-1.5 font-mono text-label-sm"
+                                key={`${row.rowKey}-${a.lotId}`}
+                                className="py-1 first:pt-0 last:pb-0 font-mono text-label-sm"
                               >
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="text-light-primary font-semibold">
-                                    WMS: {a.wmsLot} → Orig: {a.originalLot}
-                                  </span>
-                                  <span className="tabular-nums text-light-on-surface">
-                                    {a.allocatedSourceKg.toLocaleString('id-ID')} kg (
-                                    {a.allocatedSourceUnits.toLocaleString('id-ID')} {a.sourceUom})
+                                <div className="flex items-center justify-between gap-3">
+                                  <button
+                                    type="button"
+                                    onClick={() => setInspectorQuery(a.wmsLot || a.ajuNo)}
+                                    className="text-left text-light-primary font-semibold hover:underline"
+                                  >
+                                    {a.wmsLot} · Orig {a.originalLot}
+                                  </button>
+                                  <span className="tabular-nums text-light-on-surface whitespace-nowrap shrink-0">
+                                    {a.allocatedSourceKg.toLocaleString('id-ID')} kg ({a.allocatedSourceUnits.toLocaleString('id-ID')} {a.sourceUom})
                                   </span>
                                 </div>
                                 <div className="text-light-on-surface-variant">
-                                  AJU:{' '}
-                                  <span
-                                    className={
-                                      a.ajuNo
-                                        ? 'text-success font-semibold'
-                                        : 'text-light-error font-semibold'
-                                    }
-                                  >
-                                    {a.ajuNo || t.traceability.missingAjuLabel}
-                                  </span>
-                                  {a.poNo ? ` · PO: ${a.poNo}` : ''}
-                                  {a.matDoc101 ? ` · GR: ${a.matDoc101}` : ''}
-                                  {a.supplierName ? ` · ${a.supplierName}` : ''}
+                                  {[
+                                    a.customsDocType,
+                                    `AJU ${a.ajuNo || t.traceability.missingAjuLabel}`,
+                                    a.poNo ? `PO ${a.poNo}` : '',
+                                    a.matDoc101 ? `LPB ${a.matDoc101}` : '',
+                                    a.supplierName,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
                                 </div>
                               </div>
                             ))}
@@ -1625,7 +2505,191 @@ export function SecondaryNtmTraceabilityPanel() {
           </div>
         )}
 
-        {/* Tab 2: WMS Lot <-> Original Lot <-> No. AJU Ledger with Inline Mapping */}
+        {/* Tab 2: SAP Production GR/GI & BOM Ratio FIFO Traceability */}
+        {subTab === 'gi_fifo' && (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left">
+              <thead>
+                <tr className="bg-light-surface-container-low border-y border-light-outline-variant">
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                    {t.traceability.ntmColGiOrderFg}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                    {t.traceability.ntmColGiMaterial}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                    {t.traceability.ntmColGiBomStd}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                    {t.traceability.ntmColGiActualFifo}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                    {t.traceability.ntmColLotAju}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
+                    {t.traceability.colStatus}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                {filteredGiRows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="px-3 py-8 text-center text-light-on-surface-variant"
+                    >
+                      {t.traceability.ntmEmptyGiFifo}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredGiRows.map((row) => (
+                    <tr
+                      key={row.rowKey}
+                      className="hover:bg-light-surface-container-low transition-colors duration-state-change align-top"
+                    >
+                      <td className="px-3 py-2.5">
+                        <div className="font-mono text-mono-sm text-light-on-surface tabular-nums">
+                          {row.postingDate} · WO {row.prodOrder}
+                        </div>
+                        <div className="font-label text-label-lg text-light-on-surface">
+                          {row.fgName}
+                        </div>
+                        <div className="font-mono text-label-sm text-light-primary tabular-nums">
+                          {row.fgCode}
+                          {row.fgQty > 0
+                            ? ` · Output: ${row.fgQty.toLocaleString('id-ID')} ${row.fgUom}`
+                            : ''}
+                          {row.sapGrDoc ? ` · GR: ${row.sapGrDoc}` : ''}
+                        </div>
+                      </td>
+
+                      <td className="px-3 py-2.5">
+                        <div className="font-label text-label-lg text-light-on-surface">
+                          {row.ntmName}
+                        </div>
+                        <div className="font-mono text-label-sm text-light-primary">
+                          {row.ntmCode}
+                          {row.sapGiDoc ? ` · GI: ${row.sapGiDoc}` : ''}
+                        </div>
+                        <span
+                          className={`mt-1 inline-flex px-1.5 py-0.5 rounded-DEFAULT font-mono text-label-sm ${
+                            row.sourceType === 'SAP_GI'
+                              ? 'bg-success-container text-on-success-container'
+                              : 'bg-warning-container text-on-warning-container'
+                          }`}
+                        >
+                          {row.sourceType === 'SAP_GI'
+                            ? t.traceability.ntmSourceSapGi
+                            : t.traceability.ntmSourceBomAuto}
+                        </span>
+                      </td>
+
+                      <td className="px-3 py-2.5 text-right font-mono text-mono-sm tabular-nums whitespace-nowrap">
+                        <div className="font-semibold text-light-on-surface">
+                          {row.bomStdKg.toLocaleString('id-ID')} kg
+                        </div>
+                        <div className="text-label-sm text-light-on-surface-variant">
+                          {row.bomStdQty.toLocaleString('id-ID')} {row.effectiveUom}
+                        </div>
+                        {row.bomQtyPerBase > 0 && (
+                          <div className="text-label-sm text-light-on-surface-variant">
+                            Ratio {row.bomQtyPerBase}/{row.bomBaseQty} {row.bomBaseUom}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="px-3 py-2.5 text-right font-mono text-mono-sm tabular-nums whitespace-nowrap">
+                        <div className="font-semibold text-light-primary">
+                          {row.effectiveConsumedKg.toLocaleString('id-ID')} kg
+                        </div>
+                        <div className="text-label-sm text-light-on-surface-variant">
+                          {(row.sourceType === 'SAP_GI'
+                            ? row.actualGiQty
+                            : row.bomStdQty
+                          ).toLocaleString('id-ID')}{' '}
+                          {row.effectiveUom}
+                        </div>
+                        {row.varianceKg !== 0 && (
+                          <div
+                            className={`text-label-sm font-semibold ${
+                              row.varianceKg > 0 ? 'text-warning' : 'text-success'
+                            }`}
+                          >
+                            Var: {row.varianceKg > 0 ? '+' : ''}
+                            {row.varianceKg.toLocaleString('id-ID')} kg ({row.variancePct > 0 ? '+' : ''}
+                            {row.variancePct}%)
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="px-3 py-2.5">
+                        {row.allocations.length === 0 ? (
+                          <span className="font-body text-label-sm text-light-on-surface-variant">
+                            {t.traceability.unlinkedDoc}
+                          </span>
+                        ) : (
+                          <div className="divide-y divide-light-outline-variant/60">
+                            {row.allocations.map((a) => (
+                              <div
+                                key={`${row.rowKey}-${a.lotId}`}
+                                className="py-1 first:pt-0 last:pb-0 font-mono text-label-sm"
+                              >
+                                <div className="flex items-center justify-between gap-3">
+                                  <button
+                                    type="button"
+                                    onClick={() => setInspectorQuery(a.wmsLot || a.ajuNo)}
+                                    className="text-left text-light-primary font-semibold hover:underline"
+                                  >
+                                    {a.wmsLot} · Orig {a.originalLot}
+                                  </button>
+                                  <span className="tabular-nums text-light-on-surface whitespace-nowrap shrink-0">
+                                    {a.allocatedSourceKg.toLocaleString('id-ID')} kg ({a.allocatedSourceUnits.toLocaleString('id-ID')} {a.sourceUom})
+                                  </span>
+                                </div>
+                                <div className="text-light-on-surface-variant">
+                                  {[
+                                    a.customsDocType,
+                                    `AJU ${a.ajuNo || t.traceability.missingAjuLabel}`,
+                                    a.regNo ? `Nopen ${a.regNo}` : '',
+                                    a.matDoc101 ? `LPB ${a.matDoc101}` : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        {row.status === 'TRACED' ? (
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT bg-success-container text-on-success-container font-label text-label-sm">
+                            {t.traceability.statusTraced}
+                          </span>
+                        ) : row.status === 'MISSING_AJU' ? (
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT bg-warning-container text-on-warning-container font-label text-label-sm">
+                            {t.traceability.missingAjuLabel}
+                          </span>
+                        ) : row.status === 'PARTIAL' ? (
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT bg-warning-container text-on-warning-container font-label text-label-sm">
+                            {t.traceability.statusPartial}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm">
+                            {t.traceability.statusUntraced}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* Tab 3: Purchase GR Lots (IT Inventory Send <-> FIFO <-> AJU) */}
         {subTab === 'lots' && (
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left">
@@ -1644,7 +2708,10 @@ export function SecondaryNtmTraceabilityPanel() {
                     {t.traceability.colInitialQty}
                   </th>
                   <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
-                    {t.traceability.colWasteAllocated}
+                    {t.traceability.ntmColGiConsumed}
+                  </th>
+                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                    {t.traceability.ntmColWasteLinked}
                   </th>
                   <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
                     {t.traceability.colRemainingQty}
@@ -1658,30 +2725,45 @@ export function SecondaryNtmTraceabilityPanel() {
                 {filteredLots.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={7}
+                      colSpan={8}
                       className="px-3 py-8 text-center text-light-on-surface-variant"
                     >
                       -
                     </td>
                   </tr>
                 ) : (
-                  filteredLots.map(({ lot, consumedKg, remainingKg }) => {
+                  filteredLots.map(({ lot, giConsumedKg, wasteAttributedKg, remainingKg }, idx) => {
                     const isEditing = editingLotId === lot.id;
+                    const ageDays = calcNtmDaysAge(lot.receivedDate, ntmRefDate);
+                    const totalRec = lot.receivedKg > 0 ? lot.receivedKg : 1;
+                    const usedPct = Math.min(
+                      100,
+                      Math.round(((lot.receivedKg - remainingKg) / totalRec) * 100)
+                    );
                     return (
                       <tr
                         key={lot.id}
                         className="hover:bg-light-surface-container-low transition-colors duration-state-change align-top"
                       >
                         <td className="px-3 py-2.5 font-mono text-mono-sm">
-                          <div className="font-semibold text-light-primary">
-                            WMS: {lot.wmsLot}
+                          <div className="flex items-center gap-2">
+                            <span className="text-label-sm text-light-on-surface-variant tabular-nums">
+                              FIFO-{String(idx + 1).padStart(2, '0')}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setInspectorQuery(lot.wmsLot || lot.ajuNo)}
+                              className="font-semibold text-light-primary hover:underline text-left"
+                            >
+                              {lot.wmsLot}
+                            </button>
                           </div>
                           <div className="text-light-on-surface">
                             Orig: {lot.originalLot}
                           </div>
-                          <div className="text-label-sm text-light-on-surface-variant">
-                            {lot.receivedDate}
-                            {lot.matDoc101 ? ` · GR: ${lot.matDoc101}` : ''}
+                          <div className="text-label-sm text-light-on-surface-variant tabular-nums">
+                            {lot.receivedDate} · {t.traceability.lotAgeDays(ageDays)}
+                            {lot.matDoc101 ? ` · LPB ${lot.matDoc101}` : ''}
                           </div>
                         </td>
 
@@ -1746,20 +2828,33 @@ export function SecondaryNtmTraceabilityPanel() {
                           ) : (
                             <div className="flex flex-col gap-1">
                               <div className="font-mono text-mono-sm">
-                                AJU:{' '}
-                                <span
+                                {lot.customsDocType ? (
+                                  <span className="mr-1.5 font-semibold text-light-primary text-label-sm">
+                                    {lot.customsDocType} ·
+                                  </span>
+                                ) : null}
+                                AJU{' '}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    lot.ajuNo && setInspectorQuery(lot.ajuNo)
+                                  }
                                   className={
                                     lot.ajuNo
-                                      ? 'font-semibold text-success'
+                                      ? 'font-semibold text-success hover:underline'
                                       : 'font-semibold text-light-error'
                                   }
                                 >
                                   {lot.ajuNo || t.traceability.unmappedAjuLabel}
-                                </span>
+                                </button>
                               </div>
-                              {(lot.poNo || lot.blNo) && (
+                              {(lot.regNo || lot.poNo || lot.blNo) && (
                                 <div className="font-mono text-label-sm text-light-on-surface-variant">
-                                  {[lot.poNo ? `PO ${lot.poNo}` : '', lot.blNo ? `BL ${lot.blNo}` : '']
+                                  {[
+                                    lot.regNo ? `Nopen ${lot.regNo}` : '',
+                                    lot.poNo ? `PO ${lot.poNo}` : '',
+                                    lot.blNo ? `BL ${lot.blNo}` : '',
+                                  ]
                                     .filter(Boolean)
                                     .join(' · ')}
                                 </div>
@@ -1788,12 +2883,33 @@ export function SecondaryNtmTraceabilityPanel() {
                           </div>
                         </td>
 
+                        <td className="px-3 py-2.5 text-right font-mono text-mono-sm tabular-nums text-light-primary whitespace-nowrap">
+                          {giConsumedKg.toLocaleString('id-ID')} kg
+                        </td>
+
                         <td className="px-3 py-2.5 text-right font-mono text-mono-sm tabular-nums text-light-secondary whitespace-nowrap">
-                          {consumedKg.toLocaleString('id-ID')} kg
+                          {wasteAttributedKg.toLocaleString('id-ID')} kg
                         </td>
 
                         <td className="px-3 py-2.5 text-right font-mono text-mono-sm tabular-nums whitespace-nowrap">
-                          {remainingKg.toLocaleString('id-ID')} kg
+                          <div className="font-semibold text-light-on-surface">
+                            {remainingKg.toLocaleString('id-ID')} kg
+                          </div>
+                          <div className="mt-1 ml-auto w-24 h-1.5 rounded-full bg-light-surface-container-high overflow-hidden">
+                            <div
+                              className={`h-full ${
+                                usedPct >= 99
+                                  ? 'bg-warning'
+                                  : usedPct > 0
+                                  ? 'bg-light-primary'
+                                  : 'bg-success'
+                              }`}
+                              style={{ width: `${usedPct}%` }}
+                            />
+                          </div>
+                          <div className="text-[11px] text-light-on-surface-variant">
+                            {usedPct}% {t.traceability.lotDepletionLabel}
+                          </div>
                         </td>
 
                         <td className="px-3 py-2.5 whitespace-nowrap">
@@ -1911,7 +3027,757 @@ export function SecondaryNtmTraceabilityPanel() {
             </table>
           </div>
         )}
+
+        {/* Tab 5: Secondary Master BOM 2-Level Explorer (62 Finish Goods + 30 Filter In-house) */}
+        {subTab === 'bom_master' && (
+          <div className="flex flex-col gap-gutter-md">
+            {/* Header & Primary Controls */}
+            <div className="flex flex-wrap items-start justify-between gap-gutter-sm border-b border-light-outline-variant pb-gutter-sm">
+              <div className="flex flex-col gap-0.5 max-w-3xl">
+                <div className="flex items-center gap-2">
+                  <GitBranch className="w-4 h-4 text-light-primary shrink-0" aria-hidden="true" />
+                  <h4 className="font-headline text-title-md text-light-on-surface">
+                    {t.traceability.bomMasterTitle}
+                  </h4>
+                </div>
+                <p className="font-body text-body-md text-light-on-surface-variant">
+                  {t.traceability.bomMasterSubtitle}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {!isViewer && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = syncSapSecondaryBoms();
+                      setFeedback({ ok: res.ok, text: res.message });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-primary hover:border-light-primary whitespace-nowrap shrink-0 transition-colors duration-state-change"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t.traceability.sapSyncMasterBomBtn}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleExportMasterBomWorkbook}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap shrink-0 transition-colors duration-state-change"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t.traceability.bomMasterExportExcelBtn}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Explorer Mode Switch + Selectors + Target Qty */}
+            <div className="flex flex-wrap items-end justify-between gap-gutter-sm bg-light-surface-container-low rounded-DEFAULT border border-light-outline-variant p-3">
+              <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[280px]">
+                <div className="inline-flex rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-lowest p-0.5 gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setBomExplorerMode('fg')}
+                    className={`px-3 py-1.5 rounded-sm font-label text-label-sm whitespace-nowrap shrink-0 transition-colors ${
+                      bomExplorerMode === 'fg'
+                        ? 'bg-light-primary text-light-on-primary'
+                        : 'text-light-on-surface-variant hover:text-light-on-surface'
+                    }`}
+                  >
+                    {t.traceability.bomMasterModeFg}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBomExplorerMode('filter')}
+                    className={`px-3 py-1.5 rounded-sm font-label text-label-sm whitespace-nowrap shrink-0 transition-colors ${
+                      bomExplorerMode === 'filter'
+                        ? 'bg-light-primary text-light-on-primary'
+                        : 'text-light-on-surface-variant hover:text-light-on-surface'
+                    }`}
+                  >
+                    {t.traceability.bomMasterModeFilter}
+                  </button>
+                </div>
+
+                {bomExplorerMode === 'fg' ? (
+                  <label className="flex flex-col gap-0.5 flex-1 min-w-[240px]">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.bomMasterSelectFg} ({filteredMasterFgs.length})
+                    </span>
+                    <select
+                      value={activeMasterFgCode}
+                      onChange={(e) => setSelectedBomFgCode(e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-on-surface focus:border-light-primary focus:outline-none"
+                    >
+                      {filteredMasterFgs.map((fg) => (
+                        <option key={fg.fgCode} value={fg.fgCode}>
+                          {fg.fgCode} — {fg.fgName}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <label className="flex flex-col gap-0.5 flex-1 min-w-[240px]">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.bomMasterSelectFilter} ({filteredMasterFilters.length})
+                    </span>
+                    <select
+                      value={activeMasterFilterCode}
+                      onChange={(e) => setSelectedBomFilterCode(e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-on-surface focus:border-light-primary focus:outline-none"
+                    >
+                      {filteredMasterFilters.map((fl) => (
+                        <option key={fl.filterCode} value={fl.filterCode}>
+                          {fl.filterCode} — {fl.filterName}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-end gap-3">
+                {bomExplorerMode === 'fg' ? (
+                  <div className="flex flex-col gap-0.5">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.bomMasterTargetMcsLabel}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        min={1}
+                        step="any"
+                        value={bomTargetMcs}
+                        onChange={(e) => setBomTargetMcs(e.target.value)}
+                        className="w-24 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-mono-sm text-right tabular-nums focus:border-light-primary focus:outline-none"
+                      />
+                      {['100', '500', '1000'].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setBomTargetMcs(preset)}
+                          className={`px-2 py-1.5 rounded-DEFAULT border font-mono text-label-sm tabular-nums whitespace-nowrap shrink-0 ${
+                            bomTargetMcs === preset
+                              ? 'border-light-primary bg-light-primary/10 text-light-primary'
+                              : 'border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface-variant hover:text-light-on-surface'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-0.5">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.bomMasterTargetKstLabel}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        min={1}
+                        step="any"
+                        value={bomTargetKst}
+                        onChange={(e) => setBomTargetKst(e.target.value)}
+                        className="w-28 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-mono-sm text-right tabular-nums focus:border-light-primary focus:outline-none"
+                      />
+                      {['250', '1000', '5000'].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setBomTargetKst(preset)}
+                          className={`px-2 py-1.5 rounded-DEFAULT border font-mono text-label-sm tabular-nums whitespace-nowrap shrink-0 ${
+                            bomTargetKst === preset
+                              ? 'border-light-primary bg-light-primary/10 text-light-primary'
+                              : 'border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface-variant hover:text-light-on-surface'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-lowest cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={showAlternateBomLines}
+                    onChange={(e) => setShowAlternateBomLines(e.target.checked)}
+                    className="rounded border-light-outline text-light-primary focus:ring-light-primary"
+                  />
+                  <span className="font-label text-label-sm text-light-on-surface whitespace-nowrap">
+                    {t.traceability.bomMasterIncludeAlternates}
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            {/* Finish Good 2-Level View */}
+            {bomExplorerMode === 'fg' && explodedFg && (
+              <div className="flex flex-col gap-gutter-md">
+                {/* Summary Strip (Unboxed clean metrics) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-gutter-sm border border-light-outline-variant rounded-DEFAULT p-3 bg-light-surface-container-lowest">
+                  <div className="flex flex-col gap-0.5">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.bomMasterPrimaryCutRag}
+                    </span>
+                    <span className="font-mono text-title-md font-semibold text-light-primary tabular-nums">
+                      {(explodedFg.cutRagItems.find((c) => !c.isAlternate)?.scaledQty ??
+                        explodedFg.cutRagItems[0]?.scaledQty ??
+                        0
+                      ).toLocaleString('id-ID')}{' '}
+                      kg
+                    </span>
+                    <span className="font-mono text-label-sm text-light-on-surface-variant truncate">
+                      {explodedFg.fg.primaryCutRagCode} · {explodedFg.fg.primaryCutRagName}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col gap-0.5">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.bomMasterFilterReq}
+                    </span>
+                    <span className="font-mono text-title-md font-semibold text-light-on-surface tabular-nums">
+                      {explodedFg.filterRequiredKst.toLocaleString('id-ID')} KST
+                    </span>
+                    <span className="font-mono text-label-sm text-light-on-surface-variant truncate">
+                      {explodedFg.filterInhouseBom ? (
+                        <>
+                          {explodedFg.filterInhouseBom.filterCode} ·{' '}
+                          {explodedFg.fg.primaryFilterCode ===
+                          explodedFg.filterInhouseBom.filterCode
+                            ? t.traceability.bomMasterDirectBadge
+                            : `${t.traceability.bomMasterAliasBadge} (${explodedFg.fg.primaryFilterCode})`}
+                        </>
+                      ) : (
+                        explodedFg.fg.primaryFilterCode || '-'
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col gap-0.5">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.bomMasterLevel1WasteTotal}
+                    </span>
+                    <span className="font-mono text-title-md font-semibold text-light-error tabular-nums">
+                      {Number(
+                        explodedFg.wasteItems
+                          .reduce((acc, w) => acc + Math.abs(w.scaledQty), 0)
+                          .toFixed(2)
+                      ).toLocaleString('id-ID')}{' '}
+                      kg
+                    </span>
+                    <span className="font-mono text-label-sm text-light-on-surface-variant">
+                      {explodedFg.wasteItems.length} item · {explodedFg.targetMcs} Mcs
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col gap-0.5">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.bomMasterLevel2TowTotal}
+                    </span>
+                    <span className="font-mono text-title-md font-semibold text-success tabular-nums">
+                      {Number(
+                        explodedFg.level2FilterMaterials
+                          .filter(
+                            (m) =>
+                              !m.isAlternate &&
+                              (m.matGroupDesc.includes('TOW') ||
+                                m.matGroupDesc.includes('CAPSULE'))
+                          )
+                          .reduce((acc, m) => acc + m.scaledQty, 0)
+                          .toFixed(2)
+                      ).toLocaleString('id-ID')}{' '}
+                      kg
+                    </span>
+                    <span className="font-mono text-label-sm text-light-on-surface-variant">
+                      {explodedFg.filterInhouseBom
+                        ? `${explodedFg.level2FilterMaterials.length} mat · ${explodedFg.level2FilterWastes.length} waste`
+                        : t.traceability.bomMasterNoFilterLink}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Level 1 Table */}
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h5 className="font-label text-label-lg text-light-on-surface flex items-center gap-1.5">
+                      <Layers className="w-4 h-4 text-light-primary" aria-hidden="true" />
+                      <span>
+                        {t.traceability.bomMasterLevel1Title} · {explodedFg.fg.fgCode} (
+                        {explodedFg.targetMcs} Mcs)
+                      </span>
+                    </h5>
+                    <span className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
+                      {explodedFg.cutRagItems.length +
+                        explodedFg.filterItems.length +
+                        explodedFg.ntmItems.length +
+                        explodedFg.wasteItems.length}{' '}
+                      items
+                    </span>
+                  </div>
+                  <div className="max-h-96 overflow-auto border border-light-outline-variant rounded-DEFAULT">
+                    <table className="w-full border-collapse text-left">
+                      <thead className="sticky top-0 bg-light-surface-container-low border-b border-light-outline-variant z-10">
+                        <tr>
+                          <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                            {t.traceability.bomMasterColComp}
+                          </th>
+                          <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                            {t.traceability.bomMasterColFamily}
+                          </th>
+                          <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant text-right">
+                            {t.traceability.bomMasterColBaseQty} (100 Mcs)
+                          </th>
+                          <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant text-right">
+                            {t.traceability.bomMasterColScaledQty} ({explodedFg.targetMcs} Mcs)
+                          </th>
+                          <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                            {t.traceability.bomMasterColRole}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                        {[
+                          ...explodedFg.cutRagItems,
+                          ...explodedFg.filterItems,
+                          ...explodedFg.ntmItems,
+                          ...explodedFg.wasteItems,
+                        ].map((row, idx) => (
+                          <tr
+                            key={`${row.componentCode}-${idx}`}
+                            className={`transition-colors ${
+                              row.isWaste
+                                ? 'bg-light-error-container/15 hover:bg-light-error-container/25'
+                                : row.isAlternate
+                                ? 'text-light-on-surface-variant hover:bg-light-surface-container-low'
+                                : 'hover:bg-light-surface-container-low'
+                            }`}
+                          >
+                            <td className="px-3 py-2">
+                              <div className="font-mono text-label-sm text-light-primary">
+                                {row.componentCode}
+                              </div>
+                              <div className="font-body text-body-md text-light-on-surface">
+                                {row.componentName}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2 font-mono text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                              {row.family || '-'}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-mono-sm tabular-nums text-right whitespace-nowrap">
+                              {row.qtyPer100Mcs.toLocaleString('id-ID')} {row.uom}
+                            </td>
+                            <td
+                              className={`px-3 py-2 font-mono text-mono-sm tabular-nums text-right font-semibold whitespace-nowrap ${
+                                row.isWaste ? 'text-light-error' : 'text-light-on-surface'
+                              }`}
+                            >
+                              {row.scaledQty.toLocaleString('id-ID')} {row.uom}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-label-sm whitespace-nowrap">
+                              {row.isWaste ? (
+                                <span className="text-light-error font-semibold">
+                                  {t.traceability.bomMasterRoleWaste}
+                                </span>
+                              ) : row.isAlternate ? (
+                                <span className="text-warning">
+                                  {t.traceability.bomMasterRoleAlternate}
+                                </span>
+                              ) : (
+                                <span className="text-success font-semibold">
+                                  {t.traceability.bomMasterRolePrimary}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Level 2 In-House Filter Table */}
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h5 className="font-label text-label-lg text-light-on-surface flex items-center gap-1.5">
+                      <GitBranch className="w-4 h-4 text-success" aria-hidden="true" />
+                      <span>
+                        {t.traceability.bomMasterLevel2Title}
+                        {explodedFg.filterInhouseBom
+                          ? ` · ${explodedFg.filterInhouseBom.filterCode} (${explodedFg.filterRequiredKst.toLocaleString('id-ID')} KST)`
+                          : ''}
+                      </span>
+                    </h5>
+                    {explodedFg.filterInhouseBom && (
+                      <span className="font-mono text-label-sm text-light-on-surface-variant">
+                        {explodedFg.filterInhouseBom.filterName}
+                      </span>
+                    )}
+                  </div>
+                  {!explodedFg.filterInhouseBom ? (
+                    <div className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low px-3.5 py-3 font-body text-body-md text-light-on-surface-variant">
+                      {t.traceability.bomMasterNoFilterLink}
+                    </div>
+                  ) : (
+                    <div className="max-h-80 overflow-auto border border-light-outline-variant rounded-DEFAULT">
+                      <table className="w-full border-collapse text-left">
+                        <thead className="sticky top-0 bg-light-surface-container-low border-b border-light-outline-variant z-10">
+                          <tr>
+                            <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                              Item
+                            </th>
+                            <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                              {t.traceability.bomMasterColComp}
+                            </th>
+                            <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                              {t.traceability.bomMasterColFamily}
+                            </th>
+                            <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant text-right">
+                              {t.traceability.bomMasterColBaseQty} (1.000 KST)
+                            </th>
+                            <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant text-right">
+                              {t.traceability.bomMasterColScaledQty} (
+                              {explodedFg.filterRequiredKst.toLocaleString('id-ID')} KST)
+                            </th>
+                            <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                              {t.traceability.bomMasterColRole}
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                          {[
+                            ...explodedFg.level2FilterMaterials,
+                            ...explodedFg.level2FilterWastes,
+                          ].map((row, idx) => (
+                            <tr
+                              key={`${row.itemId}-${row.componentCode}-${idx}`}
+                              className={`transition-colors ${
+                                row.isWaste
+                                  ? 'bg-light-error-container/15 hover:bg-light-error-container/25'
+                                  : row.isAlternate
+                                  ? 'text-light-on-surface-variant hover:bg-light-surface-container-low'
+                                  : 'hover:bg-light-surface-container-low'
+                              }`}
+                            >
+                              <td className="px-3 py-2 font-mono text-label-sm text-light-on-surface-variant tabular-nums whitespace-nowrap">
+                                {row.itemId}
+                              </td>
+                              <td className="px-3 py-2">
+                                <div className="font-mono text-label-sm text-light-primary">
+                                  {row.componentCode}
+                                </div>
+                                <div className="font-body text-body-md text-light-on-surface">
+                                  {row.componentName}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2 font-mono text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                                {row.matGroupDesc}
+                              </td>
+                              <td className="px-3 py-2 font-mono text-mono-sm tabular-nums text-right whitespace-nowrap">
+                                {row.qtyPer1000Kst.toLocaleString('id-ID')} {row.uom}
+                              </td>
+                              <td
+                                className={`px-3 py-2 font-mono text-mono-sm tabular-nums text-right font-semibold whitespace-nowrap ${
+                                  row.isWaste ? 'text-light-error' : 'text-light-on-surface'
+                                }`}
+                              >
+                                {row.scaledQty.toLocaleString('id-ID')} {row.uom}
+                              </td>
+                              <td className="px-3 py-2 font-mono text-label-sm whitespace-nowrap">
+                                {row.isWaste ? (
+                                  <span className="text-light-error font-semibold">
+                                    {t.traceability.bomMasterRoleWaste}
+                                  </span>
+                                ) : row.isAlternate ? (
+                                  <span className="text-warning">
+                                    {t.traceability.bomMasterRoleAlternate}
+                                  </span>
+                                ) : (
+                                  <span className="text-success font-semibold">
+                                    {t.traceability.bomMasterRolePrimary}
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Standalone In-House Filter 30 SKUs View */}
+            {bomExplorerMode === 'filter' && explodedFilter && (
+              <div className="flex flex-col gap-gutter-md">
+                <div className="flex flex-wrap items-center justify-between gap-2 border border-light-outline-variant rounded-DEFAULT px-3.5 py-2.5 bg-light-surface-container-lowest">
+                  <div className="flex flex-col">
+                    <span className="font-mono text-label-sm text-light-primary font-semibold">
+                      {explodedFilter.filter.filterCode} · Alt BOM {explodedFilter.filter.altBom} · HFS-DCU
+                    </span>
+                    <span className="font-label text-label-lg text-light-on-surface">
+                      {explodedFilter.filter.filterName}
+                    </span>
+                  </div>
+                  <div className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
+                    {explodedFilter.materials.length} {t.traceability.bomMasterFilterMaterialsTitle} ·{' '}
+                    {explodedFilter.wastes.length} {t.traceability.bomMasterFilterWasteTitle}
+                  </div>
+                </div>
+
+                <div className="max-h-96 overflow-auto border border-light-outline-variant rounded-DEFAULT">
+                  <table className="w-full border-collapse text-left">
+                    <thead className="sticky top-0 bg-light-surface-container-low border-b border-light-outline-variant z-10">
+                      <tr>
+                        <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                          Item
+                        </th>
+                        <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                          {t.traceability.bomMasterColComp}
+                        </th>
+                        <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                          {t.traceability.bomMasterColFamily}
+                        </th>
+                        <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant text-right">
+                          {t.traceability.bomMasterColBaseQty} (1.000 KST)
+                        </th>
+                        <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant text-right">
+                          {t.traceability.bomMasterColScaledQty} (
+                          {explodedFilter.targetKst.toLocaleString('id-ID')} KST)
+                        </th>
+                        <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                          {t.traceability.bomMasterColRole}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                      {[...explodedFilter.materials, ...explodedFilter.wastes].map((row, idx) => (
+                        <tr
+                          key={`${row.itemId}-${row.componentCode}-${idx}`}
+                          className={`transition-colors ${
+                            row.isWaste
+                              ? 'bg-light-error-container/15 hover:bg-light-error-container/25'
+                              : row.isAlternate
+                              ? 'text-light-on-surface-variant hover:bg-light-surface-container-low'
+                              : 'hover:bg-light-surface-container-low'
+                          }`}
+                        >
+                          <td className="px-3 py-2 font-mono text-label-sm text-light-on-surface-variant tabular-nums whitespace-nowrap">
+                            {row.itemId}
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="font-mono text-label-sm text-light-primary">
+                              {row.componentCode}
+                            </div>
+                            <div className="font-body text-body-md text-light-on-surface">
+                              {row.componentName}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 font-mono text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                            {row.matGroupDesc}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-mono-sm tabular-nums text-right whitespace-nowrap">
+                            {row.qtyPer1000Kst.toLocaleString('id-ID')} {row.uom}
+                          </td>
+                          <td
+                            className={`px-3 py-2 font-mono text-mono-sm tabular-nums text-right font-semibold whitespace-nowrap ${
+                              row.isWaste ? 'text-light-error' : 'text-light-on-surface'
+                            }`}
+                          >
+                            {row.scaledQty.toLocaleString('id-ID')} {row.uom}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-label-sm whitespace-nowrap">
+                            {row.isWaste ? (
+                              <span className="text-light-error font-semibold">
+                                {t.traceability.bomMasterRoleWaste}
+                              </span>
+                            ) : row.isAlternate ? (
+                              <span className="text-warning">
+                                {t.traceability.bomMasterRoleAlternate}
+                              </span>
+                            ) : (
+                              <span className="text-success font-semibold">
+                                {t.traceability.bomMasterRolePrimary}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </section>
+
+      {/* 360 Audit Chain Inspector Modal */}
+      {inspectorQuery && auditChain && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.traceability.inspectorModalTitle}
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-3xl max-h-[85vh] overflow-y-auto rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-xl flex flex-col gap-gutter-md">
+            <div className="flex items-start justify-between gap-2 border-b border-light-outline-variant pb-3">
+              <div>
+                <h3 className="font-headline text-headline-md text-light-on-surface">
+                  {t.traceability.inspectorModalTitle}
+                </h3>
+                <p className="font-mono text-label-sm text-light-primary">
+                  {auditChain.query}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectorQuery(null)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT border border-light-outline-variant font-label text-label-sm text-light-on-surface hover:border-light-primary whitespace-nowrap"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+                <span>{t.traceability.inspectorModalClose}</span>
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-gutter-md">
+              {/* Inbound Lots & Customs Docs */}
+              <div>
+                <h4 className="font-label text-label-lg text-light-on-surface mb-1.5">
+                  {t.traceability.inspectorSectionInbound} ({auditChain.lots.length})
+                </h4>
+                {auditChain.lots.length === 0 ? (
+                  <p className="font-body text-label-sm text-light-on-surface-variant">
+                    {t.traceability.inspectorNoRecords}
+                  </p>
+                ) : (
+                  <div className="divide-y divide-light-outline-variant rounded-DEFAULT border border-light-outline-variant">
+                    {auditChain.lots.map(({ lot, giConsumedKg, wasteAttributedKg, remainingKg }) => (
+                      <div
+                        key={lot.id}
+                        className="p-2.5 flex flex-wrap items-center justify-between gap-2 font-mono text-label-sm"
+                      >
+                        <div>
+                          <div className="font-semibold text-light-primary">
+                            {lot.wmsLot} · Orig {lot.originalLot}
+                          </div>
+                          <div className="text-light-on-surface-variant">
+                            {[
+                              lot.customsDocType,
+                              `AJU ${lot.ajuNo || t.traceability.missingAjuLabel}`,
+                              lot.poNo ? `PO ${lot.poNo}` : '',
+                              lot.matDoc101 ? `LPB ${lot.matDoc101}` : '',
+                              lot.receivedDate,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        </div>
+                        <div className="text-right tabular-nums">
+                          <div className="font-semibold text-light-on-surface">
+                            GR {lot.receivedKg.toLocaleString('id-ID')} kg · Rem{' '}
+                            <span className="text-success">{remainingKg.toLocaleString('id-ID')} kg</span>
+                          </div>
+                          <div className="text-light-on-surface-variant">
+                            GI {giConsumedKg.toLocaleString('id-ID')} kg · Waste {wasteAttributedKg.toLocaleString('id-ID')} kg
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Production GI Usages */}
+              <div>
+                <h4 className="font-label text-label-lg text-light-on-surface mb-1.5">
+                  {t.traceability.inspectorSectionFifo} ({auditChain.giUsages.length})
+                </h4>
+                {auditChain.giUsages.length === 0 ? (
+                  <p className="font-body text-label-sm text-light-on-surface-variant">
+                    {t.traceability.inspectorNoRecords}
+                  </p>
+                ) : (
+                  <div className="divide-y divide-light-outline-variant rounded-DEFAULT border border-light-outline-variant">
+                    {auditChain.giUsages.map((g) => (
+                      <div
+                        key={g.rowKey}
+                        className="p-2.5 flex flex-wrap items-center justify-between gap-2 font-mono text-label-sm"
+                      >
+                        <div>
+                          <div className="font-semibold text-light-on-surface">
+                            {g.postingDate} · WO {g.prodOrder} · {g.fgName}
+                          </div>
+                          <div className="text-light-on-surface-variant">
+                            {g.ntmCode} · {g.ntmName}
+                            {g.sapGiDoc ? ` · GI ${g.sapGiDoc}` : ''}
+                          </div>
+                        </div>
+                        <div className="text-right tabular-nums">
+                          <div className="font-semibold text-light-primary">
+                            GI {g.effectiveConsumedKg.toLocaleString('id-ID')} kg
+                          </div>
+                          <div className="text-light-on-surface-variant">
+                            BOM Std {g.bomStdKg.toLocaleString('id-ID')} kg (
+                            {g.varianceKg >= 0 ? '+' : ''}
+                            {g.varianceKg.toLocaleString('id-ID')} kg)
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Linked Wastes */}
+              <div>
+                <h4 className="font-label text-label-lg text-light-on-surface mb-1.5">
+                  {t.traceability.inspectorSectionWaste} ({auditChain.wastes.length})
+                </h4>
+                {auditChain.wastes.length === 0 ? (
+                  <p className="font-body text-label-sm text-light-on-surface-variant">
+                    {t.traceability.inspectorNoRecords}
+                  </p>
+                ) : (
+                  <div className="divide-y divide-light-outline-variant rounded-DEFAULT border border-light-outline-variant">
+                    {auditChain.wastes.map((w) => (
+                      <div
+                        key={w.rowKey}
+                        className="p-2.5 flex flex-wrap items-center justify-between gap-2 font-mono text-label-sm"
+                      >
+                        <div>
+                          <div className="font-semibold text-light-error">
+                            {w.waste.wasteDate} · {w.waste.wasteName}
+                          </div>
+                          <div className="text-light-on-surface-variant">
+                            {[
+                              w.waste.prodOrder ? `WO ${w.waste.prodOrder}` : '',
+                              w.waste.matDoc531 ? `Doc ${w.waste.matDoc531}` : '',
+                              w.resolvedNtmName,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        </div>
+                        <div className="text-right tabular-nums">
+                          <div className="font-semibold text-light-on-surface">
+                            Waste {w.waste.wasteKg.toLocaleString('id-ID')} kg →{' '}
+                            {w.convertedSourceKg.toLocaleString('id-ID')} kg
+                          </div>
+                          <div className="text-success">
+                            Traced {w.tracedSourceKg.toLocaleString('id-ID')} kg ({w.status})
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

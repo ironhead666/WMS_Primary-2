@@ -1,5 +1,4 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import {
   canUserAccessWorkspace,
   INITIAL_ALERT_SETTINGS,
@@ -8,6 +7,7 @@ import {
   INITIAL_BOM_UPLOAD_META,
   INITIAL_FINISH_PRODUCT_CATALOG,
   INITIAL_GRADES,
+  INITIAL_INTERFACE_SETTINGS,
   INITIAL_ITEMS,
   INITIAL_REFERENCES,
   INITIAL_REVISION_REQUESTS,
@@ -20,27 +20,7 @@ import {
   INITIAL_WASTE_RECORDS,
   resolveUserWorkspaceScope,
 } from '../data/initialData';
-import {
-  auth,
-  isCorporateKtngEmail,
-  KTNG_CORP_DOMAIN,
-  signInWithGoogle,
-  signInWithMicrosoft,
-  signOutGoogle,
-  testFirestoreConnection,
-} from '../firebase';
-import {
-  addWorkspaceMemberByUid,
-  createEmptyKnownDocRegistry,
-  diffAndCommitWmsState,
-  ensureAuthProfileAndWorkspace,
-  KnownDocRegistry,
-  loadWorkspaceFromFirestore,
-  MAIN_WORKSPACE_ID,
-  seedFullWorkspaceToFirestore,
-  sha256HexSync,
-  SyncableWmsSnapshot,
-} from '../services/firestoreWmsSync';
+import { sha256HexSync } from '../utils/crypto';
 import { Language, TRANSLATIONS, Translations } from '../i18n/translations';
 import {
   AlertSettings,
@@ -56,8 +36,12 @@ import {
   FinishProductBomTarget,
   GuiTheme,
   MasterGrade,
+  Mb51SyncSnapshot,
+  NtmBomRatioRule,
   NtmConversionRule,
   NtmLotMapping,
+  NtmSapProdGiRecord,
+  NtmSapProdGrRecord,
   NtmWasteRecord,
   PageId,
   ProcessStage,
@@ -74,6 +58,7 @@ import {
   StockOutPurpose,
   StockTransaction,
   StorageLocationCode,
+  SystemInterfaceSettings,
   TransactionType,
   User,
   UserRole,
@@ -86,9 +71,18 @@ import { deriveSecondaryBomFromHierarchy } from '../utils/bomParser';
 import { extractCartonFromReclaimBarcode } from '../utils/reclaimParser';
 import { addMonthsIso, extractBoxSeqFromDustBarcode } from '../utils/dustParser';
 import {
+  getSlocQtyFromSummary,
+  Mb51BeginningBalanceApplyOptions,
+  Mb51BeginningBalanceEntry,
+  Mb51ValidationReport,
+} from '../utils/mb51History';
+import {
   computeLotMappingStatus,
+  INITIAL_NTM_BOM_RATIOS,
   INITIAL_NTM_CONVERSION_RULES,
   INITIAL_NTM_LOT_MAPPINGS,
+  INITIAL_NTM_PROD_GI_RECORDS,
+  INITIAL_NTM_PROD_GR_RECORDS,
   INITIAL_NTM_WASTE_RECORDS,
   mergeNtmLotWithAju,
   NtmAjuLookupRow,
@@ -118,6 +112,7 @@ interface WmsState {
   transactions: StockTransaction[];
   auditLogs: AuditLogEntry[];
   alertSettings: AlertSettings;
+  interfaceSettings: SystemInterfaceSettings;
   rolePermissions: RoleViewPermissions;
   wasteRecords: WasteRecord[];
   wasteBoms: WasteBomEntry[];
@@ -129,7 +124,12 @@ interface WmsState {
   ntmLotMappings: NtmLotMapping[];
   ntmConversionRules: NtmConversionRule[];
   ntmWasteRecords: NtmWasteRecord[];
+  ntmBomRatios: NtmBomRatioRule[];
+  ntmProdGrRecords: NtmSapProdGrRecord[];
+  ntmProdGiRecords: NtmSapProdGiRecord[];
   revisionRequests: RevisionRequest[];
+  mb51SyncHistory: Mb51SyncSnapshot[];
+  mb51AppliedSignatures: string[];
 }
 
 interface SubmitRevisionInput {
@@ -237,30 +237,12 @@ export function getBlockedKgAtLocation(
   return Number(blocked.toFixed(2));
 }
 
-export interface CloudAuthUser {
-  uid: string;
-  email: string;
-  displayName: string;
-  emailVerified: boolean;
-}
-
 interface WmsContextValue extends WmsState {
   language: Language;
   setLanguage: (lang: Language) => void;
   theme: GuiTheme;
   setTheme: (theme: GuiTheme) => void;
   t: Translations;
-  authReady: boolean;
-  cloudUser: CloudAuthUser | null;
-  cloudWorkspaceId: string;
-  cloudSeeded: boolean;
-  cloudBusy: boolean;
-  cloudError: string | null;
-  connectGoogleCloud: () => Promise<ActionResult>;
-  connectMicrosoftCloud: () => Promise<ActionResult>;
-  disconnectGoogleCloud: () => Promise<void>;
-  syncBaselineToCloud: () => Promise<ActionResult>;
-  inviteCloudMember: (memberUid: string, role: UserRole) => Promise<ActionResult>;
   login: (username: string, password: string, workspace?: ProcessStage) => ActionResult;
   setWorkspace: (workspace: ProcessStage) => void;
   logout: () => void;
@@ -339,6 +321,10 @@ interface WmsContextValue extends WmsState {
     rules: AlertSettings,
     thresholds: Record<string, number>
   ) => ActionResult;
+  saveInterfaceSettings: (next: SystemInterfaceSettings) => ActionResult;
+  resetInterfaceSettings: () => ActionResult;
+  exportWorkspaceBackup: () => string;
+  importWorkspaceBackup: (jsonText: string) => ActionResult;
   canViewPage: (page: PageId, role?: UserRole) => boolean;
   saveRolePermissions: (permissions: RoleViewPermissions) => ActionResult;
   isDuplicateCarton: (barcode: string, cartonNo?: string, lotId?: string) => boolean;
@@ -385,6 +371,24 @@ interface WmsContextValue extends WmsState {
   uploadNtmWasteRecords: (records: NtmWasteRecord[], sourceFile: string) => void;
   loadDefaultNtmWasteRecords: () => void;
   clearNtmWasteRecords: () => void;
+  uploadNtmBomRatios: (rules: NtmBomRatioRule[], sourceFile: string) => void;
+  uploadNtmProdGrRecords: (records: NtmSapProdGrRecord[], sourceFile: string) => ActionResult;
+  uploadNtmProdGiRecords: (records: NtmSapProdGiRecord[], sourceFile: string) => ActionResult;
+  resetDefaultNtmProdGrGi: () => void;
+  clearNtmProdGrGi: () => void;
+  syncSapSecondaryBoms: () => ActionResult;
+  mb51SyncHistory: Mb51SyncSnapshot[];
+  mb51AppliedSignatures: string[];
+  recordMb51ValidationCheck: (
+    fileName: string,
+    signature: string,
+    report: Mb51ValidationReport,
+    slocMappingSummary: string
+  ) => ActionResult;
+  applyMb51BeginningBalance: (
+    entries: Mb51BeginningBalanceEntry[],
+    options: Mb51BeginningBalanceApplyOptions
+  ) => ActionResult;
 }
 
 function normalizeRolePermissions(
@@ -437,6 +441,61 @@ function mergeFinishProductCatalog(
   const existingCodes = new Set(stored.map((c) => c.fgCode.trim().toUpperCase()));
   const missing = INITIAL_FINISH_PRODUCT_CATALOG.filter(
     (c) => !existingCodes.has(c.fgCode.trim().toUpperCase())
+  );
+  return [...stored, ...missing];
+}
+
+function mergeSecondaryBoms(stored?: SecondaryBomEntry[]): SecondaryBomEntry[] {
+  if (!Array.isArray(stored) || stored.length === 0) return INITIAL_SECONDARY_BOMS;
+  const existingKeys = new Set(
+    stored.map(
+      (s) =>
+        `${s.fgCode.trim().toUpperCase()}::${s.cutRagCode.trim().toUpperCase()}::${s.wasteCode
+          .trim()
+          .toUpperCase()}`
+    )
+  );
+  const missing = INITIAL_SECONDARY_BOMS.filter(
+    (s) =>
+      !existingKeys.has(
+        `${s.fgCode.trim().toUpperCase()}::${s.cutRagCode.trim().toUpperCase()}::${s.wasteCode
+          .trim()
+          .toUpperCase()}`
+      )
+  );
+  return [...stored, ...missing];
+}
+
+function mergeNtmBomRatios(stored?: NtmBomRatioRule[]): NtmBomRatioRule[] {
+  if (!Array.isArray(stored) || stored.length === 0) return INITIAL_NTM_BOM_RATIOS;
+  const existingKeys = new Set(
+    stored.map(
+      (r) => `${r.fgCode.trim().toUpperCase()}::${r.ntmCode.trim().toUpperCase()}`
+    )
+  );
+  const missing = INITIAL_NTM_BOM_RATIOS.filter(
+    (r) =>
+      !existingKeys.has(
+        `${r.fgCode.trim().toUpperCase()}::${r.ntmCode.trim().toUpperCase()}`
+      )
+  );
+  return [...stored, ...missing];
+}
+
+function mergeNtmConversionRules(stored?: NtmConversionRule[]): NtmConversionRule[] {
+  if (!Array.isArray(stored) || stored.length === 0) {
+    return INITIAL_NTM_CONVERSION_RULES;
+  }
+  const existingKeys = new Set(
+    stored.map(
+      (r) => `${r.wasteCode.trim().toUpperCase()}::${r.ntmCode.trim().toUpperCase()}`
+    )
+  );
+  const missing = INITIAL_NTM_CONVERSION_RULES.filter(
+    (r) =>
+      !existingKeys.has(
+        `${r.wasteCode.trim().toUpperCase()}::${r.ntmCode.trim().toUpperCase()}`
+      )
   );
   return [...stored, ...missing];
 }
@@ -582,21 +641,24 @@ function loadInitialState(): WmsState {
         const resolvedHierarchy = Array.isArray(parsed.bomHierarchy)
           ? parsed.bomHierarchy
           : INITIAL_BOM_HIERARCHY;
-        const resolvedSecondaryBoms = Array.isArray(parsed.secondaryBoms)
-          ? parsed.secondaryBoms
-          : INITIAL_SECONDARY_BOMS;
+        const resolvedSecondaryBoms = mergeSecondaryBoms(parsed.secondaryBoms);
         const resolvedSecondaryGr = Array.isArray(parsed.secondaryGrRecords)
           ? parsed.secondaryGrRecords
           : INITIAL_SECONDARY_GR_RECORDS;
         const resolvedNtmLots = Array.isArray(parsed.ntmLotMappings)
           ? parsed.ntmLotMappings
           : INITIAL_NTM_LOT_MAPPINGS;
-        const resolvedNtmRules = Array.isArray(parsed.ntmConversionRules)
-          ? parsed.ntmConversionRules
-          : INITIAL_NTM_CONVERSION_RULES;
+        const resolvedNtmRules = mergeNtmConversionRules(parsed.ntmConversionRules);
         const resolvedNtmWaste = Array.isArray(parsed.ntmWasteRecords)
           ? parsed.ntmWasteRecords
           : INITIAL_NTM_WASTE_RECORDS;
+        const resolvedNtmBomRatios = mergeNtmBomRatios(parsed.ntmBomRatios);
+        const resolvedNtmProdGr = Array.isArray(parsed.ntmProdGrRecords)
+          ? parsed.ntmProdGrRecords
+          : INITIAL_NTM_PROD_GR_RECORDS;
+        const resolvedNtmProdGi = Array.isArray(parsed.ntmProdGiRecords)
+          ? parsed.ntmProdGiRecords
+          : INITIAL_NTM_PROD_GI_RECORDS;
 
         const normalizedCurrentUser = parsed.currentUser
           ? {
@@ -626,6 +688,20 @@ function loadInitialState(): WmsState {
             100
           ),
           alertSettings: parsed.alertSettings ?? INITIAL_ALERT_SETTINGS,
+          interfaceSettings: {
+            sap: {
+              ...INITIAL_INTERFACE_SETTINGS.sap,
+              ...(parsed.interfaceSettings?.sap ?? {}),
+            },
+            mes: {
+              ...INITIAL_INTERFACE_SETTINGS.mes,
+              ...(parsed.interfaceSettings?.mes ?? {}),
+            },
+            wms: {
+              ...INITIAL_INTERFACE_SETTINGS.wms,
+              ...(parsed.interfaceSettings?.wms ?? {}),
+            },
+          },
           rolePermissions: normalizeRolePermissions(parsed.rolePermissions),
           wasteRecords: Array.isArray(parsed.wasteRecords)
             ? parsed.wasteRecords
@@ -642,12 +718,21 @@ function loadInitialState(): WmsState {
           ntmLotMappings: resolvedNtmLots,
           ntmConversionRules: resolvedNtmRules,
           ntmWasteRecords: resolvedNtmWaste,
+          ntmBomRatios: resolvedNtmBomRatios,
+          ntmProdGrRecords: resolvedNtmProdGr,
+          ntmProdGiRecords: resolvedNtmProdGi,
           revisionRequests: dedupeNumericIdList(
             Array.isArray(parsed.revisionRequests)
               ? parsed.revisionRequests
               : INITIAL_REVISION_REQUESTS,
             0
           ),
+          mb51SyncHistory: Array.isArray(parsed.mb51SyncHistory)
+            ? parsed.mb51SyncHistory
+            : [],
+          mb51AppliedSignatures: Array.isArray(parsed.mb51AppliedSignatures)
+            ? parsed.mb51AppliedSignatures
+            : [],
         };
       }
     }
@@ -664,6 +749,7 @@ function loadInitialState(): WmsState {
     transactions: INITIAL_TRANSACTIONS,
     auditLogs: INITIAL_AUDIT_LOGS,
     alertSettings: INITIAL_ALERT_SETTINGS,
+    interfaceSettings: INITIAL_INTERFACE_SETTINGS,
     rolePermissions: normalizeRolePermissions(),
     wasteRecords: INITIAL_WASTE_RECORDS,
     wasteBoms: INITIAL_WASTE_BOM,
@@ -675,7 +761,12 @@ function loadInitialState(): WmsState {
     ntmLotMappings: INITIAL_NTM_LOT_MAPPINGS,
     ntmConversionRules: INITIAL_NTM_CONVERSION_RULES,
     ntmWasteRecords: INITIAL_NTM_WASTE_RECORDS,
+    ntmBomRatios: INITIAL_NTM_BOM_RATIOS,
+    ntmProdGrRecords: INITIAL_NTM_PROD_GR_RECORDS,
+    ntmProdGiRecords: INITIAL_NTM_PROD_GI_RECORDS,
     revisionRequests: INITIAL_REVISION_REQUESTS,
+    mb51SyncHistory: [],
+    mb51AppliedSignatures: [],
   };
 }
 
@@ -688,147 +779,11 @@ const WmsContext =
   (wmsContextHolder.__wmsContextSingleton =
     createContext<WmsContextValue | null>(null));
 
-function extractSyncSnapshot(s: WmsState): SyncableWmsSnapshot {
-  return {
-    users: s.users,
-    items: s.items,
-    grades: s.grades,
-    references: s.references,
-    transactions: s.transactions,
-    auditLogs: s.auditLogs,
-    alertSettings: s.alertSettings,
-    rolePermissions: s.rolePermissions,
-    wasteRecords: s.wasteRecords,
-    wasteBoms: s.wasteBoms,
-    bomHierarchy: s.bomHierarchy,
-    secondaryBoms: s.secondaryBoms,
-    secondaryGrRecords: s.secondaryGrRecords,
-    finishProductCatalog: s.finishProductCatalog,
-    bomUploadMeta: s.bomUploadMeta,
-    ntmLotMappings: s.ntmLotMappings,
-    ntmConversionRules: s.ntmConversionRules,
-    ntmWasteRecords: s.ntmWasteRecords,
-    revisionRequests: s.revisionRequests,
-  };
-}
-
-function mergeByKey<T>(base: T[], overlay: T[] | undefined, getKey: (row: T) => string): T[] {
-  if (!overlay || overlay.length === 0) return base;
-  const map = new Map<string, T>();
-  base.forEach((row) => map.set(getKey(row), row));
-  overlay.forEach((row) => map.set(getKey(row), row));
-  return Array.from(map.values());
-}
-
-function applyCloudPatchToState(
-  prev: WmsState,
-  patch: Partial<SyncableWmsSnapshot>,
-  seeded: boolean
-): WmsState {
-  if (seeded) {
-    return {
-      ...prev,
-      users: patch.users && patch.users.length > 0 ? mergeSeedUsers(patch.users) : prev.users,
-      items: patch.items ?? prev.items,
-      grades: patch.grades ?? prev.grades,
-      references: patch.references ?? prev.references,
-      transactions: patch.transactions
-        ? dedupeNumericIdList(patch.transactions, 650)
-        : prev.transactions,
-      auditLogs: patch.auditLogs
-        ? dedupeNumericIdList(patch.auditLogs, 100)
-        : prev.auditLogs,
-      alertSettings: patch.alertSettings ?? prev.alertSettings,
-      rolePermissions: patch.rolePermissions
-        ? normalizeRolePermissions(patch.rolePermissions)
-        : prev.rolePermissions,
-      wasteRecords: patch.wasteRecords ?? prev.wasteRecords,
-      wasteBoms: patch.wasteBoms ?? prev.wasteBoms,
-      bomHierarchy: patch.bomHierarchy ?? prev.bomHierarchy,
-      secondaryBoms: patch.secondaryBoms ?? prev.secondaryBoms,
-      secondaryGrRecords: patch.secondaryGrRecords ?? prev.secondaryGrRecords,
-      finishProductCatalog: patch.finishProductCatalog ?? prev.finishProductCatalog,
-      bomUploadMeta: patch.bomUploadMeta ?? prev.bomUploadMeta,
-      ntmLotMappings: patch.ntmLotMappings ?? prev.ntmLotMappings,
-      ntmConversionRules: patch.ntmConversionRules ?? prev.ntmConversionRules,
-      ntmWasteRecords: patch.ntmWasteRecords ?? prev.ntmWasteRecords,
-      revisionRequests: patch.revisionRequests
-        ? dedupeNumericIdList(patch.revisionRequests, 0)
-        : prev.revisionRequests,
-    };
-  }
-
-  return {
-    ...prev,
-    users: patch.users && patch.users.length > 0 ? mergeSeedUsers(patch.users) : prev.users,
-    items: mergeByKey(prev.items, patch.items, (i) => i.code),
-    grades: mergeByKey(prev.grades, patch.grades, (g) => g.code),
-    references: patch.references ? mergeInitialReferences(patch.references) : prev.references,
-    transactions: dedupeNumericIdList(
-      mergeByKey(prev.transactions, patch.transactions, (tx) => String(tx.id)),
-      650
-    ).sort((a, b) => {
-      const cmp = b.time.localeCompare(a.time);
-      return cmp !== 0 ? cmp : b.id - a.id;
-    }),
-    auditLogs: dedupeNumericIdList(
-      mergeByKey(prev.auditLogs, patch.auditLogs, (l) => String(l.id)),
-      100
-    ).sort((a, b) => b.id - a.id),
-    alertSettings: patch.alertSettings ?? prev.alertSettings,
-    rolePermissions: patch.rolePermissions
-      ? normalizeRolePermissions(patch.rolePermissions)
-      : prev.rolePermissions,
-    wasteRecords: mergeByKey(prev.wasteRecords, patch.wasteRecords, (r) => r.id),
-    wasteBoms: patch.wasteBoms && patch.wasteBoms.length > 0 ? patch.wasteBoms : prev.wasteBoms,
-    bomHierarchy:
-      patch.bomHierarchy && patch.bomHierarchy.length > 0 ? patch.bomHierarchy : prev.bomHierarchy,
-    secondaryBoms:
-      patch.secondaryBoms && patch.secondaryBoms.length > 0
-        ? patch.secondaryBoms
-        : prev.secondaryBoms,
-    secondaryGrRecords: mergeByKey(
-      prev.secondaryGrRecords,
-      patch.secondaryGrRecords,
-      (r) => r.id
-    ),
-    finishProductCatalog: mergeByKey(
-      prev.finishProductCatalog,
-      patch.finishProductCatalog,
-      (c) => c.fgCode
-    ),
-    bomUploadMeta: patch.bomUploadMeta
-      ? { ...prev.bomUploadMeta, ...patch.bomUploadMeta }
-      : prev.bomUploadMeta,
-    ntmLotMappings: mergeByKey(prev.ntmLotMappings, patch.ntmLotMappings, (l) => l.id),
-    ntmConversionRules: mergeByKey(
-      prev.ntmConversionRules,
-      patch.ntmConversionRules,
-      (r) => r.id
-    ),
-    ntmWasteRecords: mergeByKey(prev.ntmWasteRecords, patch.ntmWasteRecords, (w) => w.id),
-    revisionRequests: dedupeNumericIdList(
-      mergeByKey(prev.revisionRequests, patch.revisionRequests, (r) => String(r.id)),
-      0
-    ),
-  };
-}
-
 export function WmsProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<WmsState>(loadInitialState);
   const [language, setLanguage] = useState<Language>(loadInitialLanguage);
   const [theme, setTheme] = useState<GuiTheme>(loadInitialTheme);
 
-  const [authReady, setAuthReady] = useState(false);
-  const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
-  const [cloudWorkspaceId, setCloudWorkspaceId] = useState<string>(MAIN_WORKSPACE_ID);
-  const [cloudSeeded, setCloudSeeded] = useState(false);
-  const [cloudBusy, setCloudBusy] = useState(false);
-  const [cloudError, setCloudError] = useState<string | null>(null);
-
-  const knownDocsRef = useRef<KnownDocRegistry>(createEmptyKnownDocRegistry());
-  const lastSyncedSnapshotRef = useRef<SyncableWmsSnapshot | null>(null);
-  const cloudHydratedRef = useRef(false);
   const latestStateRef = useRef<WmsState>(state);
   latestStateRef.current = state;
 
@@ -863,231 +818,6 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       theme === 'horizon-dark' || theme === 'quartz-dark'
     );
   }, [theme]);
-
-  // Subscribe to Firebase Auth readiness & hydrate Firestore workspace
-  useEffect(() => {
-    let active = true;
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (!active) return;
-      setFbUser(user);
-      if (!user) {
-        cloudHydratedRef.current = false;
-        lastSyncedSnapshotRef.current = null;
-        knownDocsRef.current = createEmptyKnownDocRegistry();
-        setCloudSeeded(false);
-        setCloudError(null);
-        setAuthReady(true);
-        return;
-      }
-
-      setCloudBusy(true);
-      setCloudError(null);
-      try {
-        await testFirestoreConnection();
-        const { workspaceId, seeded } = await ensureAuthProfileAndWorkspace(user);
-        const loaded = await loadWorkspaceFromFirestore(workspaceId, seeded);
-        if (!active) return;
-
-        knownDocsRef.current = loaded.knownDocs;
-        setCloudWorkspaceId(workspaceId);
-        setCloudSeeded(seeded);
-
-        if (loaded.hasAnyCloudData || seeded) {
-          const merged = applyCloudPatchToState(
-            latestStateRef.current,
-            loaded.cloudPatch,
-            seeded
-          );
-          lastSyncedSnapshotRef.current = extractSyncSnapshot(merged);
-          setState(merged);
-        } else {
-          lastSyncedSnapshotRef.current = extractSyncSnapshot(latestStateRef.current);
-        }
-        cloudHydratedRef.current = true;
-      } catch (err) {
-        if (!active) return;
-        const msg = err instanceof Error ? err.message : String(err);
-        setCloudError(msg);
-      } finally {
-        if (active) {
-          setCloudBusy(false);
-          setAuthReady(true);
-        }
-      }
-    });
-
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, []);
-
-  // Debounced incremental diff-sync to Firestore (>= 1.2s, skips no-op writes)
-  useEffect(() => {
-    if (!authReady || !fbUser || !cloudHydratedRef.current || !cloudWorkspaceId) {
-      return;
-    }
-    const prevSnapshot = lastSyncedSnapshotRef.current;
-    if (!prevSnapshot) return;
-
-    const timer = window.setTimeout(async () => {
-      const nextSnapshot = extractSyncSnapshot(latestStateRef.current);
-      try {
-        const opCount = await diffAndCommitWmsState(
-          cloudWorkspaceId,
-          fbUser.uid,
-          prevSnapshot,
-          nextSnapshot,
-          knownDocsRef.current
-        );
-        lastSyncedSnapshotRef.current = nextSnapshot;
-        if (opCount > 0) {
-          setCloudError(null);
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setCloudError(msg);
-      }
-    }, 1200);
-
-    return () => window.clearTimeout(timer);
-  }, [state, authReady, fbUser, cloudWorkspaceId]);
-
-  const connectGoogleCloud = async (): Promise<ActionResult> => {
-    setCloudBusy(true);
-    setCloudError(null);
-    try {
-      const cred = await signInWithGoogle();
-      return {
-        ok: true,
-        message: `Terhubung ke Cloud Database (${cred.user.email ?? cred.user.uid}).`,
-      };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setCloudError(msg);
-      return {
-        ok: false,
-        message: msg.includes('popup-closed')
-          ? 'Popup login Google ditutup sebelum selesai.'
-          : `Gagal menghubungkan akun Google: ${msg}`,
-      };
-    } finally {
-      setCloudBusy(false);
-    }
-  };
-
-  const connectMicrosoftCloud = async (): Promise<ActionResult> => {
-    setCloudBusy(true);
-    setCloudError(null);
-    try {
-      const cred = await signInWithMicrosoft();
-      const resolvedEmail =
-        cred.user.email ||
-        cred.user.providerData.find((p) => Boolean(p?.email))?.email ||
-        '';
-      if (resolvedEmail && !isCorporateKtngEmail(resolvedEmail)) {
-        await signOutGoogle();
-        const msg = t.login.errMicrosoftDomain(resolvedEmail, `@${KTNG_CORP_DOMAIN}`);
-        setCloudError(msg);
-        return { ok: false, message: msg };
-      }
-      return {
-        ok: true,
-        message: t.login.microsoftConnected(resolvedEmail || cred.user.uid),
-      };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setCloudError(msg);
-      const isProviderNotConfigured =
-        msg.includes('operation-not-allowed') ||
-        msg.includes('configuration-not-found') ||
-        msg.includes('invalid-credential');
-      return {
-        ok: false,
-        message: msg.includes('popup-closed')
-          ? t.login.microsoftPopupClosed
-          : isProviderNotConfigured
-          ? t.login.errMicrosoftNotConfigured
-          : t.login.errMicrosoftFailed(msg),
-      };
-    } finally {
-      setCloudBusy(false);
-    }
-  };
-
-  const disconnectGoogleCloud = async (): Promise<void> => {
-    await signOutGoogle();
-  };
-
-  const syncBaselineToCloud = async (): Promise<ActionResult> => {
-    if (!fbUser) {
-      return {
-        ok: false,
-        message: 'Silakan masuk dengan akun Google terlebih dahulu untuk menyimpan ke database.',
-      };
-    }
-    setCloudBusy(true);
-    setCloudError(null);
-    try {
-      const snapshot = extractSyncSnapshot(latestStateRef.current);
-      const written = await seedFullWorkspaceToFirestore(
-        cloudWorkspaceId,
-        fbUser.uid,
-        snapshot,
-        knownDocsRef.current
-      );
-      lastSyncedSnapshotRef.current = snapshot;
-      setCloudSeeded(true);
-      return {
-        ok: true,
-        message: `Seluruh data WMS berhasil disimpan ke Firestore (${written} dokumen disinkronkan).`,
-      };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setCloudError(msg);
-      return {
-        ok: false,
-        message: `Gagal menyimpan baseline ke database: ${msg}`,
-      };
-    } finally {
-      setCloudBusy(false);
-    }
-  };
-
-  const inviteCloudMember = async (
-    memberUid: string,
-    role: UserRole
-  ): Promise<ActionResult> => {
-    if (!fbUser) {
-      return { ok: false, message: 'Harus terhubung ke akun Google terlebih dahulu.' };
-    }
-    const cleanUid = memberUid.trim();
-    if (!/^[a-zA-Z0-9_-]{4,128}$/.test(cleanUid)) {
-      return { ok: false, message: 'Format Firebase UID tidak valid.' };
-    }
-    setCloudBusy(true);
-    try {
-      await addWorkspaceMemberByUid(cloudWorkspaceId, fbUser.uid, cleanUid, role);
-      return {
-        ok: true,
-        message: `UID ${cleanUid} ditambahkan sebagai anggota workspace (${role}).`,
-      };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { ok: false, message: msg };
-    } finally {
-      setCloudBusy(false);
-    }
-  };
-
-  const cloudUser: CloudAuthUser | null = fbUser
-    ? {
-        uid: fbUser.uid,
-        email: fbUser.email ?? '',
-        displayName: fbUser.displayName ?? fbUser.email ?? 'Google User',
-        emailVerified: fbUser.emailVerified,
-      }
-    : null;
 
   const login = (
     username: string,
@@ -1277,7 +1007,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       if (targetSloc === '7100') {
         return { ok: false, message: t.messages.invalidTransferLocation };
       }
-      if (isChamberCode(targetSloc)) {
+      if (state.interfaceSettings.wms.enforceChamberC48Limit && isChamberCode(targetSloc)) {
         const occupancy = computeAllChamberOccupancy(state.items, state.transactions)[targetSloc];
         const cap = CHAMBER_CAPACITIES[targetSloc];
         if (occupancy && occupancy.usedKg + input.qty > cap.maxKg) {
@@ -1331,7 +1061,11 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
                 ),
         };
       }
-      if (isChamberCode(toSloc) && fromSloc !== toSloc) {
+      if (
+        state.interfaceSettings.wms.enforceChamberC48Limit &&
+        isChamberCode(toSloc) &&
+        fromSloc !== toSloc
+      ) {
         const occupancy = computeAllChamberOccupancy(state.items, state.transactions)[toSloc];
         const cap = CHAMBER_CAPACITIES[toSloc];
         if (occupancy && occupancy.usedKg + input.qty > cap.maxKg) {
@@ -1353,13 +1087,16 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       resolvedFromLoc = resolvedFromLoc || '8000';
       resolvedToLoc = '7100';
     } else if (input.type === 'GOODS_ISSUE_MES') {
-      resolvedFromLoc = '7100';
+      if (!state.interfaceSettings.mes.enabled) {
+        return { ok: false, message: t.messages.interfaceMesDisabled };
+      }
+      resolvedFromLoc = state.interfaceSettings.mes.defaultGiSloc || '7100';
       resolvedToLoc = undefined;
       if (slocBalances.shopFloor7100 < input.qty) {
         return {
           ok: false,
           message: t.messages.insufficientSlocStock(
-            formatSlocLabel('7100'),
+            formatSlocLabel(resolvedFromLoc),
             item.name,
             slocBalances.shopFloor7100.toLocaleString('id-ID'),
             input.qty.toLocaleString('id-ID')
@@ -1652,13 +1389,26 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, message: t.messages.invalidDateRange };
     }
 
+    const hasSapRows = rows.some((r) => r.sourceSystem === 'SAP');
+    const hasMesRows = rows.some((r) => (r.sourceSystem ?? 'MES') === 'MES');
+    if (hasSapRows && !state.interfaceSettings.sap.enabled) {
+      return { ok: false, message: t.messages.interfaceSapDisabled };
+    }
+    if (hasMesRows && !state.interfaceSettings.mes.enabled) {
+      return { ok: false, message: t.messages.interfaceMesDisabled };
+    }
+
     const useSapSloc = destLocationOverride === 'AUTO_SAP_SLOC';
     const defaultDest: StorageLocationCode =
       destLocationOverride && destLocationOverride !== 'AUTO_SAP_SLOC'
         ? destLocationOverride
-        : '8000';
+        : state.interfaceSettings.wms.defaultWarehouseSloc || '8000';
 
-    if (!useSapSloc && isChamberCode(defaultDest)) {
+    if (
+      state.interfaceSettings.wms.enforceChamberC48Limit &&
+      !useSapSloc &&
+      isChamberCode(defaultDest)
+    ) {
       const incomingTotal = rows.reduce((s, r) => s + (Number(r.qty) > 0 ? Number(r.qty) : 0), 0);
       const occupancy = computeAllChamberOccupancy(state.items, state.transactions)[defaultDest];
       const cap = CHAMBER_CAPACITIES[defaultDest];
@@ -1780,7 +1530,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         lotId,
         cartonNo: lotId,
         gradeCode: item.grade,
-        poNo: row.workOrder?.trim() || undefined,
+        poNo: row.poNo?.trim() || row.workOrder?.trim() || undefined,
+        blNo: row.blNo?.trim() || undefined,
+        ajuNo: row.ajuNo?.trim() || undefined,
         ppgNo: row.ppgNo?.trim() || undefined,
         sapProcess: sapProcStr || undefined,
         machineGroup: row.operationId || row.machineGroup || undefined,
@@ -1859,6 +1611,12 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, message: t.messages.qtyPositiveRequired };
     }
 
+    if (!state.interfaceSettings.mes.enabled || !state.interfaceSettings.mes.allowGiBatchUpload) {
+      return { ok: false, message: t.messages.interfaceMesDisabled };
+    }
+    const giSloc = state.interfaceSettings.mes.defaultGiSloc || '7100';
+    const useWoBarcode = state.interfaceSettings.mes.autoTagWoBarcode;
+
     const reqByCode = new Map<string, number>();
     for (const r of rows) {
       const code = r.sapCode.trim();
@@ -1887,7 +1645,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         return {
           ok: false,
           message: t.messages.insufficientSlocStock(
-            formatSlocLabel('7100'),
+            formatSlocLabel(giSloc),
             item.name,
             sloc.shopFloor7100.toLocaleString('id-ID'),
             reqQty.toLocaleString('id-ID')
@@ -1929,14 +1687,14 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         transferQty: Number(q.toFixed(2)),
         beforeStock: before7100,
         afterStock: after7100,
-        fromLocation: '7100',
-        barcode: r.workOrder?.trim() ? `MES-${r.workOrder.trim()}` : 'MES-GI',
+        fromLocation: giSloc,
+        barcode: useWoBarcode && r.workOrder?.trim() ? `MES-${r.workOrder.trim()}` : 'MES-GI',
         batchNo: r.batchNo?.trim() || undefined,
         lotId: r.lotId?.trim() || undefined,
         gradeCode: item.grade,
         poNo: r.workOrder?.trim() || undefined,
         operator: user.username,
-        note: `GI Produksi MES (${r.workOrder || 'MES'}) · Terpakai ${q} kg dari 7100${r.note ? ` · ${r.note}` : ''}`,
+        note: `GI Produksi MES (${r.workOrder || 'MES'}) · Terpakai ${q} kg dari ${giSloc}${r.note ? ` · ${r.note}` : ''}`,
       });
       count += 1;
       totalGiKg = Number((totalGiKg + q).toFixed(2));
@@ -2292,7 +2050,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   const bulkRecordDustStockIn = (
     rows: BulkDustStockInRow[],
     sourceFile: string,
-    toLocation: StorageLocationCode = '8100',
+    toLocation?: StorageLocationCode,
     skipDuplicates = true
   ): ActionResult => {
     const user = state.currentUser;
@@ -2325,7 +2083,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     let newItemsCount = 0;
     let totalAddedKg = 0;
     const seenInUpload = new Set<string>();
-    const destLoc = toLocation === '7100' ? '8100' : toLocation;
+    const fallbackDustLoc = state.interfaceSettings.wms.defaultDustSloc || '8100';
+    const destLoc =
+      !toLocation || toLocation === '7100' ? fallbackDustLoc : toLocation;
 
     for (const row of rows) {
       const barcodeId = row.barcodeId.trim().toUpperCase();
@@ -3444,7 +3204,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
               ),
             };
           }
-          if (isChamberCode(toLoc)) {
+          if (state.interfaceSettings.wms.enforceChamberC48Limit && isChamberCode(toLoc)) {
             const occ = computeAllChamberOccupancy(state.items, state.transactions)[toLoc];
             const cap = CHAMBER_CAPACITIES[toLoc];
             if (occ && cap && occ.usedKg + absDiff > cap.maxKg) {
@@ -4123,6 +3883,192 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     };
   };
 
+  const saveInterfaceSettings = (next: SystemInterfaceSettings): ActionResult => {
+    if (state.currentUser?.role !== 'ADMIN') {
+      return { ok: false, message: t.messages.settingAdminOnly };
+    }
+    const validateEndpoint = (url: string) => {
+      const trimmed = url.trim();
+      if (!trimmed) return true;
+      return /^https?:\/\/[^\s]+$/i.test(trimmed);
+    };
+    if (!validateEndpoint(next.sap.endpointUrl) || !validateEndpoint(next.mes.endpointUrl)) {
+      return { ok: false, message: t.setting.interfaceEndpointInvalid };
+    }
+
+    const sanitized: SystemInterfaceSettings = {
+      sap: {
+        ...next.sap,
+        plantCode: next.sap.plantCode.trim().toUpperCase() || 'TSPM',
+        endpointUrl: next.sap.endpointUrl.trim(),
+      },
+      mes: {
+        ...next.mes,
+        endpointUrl: next.mes.endpointUrl.trim(),
+      },
+      wms: {
+        ...next.wms,
+      },
+    };
+    const actor = state.currentUser?.username ?? 'admin';
+    const timestamp = formatNowTimestamp();
+
+    setState((prev) => ({
+      ...prev,
+      interfaceSettings: sanitized,
+      auditLogs: [
+        {
+          id: nextUniqueId(prev.auditLogs, 100),
+          time: timestamp,
+          user: actor,
+          action: 'UPDATE_INTERFACE_SETTINGS',
+          target: 'system_interfaces (SAP · MES · WMS)',
+          detail: `SAP=${sanitized.sap.enabled ? 'ON' : 'OFF'} (${sanitized.sap.plantCode}) · MES=${sanitized.mes.enabled ? 'ON' : 'OFF'} (${sanitized.mes.defaultGiSloc}) · Dust8100=${sanitized.wms.autoSyncDustTo8100 ? 'ON' : 'OFF'}`,
+        },
+        ...prev.auditLogs,
+      ],
+    }));
+
+    return {
+      ok: true,
+      message: t.setting.interfaceSavedMsg,
+    };
+  };
+
+  const resetInterfaceSettings = (): ActionResult => {
+    if (state.currentUser?.role !== 'ADMIN') {
+      return { ok: false, message: t.messages.settingAdminOnly };
+    }
+    const actor = state.currentUser?.username ?? 'admin';
+    const timestamp = formatNowTimestamp();
+    setState((prev) => ({
+      ...prev,
+      interfaceSettings: INITIAL_INTERFACE_SETTINGS,
+      auditLogs: [
+        {
+          id: nextUniqueId(prev.auditLogs, 100),
+          time: timestamp,
+          user: actor,
+          action: 'RESET_INTERFACE_SETTINGS',
+          target: 'system_interfaces (SAP · MES · WMS)',
+          detail: 'Reset SAP, MES & WMS interface settings to factory defaults',
+        },
+        ...prev.auditLogs,
+      ],
+    }));
+    return {
+      ok: true,
+      message: t.setting.interfaceResetMsg,
+    };
+  };
+
+  const exportWorkspaceBackup = (): string => {
+    return JSON.stringify(
+      {
+        exportedAt: new Date().toISOString(),
+        app: 'KT&G TSPM WMS',
+        version: 1,
+        state: {
+          ...state,
+          currentUser: null,
+        },
+      },
+      null,
+      2
+    );
+  };
+
+  const importWorkspaceBackup = (jsonText: string): ActionResult => {
+    if (state.currentUser?.role !== 'ADMIN') {
+      return { ok: false, message: t.messages.settingAdminOnly };
+    }
+    try {
+      const raw = JSON.parse(jsonText) as { state?: Partial<WmsState> } & Partial<WmsState>;
+      const payload = raw.state && typeof raw.state === 'object' ? raw.state : raw;
+      if (!payload || !Array.isArray(payload.items) || !Array.isArray(payload.transactions)) {
+        return { ok: false, message: t.setting.backupInvalidMsg };
+      }
+      const actor = state.currentUser?.username ?? 'admin';
+      const timestamp = formatNowTimestamp();
+
+      setState((prev) => ({
+        ...prev,
+        users: mergeSeedUsers(payload.users),
+        items: mergeSeedItems(payload.items ?? []),
+        grades: mergeSeedGrades(payload.grades ?? prev.grades),
+        references: mergeInitialReferences(payload.references),
+        transactions: dedupeNumericIdList(payload.transactions ?? [], 650),
+        auditLogs: [
+          {
+            id: nextUniqueId(payload.auditLogs ?? prev.auditLogs, 100),
+            time: timestamp,
+            user: actor,
+            action: 'RESTORE_LOCAL_BACKUP',
+            target: 'workspace_backup',
+            detail: `Restored ${payload.items?.length ?? 0} items & ${payload.transactions?.length ?? 0} transactions from JSON backup`,
+          },
+          ...dedupeNumericIdList(payload.auditLogs ?? prev.auditLogs, 100),
+        ],
+        alertSettings: payload.alertSettings ?? prev.alertSettings,
+        interfaceSettings: payload.interfaceSettings
+          ? {
+              sap: { ...INITIAL_INTERFACE_SETTINGS.sap, ...(payload.interfaceSettings.sap ?? {}) },
+              mes: { ...INITIAL_INTERFACE_SETTINGS.mes, ...(payload.interfaceSettings.mes ?? {}) },
+              wms: { ...INITIAL_INTERFACE_SETTINGS.wms, ...(payload.interfaceSettings.wms ?? {}) },
+            }
+          : prev.interfaceSettings,
+        rolePermissions: normalizeRolePermissions(payload.rolePermissions),
+        wasteRecords: Array.isArray(payload.wasteRecords) ? payload.wasteRecords : prev.wasteRecords,
+        wasteBoms: Array.isArray(payload.wasteBoms) ? payload.wasteBoms : prev.wasteBoms,
+        bomHierarchy: Array.isArray(payload.bomHierarchy) ? payload.bomHierarchy : prev.bomHierarchy,
+        secondaryBoms: Array.isArray(payload.secondaryBoms) ? payload.secondaryBoms : prev.secondaryBoms,
+        secondaryGrRecords: Array.isArray(payload.secondaryGrRecords)
+          ? payload.secondaryGrRecords
+          : prev.secondaryGrRecords,
+        finishProductCatalog: mergeFinishProductCatalog(payload.finishProductCatalog),
+        bomUploadMeta: payload.bomUploadMeta ?? prev.bomUploadMeta,
+        ntmLotMappings: Array.isArray(payload.ntmLotMappings)
+          ? payload.ntmLotMappings
+          : prev.ntmLotMappings,
+        ntmConversionRules: Array.isArray(payload.ntmConversionRules)
+          ? payload.ntmConversionRules
+          : prev.ntmConversionRules,
+        ntmWasteRecords: Array.isArray(payload.ntmWasteRecords)
+          ? payload.ntmWasteRecords
+          : prev.ntmWasteRecords,
+        ntmBomRatios: Array.isArray(payload.ntmBomRatios)
+          ? payload.ntmBomRatios
+          : prev.ntmBomRatios,
+        ntmProdGrRecords: Array.isArray(payload.ntmProdGrRecords)
+          ? payload.ntmProdGrRecords
+          : prev.ntmProdGrRecords,
+        ntmProdGiRecords: Array.isArray(payload.ntmProdGiRecords)
+          ? payload.ntmProdGiRecords
+          : prev.ntmProdGiRecords,
+        revisionRequests: dedupeNumericIdList(
+          Array.isArray(payload.revisionRequests) ? payload.revisionRequests : prev.revisionRequests,
+          0
+        ),
+        mb51SyncHistory: Array.isArray(payload.mb51SyncHistory)
+          ? payload.mb51SyncHistory
+          : prev.mb51SyncHistory,
+        mb51AppliedSignatures: Array.isArray(payload.mb51AppliedSignatures)
+          ? payload.mb51AppliedSignatures
+          : prev.mb51AppliedSignatures,
+      }));
+
+      return {
+        ok: true,
+        message: t.setting.backupRestoredMsg(
+          payload.items.length,
+          payload.transactions.length
+        ),
+      };
+    } catch {
+      return { ok: false, message: t.setting.backupInvalidMsg };
+    }
+  };
+
   const canViewPage = (page: PageId, role?: UserRole): boolean => {
     const targetRole = role ?? state.currentUser?.role;
     if (!targetRole) return false;
@@ -4280,70 +4226,75 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       }
       seenInUpload.add(dupKey);
 
-      let item = itemMap.get(materialId);
-      if (!item) {
-        item = {
-          code: materialId,
-          name: materialName,
-          category: 'DUST',
-          grade: 'DST',
-          stock: 0,
-          minThreshold: 200,
-          qtyRule: 'Gudang Dust/Scrap 8100 (Secondary → Primary Link)',
-        };
-        itemMap.set(materialId, item);
+      const syncDustToWh = state.interfaceSettings.wms.autoSyncDustTo8100;
+      const targetDustLoc = state.interfaceSettings.wms.defaultDustSloc || '8100';
+
+      if (syncDustToWh) {
+        let item = itemMap.get(materialId);
+        if (!item) {
+          item = {
+            code: materialId,
+            name: materialName,
+            category: 'DUST',
+            grade: 'DST',
+            stock: 0,
+            minThreshold: 200,
+            qtyRule: 'Gudang Dust/Scrap 8100 (Secondary → Primary Link)',
+          };
+          itemMap.set(materialId, item);
+        }
+
+        const beforeStock = item.stock;
+        const afterStock = Number((beforeStock + qty).toFixed(2));
+        item.stock = afterStock;
+
+        const boxSeq = row.isActualPeriod
+          ? 'ACT'
+          : extractBoxSeqFromDustBarcode(barcodeId);
+        const packCompact =
+          (row.packingDate || row.endDate || '').replace(/-/g, '').slice(2, 8) || '261210';
+        const lotId = row.isActualPeriod
+          ? `DST-SEC-${packCompact}`
+          : `DST-${packCompact}-${boxSeq}`;
+        const refDate = row.endDate || row.packingDate;
+        const txTime =
+          refDate && /^\d{4}-\d{2}-\d{2}$/.test(refDate.trim())
+            ? `${refDate.trim()} 08:00`
+            : formatNowTimestamp();
+
+        newTxs.push({
+          id: nextTxId++,
+          time: txTime,
+          type: 'STOCK_IN',
+          itemCode: materialId,
+          itemName: item.name,
+          qtyDelta: Number(qty.toFixed(2)),
+          beforeStock,
+          afterStock,
+          toLocation: targetDustLoc,
+          barcode: barcodeId,
+          batchNo: row.isActualPeriod
+            ? `${row.startDate || ''}..${row.endDate || ''}`
+            : row.packingDate || undefined,
+          lotId,
+          cartonNo: boxSeq,
+          gradeCode: item.grade,
+          actualPeriodStart: row.startDate || undefined,
+          actualPeriodEnd: row.endDate || undefined,
+          operator: user.username,
+          note: `Secondary Dust → Connect Primary ${targetDustLoc} (${sourceFile})`,
+          dustMeta: {
+            unit: row.unit || 'kg',
+            materialType: row.materialType || 'SCRAP',
+            packingDate: row.packingDate || row.endDate || undefined,
+            bestBeforeDate:
+              row.bestBeforeDate || addMonthsIso(row.packingDate || row.endDate || '', 6) || undefined,
+            startDate: row.startDate || undefined,
+            endDate: row.endDate || undefined,
+            isActualPeriod: Boolean(row.isActualPeriod),
+          },
+        });
       }
-
-      const beforeStock = item.stock;
-      const afterStock = Number((beforeStock + qty).toFixed(2));
-      item.stock = afterStock;
-
-      const boxSeq = row.isActualPeriod
-        ? 'ACT'
-        : extractBoxSeqFromDustBarcode(barcodeId);
-      const packCompact =
-        (row.packingDate || row.endDate || '').replace(/-/g, '').slice(2, 8) || '261210';
-      const lotId = row.isActualPeriod
-        ? `DST-SEC-${packCompact}`
-        : `DST-${packCompact}-${boxSeq}`;
-      const refDate = row.endDate || row.packingDate;
-      const txTime =
-        refDate && /^\d{4}-\d{2}-\d{2}$/.test(refDate.trim())
-          ? `${refDate.trim()} 08:00`
-          : formatNowTimestamp();
-
-      newTxs.push({
-        id: nextTxId++,
-        time: txTime,
-        type: 'STOCK_IN',
-        itemCode: materialId,
-        itemName: item.name,
-        qtyDelta: Number(qty.toFixed(2)),
-        beforeStock,
-        afterStock,
-        toLocation: '8100',
-        barcode: barcodeId,
-        batchNo: row.isActualPeriod
-          ? `${row.startDate || ''}..${row.endDate || ''}`
-          : row.packingDate || undefined,
-        lotId,
-        cartonNo: boxSeq,
-        gradeCode: item.grade,
-        actualPeriodStart: row.startDate || undefined,
-        actualPeriodEnd: row.endDate || undefined,
-        operator: user.username,
-        note: `Secondary Dust → Connect Primary 8100 (${sourceFile})`,
-        dustMeta: {
-          unit: row.unit || 'kg',
-          materialType: row.materialType || 'SCRAP',
-          packingDate: row.packingDate || row.endDate || undefined,
-          bestBeforeDate:
-            row.bestBeforeDate || addMonthsIso(row.packingDate || row.endDate || '', 6) || undefined,
-          startDate: row.startDate || undefined,
-          endDate: row.endDate || undefined,
-          isActualPeriod: Boolean(row.isActualPeriod),
-        },
-      });
 
       addedCount += 1;
       totalAddedKg = Number((totalAddedKg + qty).toFixed(2));
@@ -5162,6 +5113,491 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
+  const uploadNtmBomRatios = (rules: NtmBomRatioRule[], sourceFile: string) => {
+    if (state.currentUser?.role === 'VIEWER') return;
+    const actor = state.currentUser?.username ?? 'admin';
+    const timestamp = formatNowTimestamp();
+    setState((prev) => {
+      const nextAuditId = nextUniqueId(prev.auditLogs, 100);
+      return {
+        ...prev,
+        ntmBomRatios: rules,
+        auditLogs: [
+          {
+            id: nextAuditId,
+            time: timestamp,
+            user: actor,
+            action: 'UPLOAD_NTM_BOM_RATIO',
+            target: `ntm_bom_ratio (${sourceFile})`,
+            detail: `Uploaded ${rules.length} Secondary NTM BOM Ratio rules`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
+  };
+
+  const uploadNtmProdGrRecords = (
+    records: NtmSapProdGrRecord[],
+    sourceFile: string
+  ): ActionResult => {
+    if (state.currentUser?.role === 'VIEWER') {
+      return { ok: false, message: t.messages.readOnlyBlocked };
+    }
+    if (!state.interfaceSettings.sap.enabled) {
+      return { ok: false, message: t.messages.interfaceSapDisabled };
+    }
+    const actor = state.currentUser?.username ?? 'admin';
+    const timestamp = formatNowTimestamp();
+    setState((prev) => {
+      const nextAuditId = nextUniqueId(prev.auditLogs, 100);
+      return {
+        ...prev,
+        ntmProdGrRecords: records,
+        auditLogs: [
+          {
+            id: nextAuditId,
+            time: timestamp,
+            user: actor,
+            action: 'UPLOAD_NTM_SAP_PROD_GR',
+            target: `ntm_sap_prod_gr (${sourceFile})`,
+            detail: `Uploaded ${records.length} SAP Secondary Production GR rows`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
+    return {
+      ok: true,
+      message: `Uploaded ${records.length} SAP Production GR rows (${sourceFile})`,
+    };
+  };
+
+  const uploadNtmProdGiRecords = (
+    records: NtmSapProdGiRecord[],
+    sourceFile: string
+  ): ActionResult => {
+    if (state.currentUser?.role === 'VIEWER') {
+      return { ok: false, message: t.messages.readOnlyBlocked };
+    }
+    if (!state.interfaceSettings.sap.enabled) {
+      return { ok: false, message: t.messages.interfaceSapDisabled };
+    }
+    const actor = state.currentUser?.username ?? 'admin';
+    const timestamp = formatNowTimestamp();
+    const totalKg = records.reduce((acc, r) => acc + r.giKg, 0);
+    setState((prev) => {
+      const nextAuditId = nextUniqueId(prev.auditLogs, 100);
+      return {
+        ...prev,
+        ntmProdGiRecords: records,
+        auditLogs: [
+          {
+            id: nextAuditId,
+            time: timestamp,
+            user: actor,
+            action: 'UPLOAD_NTM_SAP_PROD_GI',
+            target: `ntm_sap_prod_gi (${sourceFile})`,
+            detail: `Uploaded ${records.length} SAP Secondary Production GI rows (${totalKg.toLocaleString('id-ID')} kg)`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
+    return {
+      ok: true,
+      message: `Uploaded ${records.length} SAP Production GI rows (${totalKg.toLocaleString('id-ID')} kg)`,
+    };
+  };
+
+  const resetDefaultNtmProdGrGi = () => {
+    if (state.currentUser?.role === 'VIEWER') return;
+    const actor = state.currentUser?.username ?? 'admin';
+    const timestamp = formatNowTimestamp();
+    setState((prev) => {
+      const nextAuditId = nextUniqueId(prev.auditLogs, 100);
+      return {
+        ...prev,
+        ntmBomRatios: INITIAL_NTM_BOM_RATIOS,
+        ntmProdGrRecords: INITIAL_NTM_PROD_GR_RECORDS,
+        ntmProdGiRecords: INITIAL_NTM_PROD_GI_RECORDS,
+        auditLogs: [
+          {
+            id: nextAuditId,
+            time: timestamp,
+            user: actor,
+            action: 'RESET_NTM_SAP_GR_GI',
+            target: 'ntm_sap_gr_gi',
+            detail: 'Loaded 1-Cycle SAP Production GR/GI & NTM BOM Ratio dataset',
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
+  };
+
+  const clearNtmProdGrGi = () => {
+    if (state.currentUser?.role === 'VIEWER') return;
+    const actor = state.currentUser?.username ?? 'admin';
+    const timestamp = formatNowTimestamp();
+    setState((prev) => {
+      const nextAuditId = nextUniqueId(prev.auditLogs, 100);
+      return {
+        ...prev,
+        ntmProdGrRecords: [],
+        ntmProdGiRecords: [],
+        auditLogs: [
+          {
+            id: nextAuditId,
+            time: timestamp,
+            user: actor,
+            action: 'CLEAR_NTM_SAP_GR_GI',
+            target: 'ntm_sap_gr_gi',
+            detail: 'Cleared SAP Secondary Production GR & GI records',
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
+  };
+
+  const syncSapSecondaryBoms = (): ActionResult => {
+    if (state.currentUser?.role === 'VIEWER') {
+      return { ok: false, message: t.messages.readOnlyBlocked };
+    }
+    const actor = state.currentUser?.username ?? 'admin';
+    const timestamp = formatNowTimestamp();
+    setState((prev) => {
+      const nextAuditId = nextUniqueId(prev.auditLogs, 100);
+      return {
+        ...prev,
+        finishProductCatalog: mergeFinishProductCatalog(prev.finishProductCatalog),
+        secondaryBoms: mergeSecondaryBoms(prev.secondaryBoms),
+        ntmBomRatios: mergeNtmBomRatios(prev.ntmBomRatios),
+        ntmConversionRules: mergeNtmConversionRules(prev.ntmConversionRules),
+        bomUploadMeta: {
+          ...INITIAL_BOM_UPLOAD_META,
+          ...prev.bomUploadMeta,
+        },
+        auditLogs: [
+          {
+            id: nextAuditId,
+            time: timestamp,
+            user: actor,
+            action: 'SYNC_SAP_SECONDARY_BOMS',
+            target: 'secondary_sap_boms',
+            detail:
+              'Synchronized SAP Master BOM Finish Good (62 SKUs) & Filter In-house (30 SKUs) into Secondary catalog, Cut-Rag BOM, NTM ratios, and waste conversion rules',
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
+    return {
+      ok: true,
+      message: t.traceability.sapMasterBomSynced,
+    };
+  };
+
+  const recordMb51ValidationCheck = (
+    fileName: string,
+    signature: string,
+    report: Mb51ValidationReport,
+    slocMappingSummary: string
+  ): ActionResult => {
+    const user = state.currentUser;
+    if (!user || user.role !== 'ADMIN') {
+      return { ok: false, message: t.messages.mb51AdminOnly };
+    }
+    const timestamp = formatNowTimestamp();
+    const snapshot: Mb51SyncSnapshot = {
+      id: `mb51-val-${Date.now()}`,
+      syncedAt: timestamp,
+      syncedBy: user.username,
+      fileName: fileName || 'sap_mb51_history.xlsx',
+      signature,
+      mode: 'VALIDATE_ONLY',
+      cutoverDate: timestamp.slice(0, 10),
+      totalRows: report.validRows,
+      uniqueDocuments: report.uniqueDocuments,
+      appliedItemsCount: 0,
+      newItemsCreated: 0,
+      totalDeltaKg: 0,
+      slocMappingSummary,
+      notes: `Matched ${report.matchedGroups}, Variance/Missing ${report.discrepancyGroups}, Docs matched ${report.matchedDocCount}/${report.uniqueDocuments}`,
+    };
+
+    setState((prev) => {
+      const nextAuditId = nextUniqueId(prev.auditLogs, 100);
+      return {
+        ...prev,
+        mb51SyncHistory: [snapshot, ...prev.mb51SyncHistory].slice(0, 50),
+        auditLogs: [
+          {
+            id: nextAuditId,
+            time: timestamp,
+            user: user.username,
+            action: 'MB51_VALIDATE_HISTORY',
+            target: `mb51 (${fileName})`,
+            detail: `SAP MB51 In/Out validation: ${report.validRows} rows · ${report.uniqueDocuments} docs (${report.matchedDocCount} matched in WMS) · ${report.matchedGroups} groups matched, ${report.discrepancyGroups} discrepancies`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
+
+    return {
+      ok: true,
+      message: t.messages.mb51ValidatedLogged(
+        fileName || 'sap_mb51_history.xlsx',
+        report.uniqueDocuments,
+        report.matchedGroups,
+        report.discrepancyGroups
+      ),
+    };
+  };
+
+  const applyMb51BeginningBalance = (
+    entries: Mb51BeginningBalanceEntry[],
+    options: Mb51BeginningBalanceApplyOptions
+  ): ActionResult => {
+    const user = state.currentUser;
+    if (!user || user.role !== 'ADMIN') {
+      return { ok: false, message: t.messages.mb51AdminOnly };
+    }
+    if (
+      !options.allowReapplyDuplicateSignature &&
+      options.uploadSignature &&
+      state.mb51AppliedSignatures.includes(options.uploadSignature)
+    ) {
+      return {
+        ok: false,
+        message: t.messages.mb51DuplicateBlocked(options.sourceFile || 'mb51.xlsx'),
+      };
+    }
+    if (!entries || entries.length === 0) {
+      return { ok: false, message: t.messages.mb51NoRowsSelected };
+    }
+
+    const timestamp = formatNowTimestamp();
+    const cutoverDate = options.cutoverDate?.trim() || timestamp.slice(0, 10);
+    const cutoverTime = `${cutoverDate} 08:00`;
+
+    const itemMap = new Map<string, StockItem>();
+    state.items.forEach((it) => {
+      itemMap.set(it.code.trim().toUpperCase(), { ...it });
+    });
+
+    const workingTxs: StockTransaction[] = [...state.transactions];
+    let nextTxId = nextUniqueId(workingTxs, 650);
+
+    const createdTxs: StockTransaction[] = [];
+    let appliedCount = 0;
+    let newItemsCreated = 0;
+    let totalAbsDelta = 0;
+    const mappingUsed = new Set<string>();
+
+    for (const entry of entries) {
+      const codeRaw = entry.material.trim();
+      const codeKey = codeRaw.toUpperCase();
+      if (!codeRaw || entry.targetQty < -0.0001) continue;
+
+      let item = itemMap.get(codeKey);
+      if (!item) {
+        if (!options.autoCreateMissingItems) continue;
+        const descUpper = (entry.materialDescription || '').toUpperCase();
+        const inferredCat =
+          entry.targetSloc === '8100'
+            ? 'Dust / Scrap'
+            : descUpper.includes('FILTER')
+            ? 'Filter / NTM'
+            : descUpper.includes('TIP PAPER') ||
+              descUpper.includes('LINER') ||
+              descUpper.includes('FRAME') ||
+              descUpper.includes('CARTON') ||
+              descUpper.includes('PACK')
+            ? 'NTM Packaging'
+            : codeKey.startsWith('9')
+            ? 'Sparepart / Eng'
+            : 'SAP Material';
+        const inferredGrade =
+          entry.targetSloc === '8100'
+            ? 'DST'
+            : inferredCat === 'Filter / NTM'
+            ? 'FLT'
+            : inferredCat === 'NTM Packaging'
+            ? 'NTM'
+            : inferredCat === 'Sparepart / Eng'
+            ? 'SP'
+            : 'SAP';
+
+        item = {
+          code: codeRaw,
+          name: entry.materialDescription.trim() || codeRaw,
+          category: inferredCat,
+          grade: inferredGrade,
+          stock: 0,
+          minThreshold: 100,
+          qtyRule: `MB51 Beginning Balance (${entry.baseUom || 'KG'})`,
+        };
+        itemMap.set(codeKey, item);
+        newItemsCreated += 1;
+      }
+
+      const slocBals = computeSlocBalances(
+        workingTxs,
+        item.code,
+        item.stock,
+        isDustCategoryItem(item) ? '8100' : '8000'
+      );
+      const currentSlocBal = Number(
+        getSlocQtyFromSummary(slocBals, entry.targetSloc).toFixed(2)
+      );
+      const rawDelta = Number((entry.targetQty - currentSlocBal).toFixed(2));
+
+      if (options.skipMatched && Math.abs(rawDelta) <= 0.01) continue;
+      if (options.mode === 'SEED_POSITIVE_ONLY' && rawDelta <= 0.01) continue;
+      if (Math.abs(rawDelta) <= 0.01) continue;
+
+      const is7100 = entry.targetSloc === '7100';
+      const docRef = entry.sampleDocs[0]
+        ? `MB51-${entry.sampleDocs[0]}`
+        : `MB51-BEG-${cutoverDate}`;
+      const noteText = `[MB51 Beginning Balance · ${options.mode}] SAP SLOC ${entry.sapSloc} → ${formatSlocLabel(
+        entry.targetSloc
+      )} · In +${entry.inQty.toLocaleString('id-ID')} / Out -${entry.outQty.toLocaleString(
+        'id-ID'
+      )} ${entry.baseUom} · Net ${entry.targetQty.toLocaleString('id-ID')} (WMS prev ${currentSlocBal.toLocaleString(
+        'id-ID'
+      )})`;
+
+      if (is7100) {
+        const isAdd = rawDelta > 0;
+        const absDelta = Number(Math.abs(rawDelta).toFixed(2));
+        const tx: StockTransaction = {
+          id: nextTxId++,
+          time: cutoverTime,
+          type: isAdd ? 'ADJUST_ADD' : 'ADJUST_SUB',
+          itemCode: item.code,
+          itemName: item.name,
+          qtyDelta: 0,
+          transferQty: absDelta,
+          beforeStock: currentSlocBal,
+          afterStock: Number(Math.max(0, entry.targetQty).toFixed(2)),
+          barcode: docRef,
+          toLocation: isAdd ? '7100' : undefined,
+          fromLocation: isAdd ? undefined : '7100',
+          batchNo: entry.sampleBatches[0] || undefined,
+          poNo: entry.sampleDocs[0] || entry.sampleOrders[0] || undefined,
+          docRef,
+          gradeCode: item.grade,
+          operator: user.username,
+          note: noteText,
+        };
+        createdTxs.push(tx);
+        workingTxs.unshift(tx);
+        appliedCount += 1;
+        totalAbsDelta = Number((totalAbsDelta + absDelta).toFixed(2));
+        mappingUsed.add(`${entry.sapSloc}→7100`);
+      } else {
+        const beforeStock = item.stock;
+        const afterStock = Math.max(0, Number((beforeStock + rawDelta).toFixed(2)));
+        const effectiveSigned = Number((afterStock - beforeStock).toFixed(2));
+        if (Math.abs(effectiveSigned) <= 0.01) continue;
+        item.stock = afterStock;
+        const isAdd = effectiveSigned > 0;
+        const absDelta = Number(Math.abs(effectiveSigned).toFixed(2));
+        const tx: StockTransaction = {
+          id: nextTxId++,
+          time: cutoverTime,
+          type: isAdd ? 'ADJUST_ADD' : 'ADJUST_SUB',
+          itemCode: item.code,
+          itemName: item.name,
+          qtyDelta: effectiveSigned,
+          beforeStock,
+          afterStock,
+          barcode: docRef,
+          toLocation: isAdd ? entry.targetSloc : undefined,
+          fromLocation: isAdd ? undefined : entry.targetSloc,
+          batchNo: entry.sampleBatches[0] || undefined,
+          poNo: entry.sampleDocs[0] || entry.sampleOrders[0] || undefined,
+          docRef,
+          gradeCode: item.grade,
+          operator: user.username,
+          note: noteText,
+        };
+        createdTxs.push(tx);
+        workingTxs.unshift(tx);
+        appliedCount += 1;
+        totalAbsDelta = Number((totalAbsDelta + absDelta).toFixed(2));
+        mappingUsed.add(`${entry.sapSloc}→${entry.targetSloc}`);
+      }
+    }
+
+    if (appliedCount === 0) {
+      return { ok: false, message: t.messages.mb51NoRowsSelected };
+    }
+
+    const updatedItems = Array.from(itemMap.values());
+    const mergedTxs = [...createdTxs.reverse(), ...state.transactions].sort((a, b) => {
+      const cmp = b.time.localeCompare(a.time);
+      return cmp !== 0 ? cmp : b.id - a.id;
+    });
+
+    const slocMappingSummary = Array.from(mappingUsed).join(', ');
+    const snapshot: Mb51SyncSnapshot = {
+      id: `mb51-sync-${Date.now()}`,
+      syncedAt: timestamp,
+      syncedBy: user.username,
+      fileName: options.sourceFile || 'sap_mb51_history.xlsx',
+      signature: options.uploadSignature,
+      mode: options.mode,
+      cutoverDate,
+      totalRows: entries.length,
+      uniqueDocuments: new Set(entries.flatMap((e) => e.sampleDocs)).size,
+      appliedItemsCount: appliedCount,
+      newItemsCreated,
+      totalDeltaKg: totalAbsDelta,
+      slocMappingSummary,
+      notes: `Cut-over ${cutoverDate} · ${appliedCount} adjustment(s), ${newItemsCreated} new items`,
+    };
+
+    setState((prev) => {
+      const nextAuditId = nextUniqueId(prev.auditLogs, 100);
+      const sigSet = new Set(prev.mb51AppliedSignatures);
+      if (options.uploadSignature) sigSet.add(options.uploadSignature);
+      return {
+        ...prev,
+        items: updatedItems,
+        transactions: mergedTxs,
+        mb51SyncHistory: [snapshot, ...prev.mb51SyncHistory].slice(0, 50),
+        mb51AppliedSignatures: Array.from(sigSet),
+        auditLogs: [
+          {
+            id: nextAuditId,
+            time: timestamp,
+            user: user.username,
+            action: 'MB51_BEGINNING_BALANCE',
+            target: `stock_transactions (${options.sourceFile})`,
+            detail: `ADMIN Beginning Balance (${options.mode} · ${cutoverDate}): ${appliedCount} SLOC groups adjusted (${totalAbsDelta.toLocaleString(
+              'id-ID'
+            )} total delta), ${newItemsCreated} new items registered [${slocMappingSummary}]`,
+          },
+          ...prev.auditLogs,
+        ],
+      };
+    });
+
+    return {
+      ok: true,
+      message: t.messages.mb51AppliedSuccess(
+        appliedCount,
+        totalAbsDelta.toLocaleString('id-ID'),
+        newItemsCreated
+      ),
+    };
+  };
+
   return (
     <WmsContext.Provider
       value={{
@@ -5171,17 +5607,6 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         theme,
         setTheme,
         t,
-        authReady,
-        cloudUser,
-        cloudWorkspaceId,
-        cloudSeeded,
-        cloudBusy,
-        cloudError,
-        connectGoogleCloud,
-        connectMicrosoftCloud,
-        disconnectGoogleCloud,
-        syncBaselineToCloud,
-        inviteCloudMember,
         login,
         setWorkspace,
         logout,
@@ -5206,6 +5631,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         bulkUpsertReferences,
         upsertUser,
         saveAlertSettings,
+        saveInterfaceSettings,
+        resetInterfaceSettings,
+        exportWorkspaceBackup,
+        importWorkspaceBackup,
         canViewPage,
         saveRolePermissions,
         isDuplicateCarton,
@@ -5234,6 +5663,16 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         uploadNtmWasteRecords,
         loadDefaultNtmWasteRecords,
         clearNtmWasteRecords,
+        uploadNtmBomRatios,
+        uploadNtmProdGrRecords,
+        uploadNtmProdGiRecords,
+        resetDefaultNtmProdGrGi,
+        clearNtmProdGrGi,
+        syncSapSecondaryBoms,
+        mb51SyncHistory: state.mb51SyncHistory,
+        mb51AppliedSignatures: state.mb51AppliedSignatures,
+        recordMb51ValidationCheck,
+        applyMb51BeginningBalance,
       }}
     >
       {children}

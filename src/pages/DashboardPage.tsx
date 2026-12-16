@@ -74,6 +74,9 @@ export function DashboardPage({
     ntmLotMappings,
     ntmConversionRules,
     ntmWasteRecords,
+    ntmBomRatios,
+    ntmProdGrRecords,
+    ntmProdGiRecords,
     canViewPage,
     t,
   } = useWms();
@@ -472,10 +475,33 @@ export function DashboardPage({
       computeNtmTraceability(
         ntmLotMappings,
         ntmConversionRules,
-        ntmWasteRecords
+        ntmWasteRecords,
+        ntmProdGrRecords,
+        ntmProdGiRecords,
+        ntmBomRatios,
+        bomHierarchy
       ),
-    [ntmLotMappings, ntmConversionRules, ntmWasteRecords]
+    [
+      ntmLotMappings,
+      ntmConversionRules,
+      ntmWasteRecords,
+      ntmProdGrRecords,
+      ntmProdGiRecords,
+      ntmBomRatios,
+      bomHierarchy,
+    ]
   );
+
+  const primaryBlockedStockKg = useMemo(() => {
+    let total = 0;
+    for (const tx of transactions) {
+      if (tx.reversed || tx.type !== 'STOCK_IN') continue;
+      if (tx.blockStatus === 'BLOCKED' || (tx.isBlockStock && tx.blockStatus !== 'RELEASED')) {
+        total += Math.abs(tx.qtyDelta);
+      }
+    }
+    return Number(total.toFixed(2));
+  }, [transactions]);
 
   const secondaryDustStats = useMemo(() => {
     const dustRows = wasteSnapshot.traceRows.filter(
@@ -555,6 +581,11 @@ export function DashboardPage({
         traced: ntmSnapshot.totalTracedToAjuKg,
         untraced: ntmSnapshot.totalUntracedKg,
       },
+      {
+        name: t.dashboard.secChartCatNtmGi,
+        traced: ntmSnapshot.totalGiTracedToAjuKg,
+        untraced: ntmSnapshot.totalGiUntracedKg,
+      },
     ];
 
     return {
@@ -580,6 +611,7 @@ export function DashboardPage({
     t.dashboard.secChartCatDust8100,
     t.dashboard.secChartCatNtmWaste,
     t.dashboard.secChartCatNtmConv,
+    t.dashboard.secChartCatNtmGi,
   ]);
 
   const recentTransactions = useMemo(() => {
@@ -714,13 +746,23 @@ export function DashboardPage({
             <p className="font-display text-display-lg text-light-secondary tabular-nums">
               {ntmSnapshot.totalWasteKg.toLocaleString('id-ID')} kg
             </p>
-            <p className="font-body text-body-md text-light-on-surface-variant tabular-nums">
-              {t.dashboard.secKpiNtmDesc(
-                ntmSnapshot.totalConvertedSourceKg.toLocaleString('id-ID'),
-                ntmSnapshot.totalMappedLots,
-                ntmLotMappings.length
-              )}
-            </p>
+            <div className="flex flex-col gap-0.5 font-body text-body-md text-light-on-surface-variant tabular-nums">
+              <span>
+                {t.dashboard.secKpiNtmDesc(
+                  ntmSnapshot.totalConvertedSourceKg.toLocaleString('id-ID'),
+                  ntmSnapshot.totalMappedLots,
+                  ntmLotMappings.length
+                )}
+              </span>
+              <span className="font-mono text-label-sm text-light-primary">
+                {t.dashboard.secKpiNtmGiDesc(
+                  ntmSnapshot.totalGiConsumedKg.toLocaleString('id-ID'),
+                  ntmSnapshot.totalRemainingPurchaseKg.toLocaleString('id-ID'),
+                  ntmSnapshot.totalMappedLots,
+                  ntmLotMappings.length
+                )}
+              </span>
+            </div>
           </article>
 
           <article className="h-full rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg flex flex-col justify-between gap-gutter-xs">
@@ -1012,26 +1054,32 @@ export function DashboardPage({
                               -
                             </span>
                           ) : (
-                            <div className="flex flex-col gap-1">
+                            <div className="divide-y divide-light-outline-variant/60">
                               {row.allocations.slice(0, 4).map((a, idx) => (
                                 <div
                                   key={`${a.txId}-${idx}`}
-                                  className="font-mono text-label-sm text-light-on-surface tabular-nums"
+                                  className="py-1 first:pt-0 last:pb-0 flex items-baseline justify-between gap-3 font-mono text-label-sm tabular-nums"
                                 >
-                                  <span className="text-light-primary font-semibold">
-                                    {a.itemName}
-                                  </span>{' '}
-                                  ({a.itemCode})
-                                  {a.bomSharePct !== undefined ? ` ${a.bomSharePct}%` : ''} ·{' '}
-                                  {a.lotId} · CY {a.cropYear} ·{' '}
-                                  {a.ajuNumbers[0] || a.poNumbers[0] || '-'} (
-                                  {a.allocatedQty.toLocaleString('id-ID')} kg)
+                                  <div className="min-w-0 text-light-on-surface">
+                                    <span className="text-light-primary font-semibold">
+                                      {a.itemName}
+                                    </span>{' '}
+                                    <span className="text-light-on-surface-variant">
+                                      ({a.itemCode}
+                                      {a.bomSharePct !== undefined ? ` · ${a.bomSharePct}%` : ''}) ·{' '}
+                                      {a.lotId} · CY {a.cropYear} ·{' '}
+                                      {a.ajuNumbers[0] || a.poNumbers[0] || '-'}
+                                    </span>
+                                  </div>
+                                  <span className="font-semibold text-light-on-surface whitespace-nowrap shrink-0">
+                                    {a.allocatedQty.toLocaleString('id-ID')} kg
+                                  </span>
                                 </div>
                               ))}
                               {row.allocations.length > 4 && (
-                                <span className="font-mono text-label-sm text-light-on-surface-variant">
+                                <div className="pt-1 font-mono text-label-sm text-light-on-surface-variant">
                                   +{row.allocations.length - 4} tobacco materials
-                                </span>
+                                </div>
                               )}
                             </div>
                           )}
@@ -1134,14 +1182,24 @@ export function DashboardPage({
                         {r.allocations.length === 0 ? (
                           <span className="text-light-on-surface-variant">-</span>
                         ) : (
-                          r.allocations.map((a, idx) => (
-                            <div key={`${a.wmsLot}-${idx}`} className="tabular-nums">
-                              {a.wmsLot} / {a.originalLot} ·{' '}
-                              <span className={a.ajuNo ? 'text-success' : 'text-warning'}>
-                                {a.ajuNo || 'MISSING_AJU'}
-                              </span>
-                            </div>
-                          ))
+                          <div className="divide-y divide-light-outline-variant/60">
+                            {r.allocations.map((a, idx) => (
+                              <div
+                                key={`${a.wmsLot}-${idx}`}
+                                className="py-1 first:pt-0 last:pb-0 flex items-baseline justify-between gap-3 tabular-nums"
+                              >
+                                <span className="min-w-0">
+                                  {a.wmsLot} · {a.originalLot} ·{' '}
+                                  <span className={a.ajuNo ? 'text-success font-medium' : 'text-warning font-medium'}>
+                                    {a.ajuNo || 'MISSING_AJU'}
+                                  </span>
+                                </span>
+                                <span className="font-semibold text-light-on-surface whitespace-nowrap shrink-0">
+                                  {a.allocatedSourceKg.toLocaleString('id-ID')} kg
+                                </span>
+                              </div>
+                            ))}
+                          </div>
                         )}
                       </td>
                       <td className="px-3 py-3 font-mono text-label-sm whitespace-nowrap">
@@ -1301,6 +1359,90 @@ export function DashboardPage({
             )}
           </p>
         </article>
+      </section>
+
+      {/* Section 1A: Primary Audit Readiness & Storage Location Balances Strip */}
+      <section
+        aria-label={t.dashboard.primaryReadinessTitle}
+        className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-md flex flex-col gap-gutter-sm"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
+          <h3 className="font-label text-label-lg text-light-on-surface">
+            {t.dashboard.primaryReadinessTitle}
+          </h3>
+          {canTrace && (
+            <button
+              type="button"
+              onClick={() => onNavigate('traceability')}
+              className="inline-flex items-center gap-1 font-label text-label-sm text-light-primary hover:underline whitespace-nowrap shrink-0"
+            >
+              <span>{t.dashboard.primaryReadinessInspect}</span>
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-gutter-sm">
+          <button
+            type="button"
+            onClick={() => (onOpenSloc ? onOpenSloc('ALL', 'matrix') : onNavigate('saldo'))}
+            className="text-left rounded-DEFAULT border border-light-outline-variant/80 bg-light-surface-container-low/50 px-3 py-2.5 hover:border-light-primary/60 transition-colors"
+          >
+            <div className="font-label text-label-sm text-light-on-surface-variant">
+              {t.dashboard.primaryReadinessBlocked}
+            </div>
+            <div
+              className={`font-mono text-title-md tabular-nums mt-0.5 ${
+                primaryBlockedStockKg > 0 ? 'text-warning' : 'text-success'
+              }`}
+            >
+              {primaryBlockedStockKg.toLocaleString('id-ID')} kg
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => (onOpenSloc ? onOpenSloc('7100', 'matrix') : onNavigate('saldo'))}
+            className="text-left rounded-DEFAULT border border-light-outline-variant/80 bg-light-surface-container-low/50 px-3 py-2.5 hover:border-light-primary/60 transition-colors"
+          >
+            <div className="font-label text-label-sm text-light-on-surface-variant">
+              {t.dashboard.primaryReadinessWip}
+            </div>
+            <div className="font-mono text-title-md text-light-primary tabular-nums mt-0.5">
+              {slocOverview.shopFloor7100Total.toLocaleString('id-ID')} kg
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => (onOpenSloc ? onOpenSloc('8100', 'matrix') : onNavigate('saldo'))}
+            className="text-left rounded-DEFAULT border border-light-outline-variant/80 bg-light-surface-container-low/50 px-3 py-2.5 hover:border-light-primary/60 transition-colors"
+          >
+            <div className="font-label text-label-sm text-light-on-surface-variant">
+              {t.dashboard.primaryReadinessDust8100}
+            </div>
+            <div className="font-mono text-title-md text-light-secondary tabular-nums mt-0.5">
+              {slocOverview.warehouse8100Total.toLocaleString('id-ID')} kg
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('traceability')}
+            className="text-left rounded-DEFAULT border border-light-outline-variant/80 bg-light-surface-container-low/50 px-3 py-2.5 hover:border-light-primary/60 transition-colors"
+          >
+            <div className="font-label text-label-sm text-light-on-surface-variant">
+              {t.dashboard.primaryReadinessFifoTraced}
+            </div>
+            <div
+              className={`font-mono text-title-md tabular-nums mt-0.5 ${
+                Number(wasteSnapshot.pct) >= 99 ? 'text-success' : 'text-warning'
+              }`}
+            >
+              {wasteSnapshot.pct}%
+            </div>
+          </button>
+        </div>
       </section>
 
       {/* Section 1B: Storage Location Distribution (Chamber 1-5 & Gudang Besar 8000) */}

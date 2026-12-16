@@ -56,8 +56,13 @@ function WmsAppContent() {
     nonce: number;
   } | null>(null);
 
-  const isPageAllowedInWorkspace = (page: PageId) =>
-    activeWorkspace === 'SECONDARY' ? SECONDARY_ALLOWED_PAGES.includes(page) : true;
+  const isPageAllowedInWorkspace = (page: PageId) => {
+    if (activeWorkspace !== 'SECONDARY') return true;
+    if (currentUser?.role === 'ADMIN' && (page === 'setting' || page === 'peringatan')) {
+      return true;
+    }
+    return SECONDARY_ALLOWED_PAGES.includes(page);
+  };
 
   const firstAllowedPage = useMemo(() => {
     if (!currentUser) return 'dashboard';

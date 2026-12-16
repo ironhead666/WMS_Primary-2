@@ -405,6 +405,9 @@ export function computeSlocBalances(
           balances['7100'] = Number(Math.max(0, balances['7100'] - qty).toFixed(2));
         }
       }
+    } else if (tx.type === 'ADJUST_SUB' && tx.fromLocation === '7100' && tx.qtyDelta === 0) {
+      const subQty = Math.abs(tx.transferQty ?? 0);
+      balances['7100'] = Number(Math.max(0, balances['7100'] - subQty).toFixed(2));
     } else if (tx.type === 'STOCK_OUT' || tx.type === 'ADJUST_SUB') {
       const qty = Math.abs(tx.qtyDelta);
       const from = normalizeAnySloc(tx.fromLocation, inferredWarehouse);

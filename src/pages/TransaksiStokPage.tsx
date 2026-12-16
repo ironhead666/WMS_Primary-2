@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -11,6 +11,7 @@ import {
   Info,
   Lock,
   PackageMinus,
+  Plus,
   QrCode,
   RefreshCw,
   ScanBarcode,
@@ -51,6 +52,7 @@ import { extractCartonFromReclaimBarcode } from '../utils/reclaimParser';
 import { extractBoxSeqFromDustBarcode } from '../utils/dustParser';
 import {
   downloadMesGiTemplate,
+  downloadSapGiBzTemplate,
   ParsedMesGiRow,
   parseMesGiWorkbook,
   SAMPLE_MES_GI_ROWS,
@@ -126,6 +128,7 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
     references,
     transactions,
     alertSettings,
+    interfaceSettings,
     canViewPage,
     isDuplicateCarton,
     recordTransaction,
@@ -147,10 +150,12 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
     [references.crop_year]
   );
 
-  const [barcodeInput, setBarcodeInput] = useState('040501J01250004120180');
+  const barcodeInputRef = useRef<HTMLInputElement>(null);
+  const [barcodeInput, setBarcodeInput] = useState('');
   const [transType, setTransType] = useState<TransactionType>('MOVE_TO_PRODUCTION');
   const [noScanTransfer, setNoScanTransfer] = useState(false);
   const [manualItemCode, setManualItemCode] = useState(items[0]?.code ?? '1000026302');
+  const [manualItemQuery, setManualItemQuery] = useState('');
   const [manualQty, setManualQty] = useState('');
   const [manualCropYear, setManualCropYear] = useState(
     cropYearOptions[cropYearOptions.length - 1]?.[1] ?? ''
@@ -428,6 +433,7 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
       });
       setFeedback({ ok: res.ok, text: res.message });
       if (res.ok) {
+        setBarcodeInput('');
         setPoNo('');
         setBlNo('');
         setAjuNo('');
@@ -435,6 +441,7 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
         setLotId('');
         setNote('');
         setAllowDuplicate(false);
+        barcodeInputRef.current?.focus();
       }
       return;
     }
@@ -886,6 +893,8 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
   const [mesGiFileName, setMesGiFileName] = useState('');
   const [mesGiError, setMesGiError] = useState<string | null>(null);
   const [mesGiManualCode, setMesGiManualCode] = useState(items[0]?.code ?? '');
+  const [mesGiItemQuery, setMesGiItemQuery] = useState('');
+  const mesGiInitPickRef = useRef(false);
   const [mesGiManualQty, setMesGiManualQty] = useState('');
   const [mesGiManualWo, setMesGiManualWo] = useState('');
   const [mesGiManualBatch, setMesGiManualBatch] = useState('');
@@ -919,6 +928,52 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
     };
   }, [items, transactions]);
 
+  useEffect(() => {
+    if (mesGiInitPickRef.current) return;
+    if ((wip7100ItemStats.byCode.get(mesGiManualCode) ?? 0) <= 0) {
+      const active7100Item = items.find(
+        (it) => (wip7100ItemStats.byCode.get(it.code) ?? 0) > 0
+      );
+      if (active7100Item) {
+        setMesGiManualCode(active7100Item.code);
+      }
+    }
+    mesGiInitPickRef.current = true;
+  }, [items, mesGiManualCode, wip7100ItemStats]);
+
+  const filteredManualItems = useMemo(() => {
+    const q = manualItemQuery.trim().toLowerCase();
+    if (!q) return items;
+    const list = items.filter(
+      (it) =>
+        it.code.toLowerCase().includes(q) ||
+        it.name.toLowerCase().includes(q) ||
+        it.category.toLowerCase().includes(q)
+    );
+    const curr = items.find((it) => it.code === manualItemCode);
+    if (curr && !list.some((it) => it.code === curr.code)) {
+      return [curr, ...list];
+    }
+    return list;
+  }, [items, manualItemQuery, manualItemCode]);
+
+  const filteredMesGiItems = useMemo(() => {
+    const q = mesGiItemQuery.trim().toLowerCase();
+    const list = !q
+      ? items
+      : items.filter(
+          (it) =>
+            it.code.toLowerCase().includes(q) ||
+            it.name.toLowerCase().includes(q) ||
+            it.category.toLowerCase().includes(q)
+        );
+    const curr = items.find((it) => it.code === mesGiManualCode);
+    if (curr && !list.some((it) => it.code === curr.code)) {
+      return [curr, ...list];
+    }
+    return list;
+  }, [items, mesGiItemQuery, mesGiManualCode]);
+
   const validMesGiRows = useMemo(() => mesGiRows.filter((r) => r.valid), [mesGiRows]);
   const validMesGiKg = useMemo(
     () => Number(validMesGiRows.reduce((sum, r) => sum + r.qty, 0).toFixed(2)),
@@ -930,9 +985,18 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
     [transactions]
   );
 
+  const canUseMesInterface = interfaceSettings.mes.enabled;
+  const canUseMesBatchUpload =
+    interfaceSettings.mes.enabled && interfaceSettings.mes.allowGiBatchUpload;
+
   const handleMesGiFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setMesGiError(null);
     setMesGiFeedback(null);
+    if (!canUseMesBatchUpload) {
+      setMesGiFeedback({ ok: false, text: t.messages.interfaceMesDisabled });
+      e.target.value = '';
+      return;
+    }
     const file = e.target.files?.[0];
     if (!file) return;
     try {
@@ -954,12 +1018,20 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
 
   const handleLoadSampleMesGi = () => {
     setMesGiError(null);
+    if (!canUseMesBatchUpload) {
+      setMesGiFeedback({ ok: false, text: t.messages.interfaceMesDisabled });
+      return;
+    }
     setMesGiFeedback(null);
     setMesGiRows(SAMPLE_MES_GI_ROWS);
     setMesGiFileName('sample_gi_mes_7100.xlsx');
   };
 
   const handleCommitMesGiUpload = () => {
+    if (!canUseMesBatchUpload) {
+      setMesGiFeedback({ ok: false, text: t.messages.interfaceMesDisabled });
+      return;
+    }
     if (validMesGiRows.length === 0) return;
     const res = bulkRecordMesGiFrom7100(
       validMesGiRows.map((r) => ({
@@ -984,12 +1056,16 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
   const handleManualMesGiSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setMesGiFeedback(null);
+    if (!canUseMesInterface) {
+      setMesGiFeedback({ ok: false, text: t.messages.interfaceMesDisabled });
+      return;
+    }
     const targetCode = mesGiManualCode || items[0]?.code || '';
     const res = recordTransaction({
       type: 'GOODS_ISSUE_MES',
       itemCode: targetCode,
       qty: Number(mesGiManualQty),
-      fromLocation: '7100',
+      fromLocation: interfaceSettings.mes.defaultGiSloc || '7100',
       barcode: '-',
       lotId: mesGiManualWo.trim() || undefined,
       batchNo: mesGiManualBatch.trim() || undefined,
@@ -1008,8 +1084,8 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
   };
 
   // Dust box-level state
-  const [dustFromDate, setDustFromDate] = useState('2025-12-01');
-  const [dustToDate, setDustToDate] = useState('2027-12-31');
+  const [dustFromDate, setDustFromDate] = useState('');
+  const [dustToDate, setDustToDate] = useState('');
   const [dustMaterialFilter, setDustMaterialFilter] = useState('ALL');
   const [dustStatusFilter, setDustStatusFilter] = useState<DustBoxStatusFilter>('AVAILABLE_8000');
   const [dustQuickScan, setDustQuickScan] = useState('');
@@ -1373,13 +1449,25 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
             {t.transaksi.subtitle}
           </p>
         </div>
-        <div
-          role="status"
-          aria-label={t.transaksi.scannerReady}
-          className="inline-flex items-center gap-1.5 font-label text-label-sm text-success whitespace-nowrap shrink-0"
-        >
-          <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span>{t.transaksi.scannerReady}</span>
+        <div className="flex flex-wrap items-center gap-gutter-sm">
+          <div
+            role="status"
+            aria-label={t.transaksi.scannerReady}
+            className="inline-flex items-center gap-1.5 font-label text-label-sm text-success whitespace-nowrap shrink-0"
+          >
+            <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{t.transaksi.scannerReady}</span>
+          </div>
+          {onNavigate && canViewPage('tambah-stok') && (
+            <button
+              type="button"
+              onClick={() => onNavigate('tambah-stok')}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors duration-state-change whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{t.saldo.addNewStock}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1535,6 +1623,7 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
                       className="w-5 h-5 absolute left-3 text-light-secondary"
                     />
                     <input
+                      ref={barcodeInputRef}
                       type="text"
                       value={barcodeInput}
                       onChange={(e) => {
@@ -1781,10 +1870,20 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
                 {(!isProdMode || noScanTransfer) && (
                   <div className="flex flex-col gap-gutter-md">
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-md">
-                      <label className="sm:col-span-2 flex flex-col gap-gutter-xs">
-                        <span className="font-label text-label-lg text-light-on-surface">
-                          {t.transaksi.selectItem}
-                        </span>
+                      <div className="sm:col-span-2 flex flex-col gap-gutter-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-gutter-xs">
+                          <span className="font-label text-label-lg text-light-on-surface">
+                            {t.transaksi.selectItem}
+                          </span>
+                          <input
+                            type="text"
+                            value={manualItemQuery}
+                            onChange={(e) => setManualItemQuery(e.target.value)}
+                            placeholder={t.common.quickSearchItemPlaceholder}
+                            aria-label={t.common.quickSearchItemPlaceholder}
+                            className="px-2.5 py-1 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-sm placeholder:text-light-outline focus:border-light-primary focus:outline-none w-48"
+                          />
+                        </div>
                         <select
                           value={manualItemCode}
                           onChange={(e) => {
@@ -1801,14 +1900,14 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
                           }}
                           className="w-full px-3 py-2.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
                         >
-                          {items.map((item) => (
+                          {filteredManualItems.map((item) => (
                             <option key={item.code} value={item.code}>
                               {item.name} ({item.code}) — {t.transaksi.saldoSuffix}:{' '}
                               {item.stock.toLocaleString('id-ID')} kg
                             </option>
                           ))}
                         </select>
-                      </label>
+                      </div>
 
                       <label className="flex flex-col gap-gutter-xs">
                         <span className="font-label text-label-lg text-light-on-surface">
@@ -3880,24 +3979,48 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
                 </button>
                 <button
                   type="button"
+                  onClick={downloadSapGiBzTemplate}
+                  className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest text-light-primary border border-light-primary/30 font-label text-label-sm hover:bg-light-primary/10 whitespace-nowrap"
+                >
+                  <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{t.transaksi.sapGiBzDownloadTemplate}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!canUseMesBatchUpload}
                   onClick={handleLoadSampleMesGi}
-                  className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-low text-light-primary border border-light-primary/30 font-label text-label-sm hover:bg-light-primary/10 whitespace-nowrap"
+                  className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-low text-light-primary border border-light-primary/30 font-label text-label-sm hover:bg-light-primary/10 disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
                 >
                   <FileSpreadsheet className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>{t.transaksi.mesGiLoadSample}</span>
                 </button>
-                <label className="inline-flex items-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container cursor-pointer whitespace-nowrap">
+                <label
+                  className={`inline-flex items-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap ${
+                    canUseMesBatchUpload ? 'cursor-pointer' : 'opacity-45 cursor-not-allowed'
+                  }`}
+                >
                   <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>{t.transaksi.mesGiUploadBtn}</span>
                   <input
                     type="file"
                     accept=".xlsx,.xls,.csv"
+                    disabled={!canUseMesBatchUpload}
                     onChange={handleMesGiFileUpload}
                     className="sr-only"
                   />
                 </label>
               </div>
             </header>
+
+            {!canUseMesBatchUpload && (
+              <div
+                role="status"
+                className="rounded-DEFAULT border border-warning/30 bg-warning-container text-on-warning-container px-3 py-2 font-body text-body-md flex items-center gap-2"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{t.messages.interfaceMesDisabled}</span>
+              </div>
+            )}
 
             {mesGiError && (
               <div className="rounded-DEFAULT bg-light-error-container text-light-on-error-container border border-light-error/20 px-3 py-2 font-body text-body-md flex items-center gap-2">
@@ -3992,16 +4115,26 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
                 {t.transaksi.mesGiManualTitle}
               </h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-gutter-sm items-end">
-                <label className="lg:col-span-2 flex flex-col gap-1">
-                  <span className="font-label text-label-sm text-light-on-surface">
-                    {t.transaksi.selectItem}
-                  </span>
+                <div className="lg:col-span-2 flex flex-col gap-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="font-label text-label-sm text-light-on-surface">
+                      {t.transaksi.selectItem}
+                    </span>
+                    <input
+                      type="text"
+                      value={mesGiItemQuery}
+                      onChange={(e) => setMesGiItemQuery(e.target.value)}
+                      placeholder={t.common.quickSearchItemPlaceholder}
+                      aria-label={t.common.quickSearchItemPlaceholder}
+                      className="px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-sm placeholder:text-light-outline focus:border-light-primary focus:outline-none w-40"
+                    />
+                  </div>
                   <select
                     value={mesGiManualCode}
                     onChange={(e) => setMesGiManualCode(e.target.value)}
                     className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:outline-none"
                   >
-                    {items.map((it) => {
+                    {filteredMesGiItems.map((it) => {
                       const avail7100 = wip7100ItemStats.byCode.get(it.code) ?? 0;
                       return (
                         <option key={it.code} value={it.code}>
@@ -4010,7 +4143,7 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
                       );
                     })}
                   </select>
-                </label>
+                </div>
 
                 <label className="flex flex-col gap-1">
                   <span className="font-label text-label-sm text-light-on-surface">
@@ -4055,7 +4188,8 @@ export function TransaksiStokPage({ onNavigate }: TransaksiStokPageProps) {
 
                 <button
                   type="submit"
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container whitespace-nowrap"
+                  disabled={!canUseMesInterface}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
                 >
                   <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>{t.transaksi.mesGiManualBtn}</span>

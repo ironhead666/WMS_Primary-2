@@ -193,6 +193,37 @@ export interface AlertSettings {
   blockCriticalStockOut: boolean;
 }
 
+export interface SapInterfaceConfig {
+  enabled: boolean;
+  plantCode: string;
+  defaultAutoSloc: boolean;
+  skipDuplicateLotOnImport: boolean;
+  allowBomCs12Import: boolean;
+  endpointUrl: string;
+}
+
+export interface MesInterfaceConfig {
+  enabled: boolean;
+  defaultGiSloc: StorageLocationCode;
+  autoTagWoBarcode: boolean;
+  allowGiBatchUpload: boolean;
+  endpointUrl: string;
+}
+
+export interface WmsInterfaceConfig {
+  autoSyncDustTo8100: boolean;
+  autoBridgeReclaimTo8000: boolean;
+  enforceChamberC48Limit: boolean;
+  defaultWarehouseSloc: '8000' | '8100';
+  defaultDustSloc: '8100' | '8000';
+}
+
+export interface SystemInterfaceSettings {
+  sap: SapInterfaceConfig;
+  mes: MesInterfaceConfig;
+  wms: WmsInterfaceConfig;
+}
+
 export type SemiProductCategory =
   | 'CUTRAG PRODUKSI'
   | 'DIET'
@@ -228,6 +259,11 @@ export interface BulkProductionStockInRow {
   sapStatus?: string;
   trialProduct?: string;
   processStage?: ProcessStage;
+  poNo?: string;
+  blNo?: string;
+  ajuNo?: string;
+  regDate?: string;
+  customsType?: string;
 }
 
 export interface BulkReclaimStockInRow {
@@ -412,6 +448,11 @@ export interface NtmLotMapping {
   wmsLot: string;
   originalLot: string;
   ajuNo: string;
+  customsDocType?: string;
+  regNo?: string;
+  regDate?: string;
+  currency?: string;
+  customsValue?: number;
   poNo?: string;
   blNo?: string;
   matDoc101?: string;
@@ -426,6 +467,57 @@ export interface NtmLotMapping {
   supplierName?: string;
   originCountry?: string;
   status: 'MAPPED' | 'MISSING_AJU' | 'MISSING_WMS_LOT';
+  uploadedAt: string;
+  sourceFile: string;
+}
+
+export interface NtmBomRatioRule {
+  id: string;
+  fgCode: string;
+  fgName: string;
+  bomBaseQty: number;
+  bomBaseUom: string;
+  ntmCode: string;
+  ntmName: string;
+  bomQtyPerBase: number;
+  bomUom: string;
+  kgPerUnit: number;
+  wasteCode?: string;
+}
+
+export interface NtmSapProdGrRecord {
+  id: string;
+  prodDate: string;
+  sapGrDoc?: string;
+  prodOrder: string;
+  batchNo?: string;
+  fgCode: string;
+  fgName: string;
+  fgQty: number;
+  fgUom: string;
+  bomBaseQtyOverride?: number;
+  plant?: string;
+  sloc?: string;
+  uploadedAt: string;
+  sourceFile: string;
+}
+
+export interface NtmSapProdGiRecord {
+  id: string;
+  giDate: string;
+  sapGiDoc?: string;
+  prodOrder: string;
+  fgCode?: string;
+  fgName?: string;
+  ntmCode: string;
+  ntmName: string;
+  giQty: number;
+  giUom: string;
+  kgPerUnit: number;
+  giKg: number;
+  wmsLotRef?: string;
+  originalLotRef?: string;
+  sloc?: string;
   uploadedAt: string;
   sourceFile: string;
 }
@@ -501,4 +593,21 @@ export interface RevisionRequest {
   executedAt?: string;
   adminNote?: string;
   resultingTxId?: number;
+}
+
+export interface Mb51SyncSnapshot {
+  id: string;
+  syncedAt: string;
+  syncedBy: string;
+  fileName: string;
+  signature: string;
+  mode: 'SET_EXACT' | 'SEED_POSITIVE_ONLY' | 'VALIDATE_ONLY';
+  cutoverDate: string;
+  totalRows: number;
+  uniqueDocuments: number;
+  appliedItemsCount: number;
+  newItemsCreated: number;
+  totalDeltaKg: number;
+  slocMappingSummary: string;
+  notes?: string;
 }

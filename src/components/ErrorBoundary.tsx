@@ -17,18 +17,9 @@ export class ErrorBoundary extends React.Component<
 
   static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
     const raw = error instanceof Error ? error.message : String(error);
-    let friendly = 'Terjadi gangguan saat memuat atau menyinkronkan data aplikasi.';
-    try {
-      const parsed = JSON.parse(raw) as { error?: string; operationType?: string };
-      if (parsed && parsed.error) {
-        friendly = parsed.error.includes('Missing or insufficient permissions')
-          ? 'Akses database ditolak oleh aturan keamanan. Pastikan akun Google terverifikasi dan memiliki izin workspace.'
-          : parsed.error;
-      }
-    } catch {
-      if (raw && raw.length < 240) {
-        friendly = raw;
-      }
+    let friendly = 'Terjadi gangguan saat memuat data aplikasi.';
+    if (raw && raw.length < 240) {
+      friendly = raw;
     }
     return { hasError: true, message: friendly };
   }

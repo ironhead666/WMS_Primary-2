@@ -87,6 +87,10 @@ export function PembatalanTransaksiPage({
     return map;
   }, [transactions]);
 
+  const [txSearchQuery, setTxSearchQuery] = useState('');
+
+  const [txSearchQuery, setTxSearchQuery] = useState('');
+
   const reversibleTxs = useMemo(
     () =>
       transactions.filter((tx) => {
@@ -100,6 +104,42 @@ export function PembatalanTransaksiPage({
       }),
     [transactions, isSecondaryWorkspace, itemCatMap]
   );
+
+  const filteredReversibleTxs = useMemo(() => {
+    const q = txSearchQuery.trim().toLowerCase();
+    if (!q) return reversibleTxs;
+    return reversibleTxs.filter(
+      (tx) =>
+        `#${tx.id}`.includes(q) ||
+        String(tx.id).includes(q) ||
+        tx.itemCode.toLowerCase().includes(q) ||
+        tx.itemName.toLowerCase().includes(q) ||
+        tx.type.toLowerCase().includes(q) ||
+        (tx.barcode || '').toLowerCase().includes(q) ||
+        (tx.batchNo || '').toLowerCase().includes(q) ||
+        (tx.lotId || '').toLowerCase().includes(q) ||
+        (tx.poNo || '').toLowerCase().includes(q) ||
+        (tx.ajuNo || '').toLowerCase().includes(q)
+    );
+  }, [reversibleTxs, txSearchQuery]);
+
+  const filteredReversibleTxs = useMemo(() => {
+    const q = txSearchQuery.trim().toLowerCase();
+    if (!q) return reversibleTxs;
+    return reversibleTxs.filter(
+      (tx) =>
+        `#${tx.id}`.includes(q) ||
+        String(tx.id).includes(q) ||
+        tx.itemCode.toLowerCase().includes(q) ||
+        tx.itemName.toLowerCase().includes(q) ||
+        tx.type.toLowerCase().includes(q) ||
+        (tx.barcode || '').toLowerCase().includes(q) ||
+        (tx.batchNo || '').toLowerCase().includes(q) ||
+        (tx.lotId || '').toLowerCase().includes(q) ||
+        (tx.poNo || '').toLowerCase().includes(q) ||
+        (tx.ajuNo || '').toLowerCase().includes(q)
+    );
+  }, [reversibleTxs, txSearchQuery]);
 
   const [selectedTxId, setSelectedTxId] = useState<number>(
     initialTxId ?? reversibleTxs[0]?.id ?? 0
@@ -801,10 +841,20 @@ export function PembatalanTransaksiPage({
             </header>
 
             <form onSubmit={handleSubmitRevision} className="flex flex-col gap-gutter-md">
-              <label className="flex flex-col gap-gutter-xs">
-                <span className="font-label text-label-lg text-light-on-surface">
-                  {t.pembatalan.targetTxLabel}
-                </span>
+              <div className="flex flex-col gap-gutter-xs">
+                <div className="flex flex-wrap items-center justify-between gap-gutter-xs">
+                  <span className="font-label text-label-lg text-light-on-surface">
+                    {t.pembatalan.targetTxLabel}
+                  </span>
+                  <input
+                    type="text"
+                    value={txSearchQuery}
+                    onChange={(e) => setTxSearchQuery(e.target.value)}
+                    placeholder={t.pembatalan.searchTxPlaceholder}
+                    aria-label={t.pembatalan.searchTxPlaceholder}
+                    className="px-2.5 py-1 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-sm placeholder:text-light-outline focus:border-light-primary focus:outline-none w-64"
+                  />
+                </div>
                 <select
                   value={activeTx?.id ?? ''}
                   onChange={(e) => {
@@ -813,10 +863,10 @@ export function PembatalanTransaksiPage({
                   }}
                   className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
                 >
-                  {reversibleTxs.length === 0 ? (
+                  {filteredReversibleTxs.length === 0 ? (
                     <option value="">{t.pembatalan.noTxAvailable}</option>
                   ) : (
-                    reversibleTxs.map((tx) => {
+                    filteredReversibleTxs.map((tx) => {
                       const qtyStr =
                         tx.type === 'TRANSFER_WAREHOUSE' && tx.transferQty
                           ? `⇄ ${tx.transferQty.toLocaleString('id-ID')}`
@@ -831,7 +881,7 @@ export function PembatalanTransaksiPage({
                     })
                   )}
                 </select>
-              </label>
+              </div>
 
               <label className="flex flex-col gap-gutter-xs">
                 <span className="font-label text-label-lg text-light-on-surface">

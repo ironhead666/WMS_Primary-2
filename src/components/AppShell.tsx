@@ -125,14 +125,14 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
 
   const navItems = allNavItems.filter((item) => {
     if (activeWorkspace === 'SECONDARY') {
-      return (
-        (item.id === 'dashboard' ||
-          item.id === 'traceability' ||
-          item.id === 'laporan' ||
-          item.id === 'pembatalan' ||
-          item.id === 'manual') &&
-        canViewPage(item.id)
-      );
+      const allowedInSecondary =
+        item.id === 'dashboard' ||
+        item.id === 'traceability' ||
+        item.id === 'laporan' ||
+        item.id === 'pembatalan' ||
+        item.id === 'manual' ||
+        (currentUser?.role === 'ADMIN' && item.id === 'setting');
+      return allowedInSecondary && canViewPage(item.id);
     }
     return canViewPage(item.id);
   });

@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   CheckCircle2,
   Save,
+  Search,
   ShieldAlert,
 } from 'lucide-react';
 import { StockStatusBadge } from '../components/StatusBadge';
@@ -29,6 +30,8 @@ export function PengaturanPeringatanStokPage({
     return map;
   });
   const [savedMsg, setSavedMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'NEAR_LIMIT'>('ALL');
 
   const nearLimitCount = useMemo(() => {
     return items.filter((item) => {
@@ -36,6 +39,21 @@ export function PengaturanPeringatanStokPage({
       return computeStockStatus(item.stock, th) !== 'Aman';
     }).length;
   }, [items, thresholds]);
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return items.filter((item) => {
+      const th = thresholds[item.code] ?? item.minThreshold;
+      const st = computeStockStatus(item.stock, th);
+      if (statusFilter === 'NEAR_LIMIT' && st === 'Aman') return false;
+      if (!q) return true;
+      return (
+        item.code.toLowerCase().includes(q) ||
+        item.name.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q)
+      );
+    });
+  }, [items, thresholds, searchQuery, statusFilter]);
 
   if (currentUser?.role !== 'ADMIN') {
     return (
@@ -207,10 +225,50 @@ export function PengaturanPeringatanStokPage({
             </span>
           </header>
 
-          <div className="overflow-x-auto">
+          <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search
+                className="w-4 h-4 text-light-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t.peringatan.searchPlaceholder}
+                className="w-full pl-8 pr-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:outline-none"
+              />
+            </div>
+            <div className="inline-flex items-center rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-0.5 gap-0.5">
+              <button
+                type="button"
+                onClick={() => setStatusFilter('ALL')}
+                className={`px-3 py-1 rounded-sm font-label text-label-sm whitespace-nowrap transition-colors duration-state-change ${
+                  statusFilter === 'ALL'
+                    ? 'bg-light-primary text-light-on-primary'
+                    : 'text-light-on-surface-variant hover:text-light-on-surface'
+                }`}
+              >
+                {t.peringatan.filterAll} ({items.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('NEAR_LIMIT')}
+                className={`px-3 py-1 rounded-sm font-label text-label-sm whitespace-nowrap transition-colors duration-state-change ${
+                  statusFilter === 'NEAR_LIMIT'
+                    ? 'bg-light-primary text-light-on-primary'
+                    : 'text-light-on-surface-variant hover:text-light-on-surface'
+                }`}
+              >
+                {t.peringatan.filterNearLimit} ({nearLimitCount})
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto max-h-[540px] overflow-y-auto rounded-DEFAULT border border-light-outline-variant">
             <table className="w-full border-collapse text-left">
-              <thead>
-                <tr className="bg-light-surface-container-low border-y border-light-outline-variant">
+              <thead className="sticky top-0 z-10 bg-light-surface-container-low">
+                <tr className="border-b border-light-outline-variant">
                   <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
                     {t.peringatan.colCode}
                   </th>
@@ -229,42 +287,53 @@ export function PengaturanPeringatanStokPage({
                 </tr>
               </thead>
               <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
-                {items.map((item) => {
-                  const thVal = thresholds[item.code] ?? item.minThreshold;
-                  const status = computeStockStatus(item.stock, thVal);
-                  return (
-                    <tr key={item.code}>
-                      <td className="px-3 py-2.5 font-mono text-mono-sm">
-                        {item.code}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        {item.name} ({item.category})
-                      </td>
-                      <td className="px-3 py-2.5 font-mono text-mono-sm tabular-nums text-right">
-                        {item.stock.toLocaleString('id-ID')} kg
-                      </td>
-                      <td className="px-3 py-2.5 text-right">
-                        <input
-                          type="number"
-                          min="0"
-                          value={thVal}
-                          onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value || 0));
-                            setThresholds((prev) => ({
-                              ...prev,
-                              [item.code]: val,
-                            }));
-                            setSavedMsg(null);
-                          }}
-                          className="w-24 px-2 py-1 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-mono-sm tabular-nums text-right focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
-                        />
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <StockStatusBadge status={status} />
-                      </td>
-                    </tr>
-                  );
-                })}
+                {filteredItems.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={5}
+                      className="px-3 py-6 text-center text-light-on-surface-variant"
+                    >
+                      {t.peringatan.emptySearch}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredItems.map((item) => {
+                    const thVal = thresholds[item.code] ?? item.minThreshold;
+                    const status = computeStockStatus(item.stock, thVal);
+                    return (
+                      <tr key={item.code} className="hover:bg-light-surface-container-low/50">
+                        <td className="px-3 py-2.5 font-mono text-mono-sm">
+                          {item.code}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          {item.name} ({item.category})
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-mono-sm tabular-nums text-right">
+                          {item.stock.toLocaleString('id-ID')} kg
+                        </td>
+                        <td className="px-3 py-2.5 text-right">
+                          <input
+                            type="number"
+                            min="0"
+                            value={thVal}
+                            onChange={(e) => {
+                              const val = Math.max(0, Number(e.target.value || 0));
+                              setThresholds((prev) => ({
+                                ...prev,
+                                [item.code]: val,
+                              }));
+                              setSavedMsg(null);
+                            }}
+                            className="w-24 px-2 py-1 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-mono-sm tabular-nums text-right focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
+                          />
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <StockStatusBadge status={status} />
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>

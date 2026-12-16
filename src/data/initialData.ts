@@ -11,6 +11,7 @@ import {
   RoleViewPermissions,
   StockItem,
   StockTransaction,
+  SystemInterfaceSettings,
   User,
   UserWorkspaceScope,
   WasteBomEntry,
@@ -21,6 +22,10 @@ import {
   CUTRAG_SAP_BOM_ROWS,
   parseBomWorkbook,
 } from '../utils/bomParser';
+import {
+  SAP_BOM_UPLOAD_META,
+  SAP_FINISH_GOOD_CATALOG_TARGETS,
+} from './secondarySapBoms';
 export {
   INITIAL_SECONDARY_BOMS,
   INITIAL_SECONDARY_GR_RECORDS,
@@ -84,19 +89,11 @@ export const INITIAL_FINISH_PRODUCT_CATALOG: FinishProductBomTarget[] = [
     notes: '1-Cycle Baseline Finish Product',
   },
   {
-    fgCode: '10000214A0',
-    fgName: 'ESSE LIGHTS INA 20CIG (SAMPLE CS12)',
-    stage: 'SECONDARY',
-    cutRagCode: '1000051974',
-    uom: 'BOX',
-    notes: 'Finish Product menunggu upload BOM aktif ke sistem',
-  },
-  {
     fgCode: '1000051974',
     fgName: 'CUTRAG;X;12.7;3A(INA);61(INA);GENERAL;AN',
     stage: 'PRIMARY',
     uom: 'KG',
-    notes: 'Cutrag komponen 10000214A0 (menunggu upload BOM)',
+    notes: 'Cutrag komponen 10000214A0/A1/A5 (menunggu upload BOM CS12 Primary)',
   },
   {
     fgCode: '2000081002',
@@ -106,9 +103,11 @@ export const INITIAL_FINISH_PRODUCT_CATALOG: FinishProductBomTarget[] = [
     uom: 'BOX',
     notes: 'Menunggu upload BOM Finish Product dari Admin',
   },
+  ...SAP_FINISH_GOOD_CATALOG_TARGETS,
 ];
 
 export const INITIAL_BOM_UPLOAD_META: Record<string, BomUploadMeta> = {
+  ...SAP_BOM_UPLOAD_META,
   '1000051968': {
     fgCode: '1000051968',
     sourceFile: 'sap_cutrag_1000051968_bom.xlsx',
@@ -640,6 +639,31 @@ export const INITIAL_ALERT_SETTINGS: AlertSettings = {
   bannerOnTransaction: true,
   warnDuplicateCarton: true,
   blockCriticalStockOut: false,
+};
+
+export const INITIAL_INTERFACE_SETTINGS: SystemInterfaceSettings = {
+  sap: {
+    enabled: true,
+    plantCode: 'TSPM',
+    defaultAutoSloc: true,
+    skipDuplicateLotOnImport: true,
+    allowBomCs12Import: true,
+    endpointUrl: '',
+  },
+  mes: {
+    enabled: true,
+    defaultGiSloc: '7100',
+    autoTagWoBarcode: true,
+    allowGiBatchUpload: true,
+    endpointUrl: '',
+  },
+  wms: {
+    autoSyncDustTo8100: true,
+    autoBridgeReclaimTo8000: true,
+    enforceChamberC48Limit: true,
+    defaultWarehouseSloc: '8000',
+    defaultDustSloc: '8100',
+  },
 };
 
 export const INITIAL_BOM_HIERARCHY: CutragBomNode[] = CUTRAG_HIERARCHICAL_BOM;

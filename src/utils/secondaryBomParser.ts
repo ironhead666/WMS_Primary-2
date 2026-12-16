@@ -1,5 +1,11 @@
 import * as XLSX from 'xlsx';
 import { SecondaryBomEntry, SecondaryProductionRecord } from '../types/wms';
+import { SAP_SECONDARY_CUTRAG_BOMS } from '../data/secondarySapBoms';
+import {
+  downloadUnifiedItInventoryBzWorkbook,
+  ItInventoryBzExportInput,
+  parseItInventoryBzWorkbook,
+} from './itInventoryBz';
 
 function normKey(key: string): string {
   return String(key || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -89,6 +95,7 @@ export const INITIAL_SECONDARY_BOMS: SecondaryBomEntry[] = [
     processName: 'Secondary Filter / Winnowing Dust',
     stdWastePct: 0.08,
   },
+  ...SAP_SECONDARY_CUTRAG_BOMS,
 ];
 
 export const INITIAL_SECONDARY_GR_RECORDS: SecondaryProductionRecord[] = [
@@ -234,6 +241,7 @@ export function parseSecondaryGrWorkbook(
       'fgname',
       'finishedgoodname',
       'finishproductname',
+      'materialdesc',
       'materialdescription',
       'productname',
     ]);
@@ -242,25 +250,30 @@ export function parseSecondaryGrWorkbook(
       'primarycutragcode',
       'cutragmaterial',
       'componentcode',
+      'tomaterial',
     ]);
-    const cutRagName = getField(row, ['cutragname', 'cutragdesc', 'componentdesc']);
+    const cutRagName = getField(row, ['cutragname', 'cutragdesc', 'componentdesc', 'itemtext']);
     const prodOrder =
-      getField(row, ['prodorder', 'workorder', 'orderno', 'fgorder']) ||
+      getField(row, ['prodorder', 'workorder', 'orderno', 'fgorder', 'pmorder', 'pmodr', 'pmoder']) ||
       `SEC-${String(idx + 1).padStart(4, '0')}`;
-    const batchNo = getField(row, ['batchno', 'batch', 'lotno']) || `SB-${idx + 1}`;
+    const batchNo = getField(row, ['batchno', 'batch', 'lotno', 'tobatch']) || `SB-${idx + 1}`;
     const prodDate =
       formatDateValue(
-        getField(row, ['proddate', 'productiondate', 'postingdate', 'date', 'tanggal'])
+        getField(row, ['proddate', 'productiondate', 'postingdate', 'documentdate', 'date', 'tanggal'])
       ) || new Date().toISOString().slice(0, 10);
-    const fgQty = parseFlexNum(getField(row, ['fgqty', 'grqty', 'outputqty', 'qty']));
-    const fgUom = getField(row, ['fguom', 'uom', 'unit']).toUpperCase() || 'BOX';
+    const fgQty = parseFlexNum(getField(row, ['fgqty', 'grqty', 'outputqty', 'qtyinentry1', 'qtyinentry', 'qty']));
+    const fgUom = getField(row, ['fguom', 'unitofentry', 'uom', 'unit']).toUpperCase() || 'BOX';
     const cutRagConsumedKg = parseFlexNum(
-      getField(row, ['cutragconsumedkg', 'cutragqtykg', 'consumedkg', 'sendqty', 'tobaccokg'])
+      getField(row, ['cutragconsumedkg', 'cutragqtykg', 'consumedkg', 'sendqty', 'tobaccokg', 'qtyinentry'])
     );
-    const primaryPpgNo = getField(row, ['primaryppgno', 'ppgno', 'ppg']);
-    const primaryProdOrder = getField(row, ['primaryprodorder', 'primaryorder']);
+    const primaryPpgNo = getField(row, ['primaryppgno', 'ppgno', 'ppg', 'headertext']);
+    const primaryProdOrder = getField(row, ['primaryprodorder', 'primaryorder', 'refdoc']);
 
-    if (!fgCode || !cutRagCode || cutRagConsumedKg <= 0) return;
+    if (!fgCode || (!cutRagCode && cutRagConsumedKg <= 0)) return;
+
+    const resolvedCutRag = cutRagCode || '1000051968';
+    const resolvedConsumedKg = cutRagConsumedKg > 0 ? cutRagConsumedKg : (fgQty > 0 ? fgQty * 10 : 0);
+    if (resolvedConsumedKg <= 0) return;
 
     out.push({
       id: `sec-gr-upl-${Date.now()}-${idx}`,
@@ -271,9 +284,9 @@ export function parseSecondaryGrWorkbook(
       fgName: fgName || fgCode,
       fgQty: fgQty > 0 ? fgQty : 1,
       fgUom,
-      cutRagCode,
-      cutRagName: cutRagName || cutRagCode,
-      cutRagConsumedKg: Number(cutRagConsumedKg.toFixed(2)),
+      cutRagCode: resolvedCutRag,
+      cutRagName: cutRagName || resolvedCutRag,
+      cutRagConsumedKg: Number(resolvedConsumedKg.toFixed(2)),
       primaryPpgNo: primaryPpgNo || undefined,
       primaryProdOrder: primaryProdOrder || undefined,
       uploadedAt,
@@ -282,6 +295,51 @@ export function parseSecondaryGrWorkbook(
   });
 
   return out;
+}
+
+export function parseSecondaryGrBzBuffer(
+  buffer: ArrayBuffer,
+  sourceFile = 'secondary_gr.xlsx'
+): SecondaryProductionRecord[] {
+  const bzParsed = parseItInventoryBzWorkbook(buffer);
+  if (bzParsed.isBzFormat && bzParsed.rows.length > 0) {
+    const uploadedAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    const targetRows = bzParsed.rows.filter(
+      (r) => r.flowKind === 'GR_PROD' || r.debitCredit === 'S' || r.debitCredit === ''
+    );
+    return targetRows
+      .filter((r) => Boolean(r.material))
+      .map((r, idx) => {
+        const fgQty = r.effectiveQty > 0 ? r.effectiveQty : 1;
+        const cutRagCode = r.toMaterial || '1000051968';
+        const consumedKg = r.qtyBase > 0 && r.qtyBase !== fgQty ? r.qtyBase : Number((fgQty * 10).toFixed(2));
+        return {
+          id: `sec-gr-bz-${Date.now()}-${idx}`,
+          prodDate: r.postingDate || r.documentDate || uploadedAt.slice(0, 10),
+          prodOrder: r.pmOrder || r.matDocument || `SEC-${idx + 1}`,
+          batchNo: r.batchNo || r.toBatch || `SB-${idx + 1}`,
+          fgCode: r.material,
+          fgName: r.materialDesc || r.material,
+          fgQty,
+          fgUom: r.effectiveUom || 'BOX',
+          cutRagCode,
+          cutRagName: cutRagCode,
+          cutRagConsumedKg: consumedKg,
+          primaryPpgNo: r.headerText || undefined,
+          primaryProdOrder: r.refDoc || undefined,
+          uploadedAt,
+          sourceFile,
+        };
+      });
+  }
+
+  const wb = XLSX.read(buffer, { type: 'array' });
+  const firstSheet = wb.SheetNames[0];
+  if (!firstSheet) return [];
+  const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[firstSheet], {
+    defval: '',
+  });
+  return parseSecondaryGrWorkbook(rawRows, sourceFile);
 }
 
 export function downloadSecondaryBomTemplate(): void {
@@ -304,22 +362,38 @@ export function downloadSecondaryBomTemplate(): void {
 }
 
 export function downloadSecondaryGrTemplate(): void {
-  const wb = XLSX.utils.book_new();
-  const rows = INITIAL_SECONDARY_GR_RECORDS.map((r) => ({
-    Prod_Date: r.prodDate,
-    Prod_Order: r.prodOrder,
-    Batch_No: r.batchNo,
-    FG_Code: r.fgCode,
-    FG_Name: r.fgName,
-    FG_Qty: r.fgQty,
-    FG_UoM: r.fgUom,
-    CutRag_Code: r.cutRagCode,
-    CutRag_Name: r.cutRagName,
-    CutRag_Consumed_Kg: r.cutRagConsumedKg,
-    Primary_PPG_No: r.primaryPpgNo ?? '',
-    Primary_Prod_Order: r.primaryProdOrder ?? '',
+  const bzRows: ItInventoryBzExportInput[] = INITIAL_SECONDARY_GR_RECORDS.map((r, idx) => ({
+    matDocument: `495600${String(idx + 1).padStart(4, '0')}`,
+    docYear: r.prodDate.slice(0, 4) || '2026',
+    documentDate: r.prodDate,
+    postingDate: r.prodDate,
+    entryDate: r.prodDate,
+    enteredBy: 'SAP_PP',
+    headerText: r.primaryPpgNo ?? '',
+    docItem: '1',
+    movementType: '101',
+    inOutType: 'GR_PROD',
+    material: r.fgCode,
+    materialDesc: r.fgName,
+    valClass: '7920',
+    plant: '1ID4',
+    location: '8000',
+    batchNo: r.batchNo,
+    debitCredit: 'S',
+    unit: r.fgUom || 'BOX',
+    qtyBase: r.cutRagConsumedKg,
+    qtyInEntry: r.fgQty,
+    unitOfEntry: r.fgUom || 'BOX',
+    refDoc: r.primaryProdOrder ?? '',
+    pmOrder: r.prodOrder,
+    itemText: `${r.cutRagName} (${r.cutRagConsumedKg} KG)`,
+    toMaterial: r.cutRagCode,
+    toSloc: '8000',
+    toBatch: r.batchNo,
   }));
-  const ws = XLSX.utils.json_to_sheet(rows);
-  XLSX.utils.book_append_sheet(wb, ws, 'Secondary_GR_Output');
-  XLSX.writeFile(wb, 'template_gr_secondary_finish_product.xlsx');
+  downloadUnifiedItInventoryBzWorkbook(
+    'template_it_inventory_bz_secondary_gr.xlsx',
+    'SAP_IT_Inventory_BZ',
+    bzRows
+  );
 }

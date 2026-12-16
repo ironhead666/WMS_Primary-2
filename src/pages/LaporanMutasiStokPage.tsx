@@ -42,7 +42,7 @@ import {
   isSecondaryDustTransaction,
   isSecondaryScopeRevision,
 } from '../utils/fifoTraceability';
-import { computeNtmTraceability } from '../utils/ntmTraceability';
+import { buildNtmAuditSummarySheet, computeNtmTraceability } from '../utils/ntmTraceability';
 
 interface LaporanMutasiStokPageProps {
   onNavigate: (page: PageId) => void;
@@ -95,6 +95,9 @@ export function LaporanMutasiStokPage({
     ntmLotMappings,
     ntmConversionRules,
     ntmWasteRecords,
+    ntmBomRatios,
+    ntmProdGrRecords,
+    ntmProdGiRecords,
     canViewPage,
     t,
   } = useWms();
@@ -134,11 +137,13 @@ export function LaporanMutasiStokPage({
   }, [selectedMonth, availableMonths]);
 
   const [filterType, setFilterType] = useState('');
-  const [filterFrom, setFilterFrom] = useState('2026-07-01');
-  const [filterTo, setFilterTo] = useState('2026-12-31');
+  const [filterFrom, setFilterFrom] = useState('');
+  const [filterTo, setFilterTo] = useState('');
   const [filterQuery, setFilterQuery] = useState('');
   const [auditQuery, setAuditQuery] = useState('');
-  const [secPreviewTab, setSecPreviewTab] = useState<'dust' | 'dust-sync' | 'bridge' | 'ntm'>('dust');
+  const [secPreviewTab, setSecPreviewTab] = useState<
+    'dust' | 'dust-sync' | 'bridge' | 'ntm' | 'ntm-gi' | 'ntm-lots'
+  >('dust');
 
   const filteredTransactions = useMemo(() => {
     const q = filterQuery.toLowerCase().trim();
@@ -568,9 +573,21 @@ export function LaporanMutasiStokPage({
       computeNtmTraceability(
         ntmLotMappings,
         ntmConversionRules,
-        ntmWasteRecords
+        ntmWasteRecords,
+        ntmProdGrRecords,
+        ntmProdGiRecords,
+        ntmBomRatios,
+        bomHierarchy
       ),
-    [ntmLotMappings, ntmConversionRules, ntmWasteRecords]
+    [
+      ntmLotMappings,
+      ntmConversionRules,
+      ntmWasteRecords,
+      ntmProdGrRecords,
+      ntmProdGiRecords,
+      ntmBomRatios,
+      bomHierarchy,
+    ]
   );
 
   const primary8100DustBalanceKg = useMemo(() => {
@@ -850,20 +867,48 @@ export function LaporanMutasiStokPage({
     [ntmSummary.traceRows]
   );
 
+  const ntmGiFifoReportRows = useMemo(
+    () =>
+      ntmSummary.giTraceRows.map((g) => ({
+        Posting_Date: g.postingDate,
+        Prod_Order: g.prodOrder,
+        SAP_GR_Doc: g.sapGrDoc ?? '-',
+        SAP_GI_Doc: g.sapGiDoc ?? '-',
+        FG_Code: g.fgCode,
+        FG_Name: g.fgName,
+        FG_Output: g.fgQty > 0 ? `${g.fgQty} ${g.fgUom}` : '-',
+        Usage_Source: g.sourceType,
+        NTM_Code: g.ntmCode,
+        NTM_Name: g.ntmName,
+        BOM_Std_Kg: g.bomStdKg,
+        Actual_GI_Kg: g.actualGiKg,
+        Effective_FIFO_Kg: g.effectiveConsumedKg,
+        Variance_Kg: g.varianceKg,
+        WMS_Original_Lots:
+          g.allocations.map((a) => `${a.wmsLot} / ${a.originalLot}`).join(', ') || '-',
+        AJU_Links: g.allocations.map((a) => a.ajuNo || 'MISSING_AJU').join(', ') || '-',
+        Status: g.status,
+      })),
+    [ntmSummary.giTraceRows]
+  );
+
   const ntmLotLedgerReportRows = useMemo(
     () =>
-      ntmSummary.lotLedger.map(({ lot, consumedKg, remainingKg }) => ({
+      ntmSummary.lotLedger.map(({ lot, giConsumedKg, wasteAttributedKg, remainingKg }) => ({
         WMS_Lot: lot.wmsLot,
         Original_Lot: lot.originalLot,
+        Jenis_Dokumen: lot.customsDocType ?? '-',
         No_AJU: lot.ajuNo || '-',
+        No_Pendaftaran: lot.regNo ?? '-',
         PO_No: lot.poNo ?? '-',
-        GR_Doc_No: lot.matDoc101 ?? '-',
+        No_Bukti_Penerimaan: lot.matDoc101 ?? '-',
         NTM_Code: lot.ntmCode,
         NTM_Name: lot.ntmName,
         Native_UOM: lot.receivedUom,
         Received_Kg: lot.receivedKg,
-        Waste_Allocated_Kg: consumedKg,
-        Remaining_Kg: remainingKg,
+        GI_Prod_Consumed_Kg: giConsumedKg,
+        Waste_Linked_Kg: wasteAttributedKg,
+        Remaining_FIFO_Kg: remainingKg,
         Status: lot.status,
       })),
     [ntmSummary.lotLedger]
@@ -971,9 +1016,31 @@ export function LaporanMutasiStokPage({
 
   const handleReset = () => {
     setFilterType('');
-    setFilterFrom('2026-07-01');
-    setFilterTo('2026-12-31');
+    setFilterFrom('');
+    setFilterTo('');
     setFilterQuery('');
+  };
+
+  const handlePresetAllDates = () => {
+    setFilterFrom('');
+    setFilterTo('');
+  };
+
+  const handlePresetThisMonth = () => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const lastDay = new Date(y, now.getMonth() + 1, 0).getDate();
+    setFilterFrom(`${y}-${m}-01`);
+    setFilterTo(`${y}-${m}-${String(lastDay).padStart(2, '0')}`);
+  };
+
+  const handlePresetLast30Days = () => {
+    const end = new Date();
+    const start = new Date(end);
+    start.setDate(start.getDate() - 30);
+    setFilterFrom(start.toISOString().slice(0, 10));
+    setFilterTo(end.toISOString().slice(0, 10));
   };
 
   const handleExportTxCsv = () => {
@@ -1022,11 +1089,13 @@ export function LaporanMutasiStokPage({
 
   const handleDownloadSecondaryWorkbook = () => {
     const sheets: SheetDef[] = [
+      { name: 'NTM_Mass_Balance', rows: buildNtmAuditSummarySheet(ntmSummary) },
       { name: `Secondary_Dust_Trace_${activeMonth}`, rows: secondaryDustTraceRows },
       { name: 'Secondary_Dust_8100', rows: secondaryDustUploadRows },
       { name: 'CutRag_Tobacco_Composition', rows: secondaryCutRagTobaccoRows },
       { name: 'Secondary_FG_PPG_Bridge', rows: secondaryBridgeReportRows },
       { name: 'Secondary_NTM_Trace', rows: ntmAuditReportRows },
+      { name: 'Secondary_NTM_Pemakaian_GI', rows: ntmGiFifoReportRows },
       { name: 'Secondary_NTM_Lots', rows: ntmLotLedgerReportRows },
       { name: 'NTM_Conversion_Rules', rows: ntmRulesReportRows },
       { name: 'Audit_Trail_Secondary', rows: auditReportRows },
@@ -1058,7 +1127,9 @@ export function LaporanMutasiStokPage({
         name: `Kuota_Stock_FIFO_${activeMonth}`,
         rows: fifoQuotaReportRows,
       });
+      sheets.push({ name: 'NTM_Mass_Balance', rows: buildNtmAuditSummarySheet(ntmSummary) });
       sheets.push({ name: 'Secondary_NTM_Trace', rows: ntmAuditReportRows });
+      sheets.push({ name: 'Secondary_NTM_Pemakaian_GI', rows: ntmGiFifoReportRows });
       sheets.push({ name: 'Secondary_NTM_Lots', rows: ntmLotLedgerReportRows });
       sheets.push({ name: 'NTM_Conversion_Rules', rows: ntmRulesReportRows });
     }
@@ -1312,6 +1383,7 @@ export function LaporanMutasiStokPage({
               onClick={() =>
                 downloadWorkbook(`secondary_ntm_aju_audit_${activeMonth}.xlsx`, [
                   { name: 'Secondary_NTM_Trace', rows: ntmAuditReportRows },
+                  { name: 'Secondary_NTM_Pemakaian_GI', rows: ntmGiFifoReportRows },
                   { name: 'Secondary_NTM_Lots', rows: ntmLotLedgerReportRows },
                   { name: 'NTM_Conversion_Rules', rows: ntmRulesReportRows },
                 ])
@@ -1537,6 +1609,32 @@ export function LaporanMutasiStokPage({
                 }`}
               >
                 {t.laporan.secPreviewTabNtm}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={secPreviewTab === 'ntm-gi'}
+                onClick={() => setSecPreviewTab('ntm-gi')}
+                className={`px-3 py-1.5 rounded-sm font-label text-label-sm transition-colors duration-state-change whitespace-nowrap ${
+                  secPreviewTab === 'ntm-gi'
+                    ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+                    : 'text-light-on-surface-variant hover:text-light-on-surface'
+                }`}
+              >
+                {t.laporan.secPreviewTabNtmGi}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={secPreviewTab === 'ntm-lots'}
+                onClick={() => setSecPreviewTab('ntm-lots')}
+                className={`px-3 py-1.5 rounded-sm font-label text-label-sm transition-colors duration-state-change whitespace-nowrap ${
+                  secPreviewTab === 'ntm-lots'
+                    ? 'bg-light-surface-container-lowest text-light-primary shadow-sm'
+                    : 'text-light-on-surface-variant hover:text-light-on-surface'
+                }`}
+              >
+                {t.laporan.secPreviewTabNtmLots}
               </button>
             </div>
           </div>
@@ -1859,6 +1957,175 @@ export function LaporanMutasiStokPage({
                         </td>
                         <td className="px-3 py-2 font-mono text-label-sm">
                           {r.Status}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {secPreviewTab === 'ntm-gi' && (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left">
+                <thead>
+                  <tr className="bg-light-surface-container-low border-y border-light-outline-variant">
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmColGiOrderFg}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmColFgOrder}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmColGiMaterial}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant text-right">
+                      {t.traceability.ntmColGiActualFifo}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmColLotAju}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.colStatus}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                  {ntmGiFifoReportRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-3 py-6 text-center text-light-on-surface-variant">
+                        {t.traceability.ntmEmptyGiFifo}
+                      </td>
+                    </tr>
+                  ) : (
+                    ntmGiFifoReportRows.map((g, i) => (
+                      <tr key={`${g.Prod_Order}-${g.NTM_Code}-${i}`} className="hover:bg-light-surface-container-low/60 align-top">
+                        <td className="px-3 py-2 font-mono text-mono-sm whitespace-nowrap">
+                          <div>{g.Posting_Date} · WO {g.Prod_Order}</div>
+                          <div className="text-label-sm text-light-on-surface-variant">
+                            GI: {g.SAP_GI_Doc} · GR: {g.SAP_GR_Doc}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="font-label text-label-lg">{g.FG_Name}</div>
+                          <div className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
+                            {g.FG_Code} · {g.FG_Output}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="font-label text-label-lg">{g.NTM_Name}</div>
+                          <div className="font-mono text-label-sm text-light-primary">
+                            {g.NTM_Code} · {g.Usage_Source}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-mono-sm tabular-nums text-right whitespace-nowrap">
+                          <div className="font-semibold text-light-on-surface">
+                            GI {Number(g.Actual_GI_Kg).toLocaleString('id-ID')} kg
+                          </div>
+                          <div className="text-label-sm text-light-on-surface-variant">
+                            BOM {Number(g.BOM_Std_Kg).toLocaleString('id-ID')} kg · Var{' '}
+                            <span
+                              className={
+                                Number(g.Variance_Kg) > 0
+                                  ? 'text-warning'
+                                  : Number(g.Variance_Kg) < 0
+                                  ? 'text-success'
+                                  : ''
+                              }
+                            >
+                              {Number(g.Variance_Kg) >= 0 ? '+' : ''}
+                              {Number(g.Variance_Kg).toLocaleString('id-ID')} kg
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-mono-sm">
+                          <div>{g.WMS_Original_Lots}</div>
+                          <div className="text-label-sm text-success">AJU: {g.AJU_Links}</div>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-label-sm whitespace-nowrap">
+                          {g.Status}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {secPreviewTab === 'ntm-lots' && (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left">
+                <thead>
+                  <tr className="bg-light-surface-container-low border-y border-light-outline-variant">
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmColWmsOrigLot}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmColAjuPoDoc}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmColNtmMaterial}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant text-right">
+                      {t.traceability.colInitialQty}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant text-right">
+                      {t.traceability.ntmColGiConsumed}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant text-right">
+                      {t.traceability.colRemainingQty}
+                    </th>
+                    <th className="px-3 py-2 font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.colLotStatus}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant font-body text-body-md text-light-on-surface">
+                  {ntmLotLedgerReportRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-3 py-6 text-center text-light-on-surface-variant">
+                        {t.traceability.ntmEmptyTrace}
+                      </td>
+                    </tr>
+                  ) : (
+                    ntmLotLedgerReportRows.map((l, i) => (
+                      <tr key={`${l.WMS_Lot}-${l.NTM_Code}-${i}`} className="hover:bg-light-surface-container-low/60 align-top">
+                        <td className="px-3 py-2 font-mono text-mono-sm whitespace-nowrap">
+                          <div className="font-semibold text-light-primary">{l.WMS_Lot}</div>
+                          <div className="text-label-sm text-light-on-surface-variant">{l.Original_Lot}</div>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-mono-sm">
+                          <div className={l.No_AJU !== '-' ? 'text-success font-medium' : 'text-warning font-medium'}>
+                            {l.Jenis_Dokumen} · {l.No_AJU}
+                          </div>
+                          <div className="text-label-sm text-light-on-surface-variant">
+                            PO {l.PO_No} · GR {l.No_Bukti_Penerimaan}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="font-label text-label-lg">{l.NTM_Name}</div>
+                          <div className="font-mono text-label-sm text-light-on-surface-variant">
+                            {l.NTM_Code} · {l.Native_UOM}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-mono-sm tabular-nums text-right whitespace-nowrap">
+                          {Number(l.Received_Kg).toLocaleString('id-ID')} kg
+                        </td>
+                        <td className="px-3 py-2 font-mono text-mono-sm tabular-nums text-right whitespace-nowrap">
+                          <div>{Number(l.GI_Prod_Consumed_Kg).toLocaleString('id-ID')} kg</div>
+                          {Number(l.Waste_Linked_Kg) > 0 && (
+                            <div className="text-label-sm text-light-on-surface-variant">
+                              Waste {Number(l.Waste_Linked_Kg).toLocaleString('id-ID')} kg
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-mono-sm font-semibold tabular-nums text-right whitespace-nowrap">
+                          {Number(l.Remaining_FIFO_Kg).toLocaleString('id-ID')} kg
+                        </td>
+                        <td className="px-3 py-2 font-mono text-label-sm whitespace-nowrap">
+                          {l.Status}
                         </td>
                       </tr>
                     ))
@@ -2617,6 +2884,60 @@ export function LaporanMutasiStokPage({
               {t.common.reset}
             </button>
           </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-gutter-xs">
+          <button
+            type="button"
+            onClick={handlePresetAllDates}
+            className={`px-2.5 py-1 rounded-DEFAULT border font-label text-label-sm transition-colors duration-state-change ${
+              !filterFrom && !filterTo
+                ? 'bg-light-primary text-light-on-primary border-light-primary'
+                : 'bg-light-surface-container-low border-light-outline-variant text-light-on-surface-variant hover:text-light-on-surface'
+            }`}
+          >
+            {t.common.allPeriod}
+          </button>
+          <button
+            type="button"
+            onClick={handlePresetThisMonth}
+            className="px-2.5 py-1 rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low font-label text-label-sm text-light-on-surface-variant hover:text-light-on-surface transition-colors duration-state-change"
+          >
+            {t.common.thisMonth}
+          </button>
+          <button
+            type="button"
+            onClick={handlePresetLast30Days}
+            className="px-2.5 py-1 rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low font-label text-label-sm text-light-on-surface-variant hover:text-light-on-surface transition-colors duration-state-change"
+          >
+            {t.common.last30Days}
+          </button>
+        </div>
+        <div className="flex flex-wrap items-center gap-gutter-xs">
+          <button
+            type="button"
+            onClick={handlePresetAllDates}
+            className={`px-2.5 py-1 rounded-DEFAULT border font-label text-label-sm transition-colors duration-state-change ${
+              !filterFrom && !filterTo
+                ? 'bg-light-primary text-light-on-primary border-light-primary'
+                : 'bg-light-surface-container-low border-light-outline-variant text-light-on-surface-variant hover:text-light-on-surface'
+            }`}
+          >
+            {t.common.allPeriod}
+          </button>
+          <button
+            type="button"
+            onClick={handlePresetThisMonth}
+            className="px-2.5 py-1 rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low font-label text-label-sm text-light-on-surface-variant hover:text-light-on-surface transition-colors duration-state-change"
+          >
+            {t.common.thisMonth}
+          </button>
+          <button
+            type="button"
+            onClick={handlePresetLast30Days}
+            className="px-2.5 py-1 rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low font-label text-label-sm text-light-on-surface-variant hover:text-light-on-surface transition-colors duration-state-change"
+          >
+            {t.common.last30Days}
+          </button>
         </div>
 
         <div className="overflow-x-auto">

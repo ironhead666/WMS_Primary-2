@@ -97,7 +97,7 @@ const SECONDARY_NAV_PAGES: PageId[] = [
 ];
 
 export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
-  const { activeWorkspace, items, transactions, canViewPage, t } = useWms();
+  const { currentUser, activeWorkspace, items, transactions, canViewPage, t } = useWms();
   const isSecondaryWorkspace = activeWorkspace === 'SECONDARY';
   const [selectedNode, setSelectedNode] = useState<FlowNodeId>('inbound-manual');
   const [activeTab, setActiveTab] = useState<ManualTabId>('sop');
@@ -147,7 +147,9 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
   const targetPage = NODE_TARGET_PAGE[selectedNode];
   const canOpenTarget =
     canViewPage(targetPage) &&
-    (!isSecondaryWorkspace || SECONDARY_NAV_PAGES.includes(targetPage));
+    (!isSecondaryWorkspace ||
+      SECONDARY_NAV_PAGES.includes(targetPage) ||
+      (currentUser?.role === 'ADMIN' && targetPage === 'setting'));
 
   const toneAccentColor = (tone: SvgNodeGeom['tone']) => {
     switch (tone) {
@@ -431,7 +433,7 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                 fontFamily="var(--font-mono)"
                 fill="var(--color-light-secondary)"
               >
-                KG CONV · WMS/ORIG LOT → AJU
+                IT INV · GR/GI BOM · FIFO → AJU
               </text>
 
               {/* Interactive Nodes */}
@@ -650,7 +652,7 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                           fontFamily="var(--font-mono)"
                           fill="var(--color-light-on-surface-variant)"
                         >
-                          Cloud Sync · Excel · Themes
+                          SAP/MES/WMS · Excel · Themes
                         </text>
                       </>
                     )}

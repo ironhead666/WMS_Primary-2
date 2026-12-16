@@ -77,10 +77,28 @@ export function DetailStokBarangPage({
     );
   }, [cropYearBalances, itemTxs, references]);
 
+  const [itemSwitchQuery, setItemSwitchQuery] = useState('');
+
+  const filteredSwitchItems = useMemo(() => {
+    const q = itemSwitchQuery.trim().toLowerCase();
+    if (!q) return items;
+    const list = items.filter(
+      (opt) =>
+        opt.code.toLowerCase().includes(q) ||
+        opt.name.toLowerCase().includes(q) ||
+        opt.category.toLowerCase().includes(q)
+    );
+    if (item && !list.some((opt) => opt.code === item.code)) {
+      return [item, ...list];
+    }
+    return list;
+  }, [items, itemSwitchQuery, item]);
+
   const metrics = useMemo(() => {
     let totalIn = 0;
     let totalProd = 0;
     for (const tx of itemTxs) {
+      if (tx.reversed) continue;
       if (tx.type === 'STOCK_IN' || tx.type === 'ADJUST_ADD') {
         totalIn += Math.abs(tx.qtyDelta);
       } else if (tx.type === 'MOVE_TO_PRODUCTION') {
@@ -152,6 +170,14 @@ export function DetailStokBarangPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-gutter-sm">
+            <input
+              type="text"
+              value={itemSwitchQuery}
+              onChange={(e) => setItemSwitchQuery(e.target.value)}
+              placeholder={t.common.quickSearchItemPlaceholder}
+              aria-label={t.common.quickSearchItemPlaceholder}
+              className="px-2.5 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md placeholder:text-light-outline focus:border-light-primary focus:outline-none w-48"
+            />
             <label className="flex items-center gap-gutter-xs">
               <span className="font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
                 {t.detail.switchItem}
@@ -164,7 +190,7 @@ export function DetailStokBarangPage({
                 }}
                 className="px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
               >
-                {items.map((opt) => (
+                {filteredSwitchItems.map((opt) => (
                   <option key={opt.code} value={opt.code}>
                     {opt.name} ({opt.code})
                   </option>
@@ -509,15 +535,28 @@ export function DetailStokBarangPage({
                   return (
                     <tr
                       key={tx.id}
-                      className="hover:bg-light-surface-container-low transition-colors duration-state-change"
+                      className={`hover:bg-light-surface-container-low transition-colors duration-state-change ${
+                        tx.reversed ? 'opacity-60' : ''
+                      }`}
                     >
                       <td className="px-3 py-2.5 font-mono text-mono-sm tabular-nums whitespace-nowrap">
                         {tx.time}
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap">
-                        <TransactionTypeBadge type={tx.type} />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <TransactionTypeBadge type={tx.type} />
+                          {tx.reversed && (
+                            <span className="font-label text-label-sm px-1.5 py-0.5 rounded-sm bg-light-error-container text-light-on-error-container">
+                              [{t.laporan.reversedTag}]
+                            </span>
+                          )}
+                        </div>
                       </td>
-                      <td className="px-3 py-2.5 font-mono text-mono-sm tabular-nums text-right">
+                      <td
+                        className={`px-3 py-2.5 font-mono text-mono-sm tabular-nums text-right ${
+                          tx.reversed ? 'line-through text-light-on-surface-variant' : ''
+                        }`}
+                      >
                         {(tx.type === 'TRANSFER_WAREHOUSE' || tx.type === 'GOODS_ISSUE_MES') &&
                         tx.transferQty
                           ? tx.type === 'GOODS_ISSUE_MES'
@@ -558,7 +597,7 @@ export function DetailStokBarangPage({
                       </td>
                       <td className="px-3 py-2.5">{tx.operator}</td>
                       <td className="px-3 py-2.5 text-light-on-surface-variant">
-                        <div>{tx.note}</div>
+                        <div className={tx.reversed ? 'line-through' : ''}>{tx.note}</div>
                         {(tx.chamberStartDate ||
                           tx.chamberEndDate ||
                           tx.fumigationStartDate ||

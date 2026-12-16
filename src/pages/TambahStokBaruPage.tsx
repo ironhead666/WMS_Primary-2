@@ -61,6 +61,7 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
     items,
     references,
     transactions,
+    interfaceSettings,
     recordStockIn,
     recordTransaction,
     bulkRecordProductionStockIn,
@@ -81,26 +82,44 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
     [references.crop_year]
   );
 
+  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
   const [itemCode, setItemCode] = useState(items[0]?.code ?? '1000026302');
-  const [qtyInput, setQtyInput] = useState('600');
+  const [manualItemQuery, setManualItemQuery] = useState('');
+  const [qtyInput, setQtyInput] = useState('');
   const [supplierCode, setSupplierCode] = useState('05');
   const [cropYear, setCropYear] = useState(
     cropYearEntries[cropYearEntries.length - 1]?.[1] ?? ''
   );
-  const [docNo, setDocNo] = useState('PO-2026-1204');
+  const [docNo, setDocNo] = useState('');
   const [blNo, setBlNo] = useState('');
-  const [ajuNo, setAjuNo] = useState('AJU-040200-261204-001');
+  const [ajuNo, setAjuNo] = useState('');
   const [location, setLocation] = useState<ChamberCode>('CHAMBER_1');
-  const [chamberStartDate, setChamberStartDate] = useState('2026-12-09');
+  const [chamberStartDate, setChamberStartDate] = useState(todayIso);
   const [chamberEndDate, setChamberEndDate] = useState('');
   const [isBlockStock, setIsBlockStock] = useState(false);
   const [note, setNote] = useState('');
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const bzManualFileRef = useRef<HTMLInputElement | null>(null);
 
   const selectedItem = useMemo(
     () => items.find((i) => i.code === itemCode) ?? items[0],
     [items, itemCode]
   );
+
+  const filteredManualItems = useMemo(() => {
+    const q = manualItemQuery.trim().toLowerCase();
+    if (!q) return items;
+    const list = items.filter(
+      (it) =>
+        it.code.toLowerCase().includes(q) ||
+        it.name.toLowerCase().includes(q) ||
+        it.category.toLowerCase().includes(q)
+    );
+    if (selectedItem && !list.some((it) => it.code === selectedItem.code)) {
+      return [selectedItem, ...list];
+    }
+    return list;
+  }, [items, manualItemQuery, selectedItem]);
 
   const isRaw21 = isRawMaterial21DigitItem(selectedItem);
 
@@ -195,6 +214,11 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
       text: res.ok ? t.tambahStok.successMsg : res.message,
     });
     if (res.ok) {
+      setQtyInput('');
+      setDocNo('');
+      setBlNo('');
+      setAjuNo('');
+      setIsBlockStock(false);
       setNote('');
     }
   };
@@ -204,11 +228,18 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
   const [categoryOverride, setCategoryOverride] =
     useState<CategoryOverrideOption>('AUTO');
   const [sapRowFilter, setSapRowFilter] = useState<'ALL' | 'MAIN_ONLY'>('ALL');
-  const [prodDestLoc, setProdDestLoc] = useState<'AUTO_SAP_SLOC' | StorageLocationCode>('AUTO_SAP_SLOC');
-  const [prodChamberStart, setProdChamberStart] = useState('2026-12-09');
+  const [prodDestLoc, setProdDestLoc] = useState<'AUTO_SAP_SLOC' | StorageLocationCode>(
+    () =>
+      interfaceSettings.sap.defaultAutoSloc
+        ? 'AUTO_SAP_SLOC'
+        : interfaceSettings.wms.defaultWarehouseSloc
+  );
+  const [prodChamberStart, setProdChamberStart] = useState(todayIso);
   const [prodChamberEnd, setProdChamberEnd] = useState('');
   const [defaultQtyInput, setDefaultQtyInput] = useState('80');
-  const [skipDuplicates, setSkipDuplicates] = useState(true);
+  const [skipDuplicates, setSkipDuplicates] = useState(
+    () => interfaceSettings.sap.skipDuplicateLotOnImport
+  );
   const [uploadedFileName, setUploadedFileName] = useState('');
   const [parsedRows, setParsedRows] = useState<ParsedProductionUploadRow[]>([]);
   const [excelFeedback, setExcelFeedback] = useState<{
@@ -325,12 +356,20 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
   };
 
   const handleLoadMesSample = () => {
+    if (!interfaceSettings.mes.enabled) {
+      setExcelFeedback({ ok: false, text: t.messages.interfaceMesDisabled });
+      return;
+    }
     setExcelFeedback(null);
     setParsedRows(SAMPLE_PRODUCTION_MES_ROWS);
     setUploadedFileName('mes_semi_packing_lot_sample.xlsx');
   };
 
   const handleLoadSapSample = () => {
+    if (!interfaceSettings.sap.enabled) {
+      setExcelFeedback({ ok: false, text: t.messages.interfaceSapDisabled });
+      return;
+    }
     setExcelFeedback(null);
     setParsedRows(SAMPLE_PRODUCTION_SAP_ROWS);
     setUploadedFileName('sap_hasil_produksi_sample.xlsx');
@@ -371,6 +410,11 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
         postingDate: r.postingDate,
         sapStatus: r.sapStatus,
         trialProduct: r.trialProduct,
+        poNo: r.poNo,
+        blNo: r.blNo,
+        ajuNo: r.ajuNo,
+        regDate: r.regDate,
+        customsType: r.customsType,
         processStage: 'PRIMARY' as const,
       }));
 
@@ -391,7 +435,9 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
 
   // --- Mode 3: Excel Upload Reclaim Tobacco (Template -> 8000) ---
   const reclaimFileInputRef = useRef<HTMLInputElement | null>(null);
-  const [reclaimDestLoc, setReclaimDestLoc] = useState<StorageLocationCode>('8000');
+  const [reclaimDestLoc, setReclaimDestLoc] = useState<StorageLocationCode>(
+    () => interfaceSettings.wms.defaultWarehouseSloc
+  );
   const [reclaimDefaultWeight, setReclaimDefaultWeight] = useState('100');
   const [reclaimSkipDup, setReclaimSkipDup] = useState(true);
   const [reclaimFileName, setReclaimFileName] = useState('');
@@ -540,7 +586,9 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
   // --- Mode 4: Excel Upload Dust / Scrap & Actual Entry -> Gudang 8100 ---
   const dustFileInputRef = useRef<HTMLInputElement | null>(null);
   const [dustSubMode, setDustSubMode] = useState<'barcode' | 'actual'>('barcode');
-  const [dustDestLoc, setDustDestLoc] = useState<StorageLocationCode>('8100');
+  const [dustDestLoc, setDustDestLoc] = useState<StorageLocationCode>(
+    () => interfaceSettings.wms.defaultDustSloc
+  );
   const [dustDefaultWeight, setDustDefaultWeight] = useState('200');
   const [dustSkipDup, setDustSkipDup] = useState(true);
   const [dustFileName, setDustFileName] = useState('');
@@ -561,9 +609,9 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
     [items]
   );
   const [actualItemCode, setActualItemCode] = useState('1000053817');
-  const [actualFromDate, setActualFromDate] = useState('2026-12-01');
-  const [actualToDate, setActualToDate] = useState('2026-12-10');
-  const [actualQty, setActualQty] = useState('150');
+  const [actualFromDate, setActualFromDate] = useState('');
+  const [actualToDate, setActualToDate] = useState('');
+  const [actualQty, setActualQty] = useState('');
   const [actualNote, setActualNote] = useState('');
 
   const dustEvaluation = useMemo(() => {
@@ -826,20 +874,81 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
           {/* Left: Tambah Stok Form */}
           <article className="lg:col-span-7 rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
-            <header className="flex flex-col gap-gutter-xs">
-              <h3 className="font-headline text-headline-md text-light-on-surface">
-                {t.tambahStok.formTitle}
-              </h3>
-              <p className="font-body text-body-md text-light-on-surface-variant">
-                {t.tambahStok.formSubtitle}
-              </p>
+            <header className="flex flex-wrap items-start justify-between gap-gutter-sm">
+              <div className="flex flex-col gap-gutter-xs">
+                <h3 className="font-headline text-headline-md text-light-on-surface">
+                  {t.tambahStok.formTitle}
+                </h3>
+                <p className="font-body text-body-md text-light-on-surface-variant">
+                  {t.tambahStok.formSubtitle}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => downloadProductionStockTemplate('SAP')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-low text-light-on-surface border border-light-outline-variant font-label text-label-sm hover:bg-light-surface-container-high whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t.tambahStok.sapDownloadTemplate}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => bzManualFileRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-light-primary/10 text-light-primary border border-light-primary/30 font-label text-label-sm hover:bg-light-primary/20 whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t.tambahStok.quickBzBtn}</span>
+                </button>
+                <input
+                  ref={bzManualFileRef}
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    try {
+                      const buffer = await file.arrayBuffer();
+                      const parsed = parseProductionStockWorkbook(buffer, {
+                        defaultQty: Number(defaultQtyInput) || 80,
+                        categoryOverride,
+                      });
+                      if (parsed.length === 0) {
+                        setFeedback({ ok: false, text: t.tambahStok.excelEmptyFileError });
+                        return;
+                      }
+                      setParsedRows(parsed);
+                      setUploadedFileName(file.name);
+                      setExcelFeedback({
+                        ok: true,
+                        text: t.tambahStok.quickBzLoaded(parsed.length, file.name),
+                      });
+                      setMode('excel-prod');
+                    } catch {
+                      setFeedback({ ok: false, text: t.tambahStok.excelParseError });
+                    }
+                  }}
+                  className="hidden"
+                />
+              </div>
             </header>
 
             <form onSubmit={handleSubmit} className="flex flex-col gap-gutter-md">
-              <label className="flex flex-col gap-gutter-xs">
-                <span className="font-label text-label-lg text-light-on-surface">
-                  {t.tambahStok.itemLabel}
-                </span>
+              <div className="flex flex-col gap-gutter-xs">
+                <div className="flex flex-wrap items-center justify-between gap-gutter-xs">
+                  <span className="font-label text-label-lg text-light-on-surface">
+                    {t.tambahStok.itemLabel}
+                  </span>
+                  <input
+                    type="text"
+                    value={manualItemQuery}
+                    onChange={(e) => setManualItemQuery(e.target.value)}
+                    placeholder={t.common.quickSearchItemPlaceholder}
+                    aria-label={t.common.quickSearchItemPlaceholder}
+                    className="px-2.5 py-1 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-sm placeholder:text-light-outline focus:border-light-primary focus:outline-none w-52"
+                  />
+                </div>
                 <select
                   value={itemCode}
                   onChange={(e) => {
@@ -855,13 +964,13 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
                   }}
                   className="w-full px-3 py-2 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface font-body text-body-md focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none"
                 >
-                  {items.map((item) => (
+                  {filteredManualItems.map((item) => (
                     <option key={item.code} value={item.code}>
                       {item.name} ({item.code}) — {item.category}
                     </option>
                   ))}
                 </select>
-              </label>
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-md">
                 <label className="flex flex-col gap-gutter-xs">
@@ -1281,8 +1390,9 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
 
               <button
                 type="button"
+                disabled={!interfaceSettings.sap.enabled}
                 onClick={handleLoadSapSample}
-                className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-low text-light-primary border border-light-primary/25 font-label text-label-lg hover:bg-light-primary/10 transition-colors duration-state-change whitespace-nowrap"
+                className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-low text-light-primary border border-light-primary/25 font-label text-label-lg hover:bg-light-primary/10 disabled:opacity-45 disabled:cursor-not-allowed transition-colors duration-state-change whitespace-nowrap"
               >
                 <FlaskConical className="w-4 h-4" aria-hidden="true" />
                 <span>{t.tambahStok.sapLoadSample}</span>
@@ -1299,8 +1409,9 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
 
               <button
                 type="button"
+                disabled={!interfaceSettings.mes.enabled}
                 onClick={handleLoadMesSample}
-                className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-low text-light-primary border border-light-primary/25 font-label text-label-lg hover:bg-light-primary/10 transition-colors duration-state-change whitespace-nowrap"
+                className="inline-flex items-center gap-gutter-xs px-3 py-2 rounded-DEFAULT bg-light-surface-container-low text-light-primary border border-light-primary/25 font-label text-label-lg hover:bg-light-primary/10 disabled:opacity-45 disabled:cursor-not-allowed transition-colors duration-state-change whitespace-nowrap"
               >
                 <FlaskConical className="w-4 h-4" aria-hidden="true" />
                 <span>{t.tambahStok.excelLoadSample}</span>
@@ -1308,8 +1419,9 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
 
               <button
                 type="button"
+                disabled={!interfaceSettings.sap.enabled && !interfaceSettings.mes.enabled}
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors duration-state-change whitespace-nowrap"
+                className="inline-flex items-center gap-gutter-xs px-4 py-2 rounded-DEFAULT bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container disabled:opacity-45 disabled:cursor-not-allowed transition-colors duration-state-change whitespace-nowrap"
               >
                 <Upload className="w-4 h-4" aria-hidden="true" />
                 <span>{t.tambahStok.excelChooseFile}</span>
@@ -1323,6 +1435,22 @@ export function TambahStokBaruPage({ onNavigate }: TambahStokBaruPageProps) {
               />
             </div>
           </header>
+
+          {(!interfaceSettings.sap.enabled || !interfaceSettings.mes.enabled) && (
+            <div
+              role="status"
+              className="rounded-DEFAULT border border-warning/30 bg-warning-container text-on-warning-container px-3 py-2 font-body text-body-md flex items-center gap-gutter-xs"
+            >
+              <AlertCircle className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+              <span>
+                {!interfaceSettings.sap.enabled && !interfaceSettings.mes.enabled
+                  ? `${t.messages.interfaceSapDisabled} · ${t.messages.interfaceMesDisabled}`
+                  : !interfaceSettings.sap.enabled
+                  ? t.messages.interfaceSapDisabled
+                  : t.messages.interfaceMesDisabled}
+              </span>
+            </div>
+          )}
 
           {/* Column Hint + Upload Options Strip */}
           <div className="pt-gutter-md border-t border-light-outline-variant flex flex-col gap-gutter-md">

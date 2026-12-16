@@ -1,5 +1,10 @@
 import * as XLSX from 'xlsx';
 import { ProcessStage, SemiProductCategory } from '../types/wms';
+import {
+  downloadUnifiedItInventoryBzWorkbook,
+  ItInventoryBzExportInput,
+  parseItInventoryBzWorkbook,
+} from './itInventoryBz';
 
 export type CategoryOverrideOption = 'AUTO' | SemiProductCategory;
 
@@ -34,6 +39,12 @@ export interface ParsedProductionUploadRow {
   orderEndDate?: string;
   errorMsg?: string;
   postingDate?: string;
+  poNo?: string;
+  blNo?: string;
+  ajuNo?: string;
+  regDate?: string;
+  customsType?: string;
+  matDocument?: string;
   workOrder: string;
   workDate: string;
   worker: string;
@@ -190,6 +201,85 @@ export function parseProductionStockWorkbook(
     sourceSystem?: 'MES' | 'SAP';
   }
 ): ParsedProductionUploadRow[] {
+  const fallbackQty =
+    options?.defaultQty && options.defaultQty > 0 ? options.defaultQty : 80;
+  const override = options?.categoryOverride ?? 'AUTO';
+  const defaultSource = options?.sourceSystem ?? 'MES';
+
+  // 1. Unified 43-column SAP IT Inventory BZ format detection
+  const bzParsed = parseItInventoryBzWorkbook(buffer);
+  if (bzParsed.isBzFormat && bzParsed.rows.length > 0) {
+    const grRows = bzParsed.rows.filter(
+      (r) =>
+        r.flowKind === 'GR_PROD' ||
+        r.flowKind === 'GR_PUR' ||
+        r.debitCredit === 'S' ||
+        (r.debitCredit === '' && r.signedQty > 0 && r.flowKind !== 'GI_PROD' && r.flowKind !== 'WASTE_PROD')
+    );
+    const targetRows = grRows.length > 0 ? grRows : bzParsed.rows;
+    return targetRows.map((bz, idx) => {
+      const workDate = bz.postingDate || bz.documentDate || bz.entryDate || bz.ifDate || '';
+      const rawQty = bz.effectiveQty;
+      const usedFallbackQty = !rawQty || rawQty <= 0;
+      const finalQty = usedFallbackQty ? fallbackQty : rawQty;
+      const workOrder = bz.pmOrder || bz.purchaseOrder || bz.refDoc || bz.matDocument;
+      const lotId =
+        bz.toBatch ||
+        bz.batchNo ||
+        (bz.matDocument ? `BZ-${bz.matDocument}-${bz.docItem || idx + 1}` : `SAP-${idx + 1}`);
+      const batchNo = bz.batchNo || bz.toBatch || '1000';
+      const category = detectSemiProductCategoryFromSap(
+        bz.materialDesc,
+        bz.inOutType || bz.customsType || '',
+        bz.headerText || bz.itemText || '',
+        override
+      );
+      const valid = Boolean(bz.material && bz.materialDesc && lotId && finalQty > 0);
+      const errorReason = !bz.material
+        ? 'Material / SAP Code missing'
+        : !bz.materialDesc
+        ? 'Material Description missing'
+        : !lotId
+        ? 'Batch / Lot ID / Mat.Document missing'
+        : undefined;
+
+      return {
+        rowNumber: bz.rowIndex || idx + 1,
+        sapCode: bz.material,
+        itemName: bz.materialDesc,
+        batchNo,
+        lotId,
+        qty: finalQty,
+        orderQty: finalQty,
+        totalGrQty: finalQty,
+        category,
+        sourceSystem: 'SAP',
+        processStage: 'PRIMARY',
+        plant: bz.plant || '1ID4',
+        prodProcess: bz.flowKind === 'GR_PUR' ? 'PUR' : 'P',
+        prodProcessDesc: bz.flowKind === 'GR_PUR' ? 'Purchase GR (BZ)' : 'Production GR (BZ)',
+        matGroupDesc: bz.inOutType || bz.valClass || undefined,
+        ppgNo: bz.headerText || undefined,
+        sapStorageLocation: bz.toSloc || bz.location || '8000',
+        sapStatus: bz.customsType || bz.inOutType || undefined,
+        postingDate: bz.postingDate || undefined,
+        poNo: bz.purchaseOrder || bz.pmOrder || undefined,
+        blNo: bz.blNo || undefined,
+        ajuNo: bz.regNumber || undefined,
+        regDate: bz.regDate || undefined,
+        customsType: bz.customsType || undefined,
+        matDocument: bz.matDocument || undefined,
+        workOrder,
+        workDate,
+        worker: bz.enteredBy || 'SAP_BZ',
+        operationId: [bz.headerText, bz.itemText].filter(Boolean).join(' · '),
+        valid,
+        usedFallbackQty,
+        errorReason,
+      };
+    });
+  }
+
   const workbook = XLSX.read(buffer, { type: 'array' });
   const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
   if (!firstSheet) return [];
@@ -197,11 +287,6 @@ export function parseProductionStockWorkbook(
   const jsonRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, {
     defval: '',
   });
-
-  const fallbackQty =
-    options?.defaultQty && options.defaultQty > 0 ? options.defaultQty : 80;
-  const override = options?.categoryOverride ?? 'AUTO';
-  const defaultSource = options?.sourceSystem ?? 'MES';
 
   let lastProdDate = '';
   let lastPlant = '';
@@ -401,6 +486,60 @@ export function parseProductionStockWorkbook(
 }
 
 export function parseMesGiWorkbook(buffer: ArrayBuffer): ParsedMesGiRow[] {
+  // 1. Unified 43-column SAP IT Inventory BZ format detection
+  const bzParsed = parseItInventoryBzWorkbook(buffer);
+  if (bzParsed.isBzFormat && bzParsed.rows.length > 0) {
+    const giRows = bzParsed.rows.filter(
+      (r) => r.flowKind === 'GI_PROD' || r.debitCredit === 'H' || (r.location === '7100' && r.debitCredit !== 'S')
+    );
+    const targetRows = giRows.length > 0 ? giRows : bzParsed.rows;
+    return targetRows.map((bz, idx) => {
+      const workOrder =
+        bz.pmOrder || bz.refDoc || bz.matDocument || `SAP-GI-${idx + 1}`;
+      const giDate =
+        bz.postingDate || bz.documentDate || bz.entryDate || new Date().toISOString().slice(0, 10);
+      const lotId =
+        bz.toBatch || (bz.matDocument ? `MATDOC-${bz.matDocument}` : '');
+      const batchNo = bz.batchNo || '';
+      const saveLoc = bz.location || bz.toSloc || '';
+      const unit = bz.effectiveUom.toUpperCase();
+      const qty = bz.effectiveQty;
+      const note = [bz.headerText, bz.itemText, bz.matDocument ? `Doc:${bz.matDocument}` : '']
+        .filter(Boolean)
+        .join(' · ');
+
+      let valid = true;
+      let errorReason: string | undefined;
+      if (!bz.material) {
+        valid = false;
+        errorReason = 'Material / SAP Code missing';
+      } else if (saveLoc && saveLoc !== '7100') {
+        valid = false;
+        errorReason = `Location ${saveLoc} ≠ 7100`;
+      } else if (unit && unit !== 'KG') {
+        valid = false;
+        errorReason = `Unit ${unit} ≠ KG`;
+      } else if (!qty || qty <= 0) {
+        valid = false;
+        errorReason = 'Qty in entry (kg) = 0';
+      }
+
+      return {
+        rowNumber: bz.rowIndex || idx + 1,
+        workOrder,
+        sapCode: bz.material,
+        itemName: bz.materialDesc || bz.material,
+        qty,
+        giDate,
+        lotId,
+        batchNo,
+        note,
+        valid,
+        errorReason,
+      };
+    });
+  }
+
   const workbook = XLSX.read(buffer, { type: 'array' });
   const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
   if (!firstSheet) return [];
@@ -833,77 +972,78 @@ export const SAMPLE_MES_GI_ROWS: ParsedMesGiRow[] = [
 ];
 
 export function downloadProductionStockTemplate(source: 'MES' | 'SAP' = 'MES'): void {
-  const wb = XLSX.utils.book_new();
   if (source === 'SAP') {
-    const aoa: (string | number)[][] = [
-      [
-        'Plant',
-        'Production Date',
-        'Prod.Process',
-        'Prod.Process Desc.',
-        'Machine Group',
-        'Machine Group Name',
-        'Material Group',
-        'Mat.Grp.Desc.',
-        'Trial Product',
-        'Material',
-        'Material Description',
-        'Batch',
-        'Prod.Version',
-        'PPG No',
-        'Bonded Zone ID',
-        'Prod.Order',
-        'Order Qty',
-        'Total GR Qty',
-        'Unit',
-        'ST.Loc',
-        'ST.Loc Name',
-        'GR Qty',
-        'Unit',
-        'GI',
-        'Confirm',
-        'Prd.Order_STS',
-        'Order End Date',
-        'Error Msg',
-        'Posting Date',
-      ],
-      ...SAMPLE_PRODUCTION_SAP_ROWS.map((r) => [
-        r.plant ?? '1ID4',
-        r.workDate,
-        r.prodProcess ?? 'P',
-        r.prodProcessDesc ?? 'LAMINA',
-        r.machineGroup ?? 'P02',
-        r.machineGroupName ?? 'Lamina Cutting and Drying',
-        r.materialGroup ?? '1031010',
-        r.matGroupDesc ?? 'CUT RAG',
-        r.trialProduct ?? '',
-        r.sapCode,
-        r.itemName,
-        '1000',
-        r.prodVersion ?? '',
-        r.ppgNo ?? '',
-        r.bondedZoneId ?? '',
-        r.workOrder,
-        `${(r.orderQty ?? r.qty).toLocaleString('en-US', { minimumFractionDigits: 3 })} KG`,
-        `${(r.totalGrQty ?? r.qty).toLocaleString('en-US', { minimumFractionDigits: 3 })} KG`,
-        'KG',
-        r.sapStorageLocation ?? '7100',
-        r.sapStorageLocationName ?? 'Shop Floor-P',
-        `${r.qty.toLocaleString('en-US', { minimumFractionDigits: 3 })} KG`,
-        'KG',
-        r.giConfirmed ?? 'X',
-        r.confirmFlag ?? 'X',
-        r.sapStatus ?? 'DLV/CNF',
-        r.orderEndDate ?? r.workDate,
-        r.errorMsg ?? '',
-        r.postingDate ?? r.workDate,
-      ]),
+    const bzRows: ItInventoryBzExportInput[] = [
+      {
+        matDocument: '5003542563',
+        docYear: '2026',
+        documentDate: '2026-10-01',
+        postingDate: '2026-10-01',
+        entryDate: '2026-10-01',
+        enteredBy: 'SAP_IF',
+        headerText: 'IMPORT-LEAF-2026',
+        blNo: 'BL2609000046',
+        docItem: '1',
+        customsType: 'BC 2.3',
+        regNumber: '008055',
+        regDate: '2026-10-01',
+        movementType: '101',
+        inOutType: 'GR_PUR',
+        material: '1000001183',
+        materialDesc: 'FPTBAO',
+        valClass: '3000',
+        plant: '1ID4',
+        location: '8000',
+        batchNo: '2025',
+        vendor: '2302970',
+        vendorName: 'KTNG',
+        debitCredit: 'S',
+        currency: 'USD',
+        amount: 45000,
+        unit: 'KG',
+        qtyBase: 3000,
+        qtyInEntry: 3000,
+        unitOfEntry: 'KG',
+        purchaseOrder: '4600038123',
+        poItem: '10',
+        itemText: 'Raw Leaf Purchase GR Primary',
+      },
+      ...SAMPLE_PRODUCTION_SAP_ROWS.map((r, idx): ItInventoryBzExportInput => ({
+        matDocument: `495460${String(idx + 1).padStart(4, '0')}`,
+        docYear: '2026',
+        documentDate: r.workDate || '2026-11-03',
+        postingDate: r.postingDate || r.workDate || '2026-11-03',
+        entryDate: r.workDate || '2026-11-03',
+        enteredBy: r.worker || 'SAP_PP',
+        headerText: r.ppgNo || 'P261102',
+        docItem: '1',
+        movementType: '101',
+        inOutType: 'GR_PROD',
+        material: r.sapCode,
+        materialDesc: r.itemName,
+        valClass: '7900',
+        plant: r.plant ?? '1ID4',
+        location: r.sapStorageLocation ?? '7100',
+        batchNo: r.batchNo || '1000',
+        debitCredit: 'S',
+        unit: 'KG',
+        qtyBase: r.qty,
+        qtyInEntry: r.qty,
+        unitOfEntry: 'KG',
+        pmOrder: r.workOrder,
+        itemText: r.operationId || r.prodProcessDesc || 'Primary Production GR',
+        toSloc: r.sapStorageLocation ?? '7100',
+        toBatch: r.lotId,
+      })),
     ];
-    const ws = XLSX.utils.aoa_to_sheet(aoa);
-    XLSX.utils.book_append_sheet(wb, ws, 'SAP_GR_Produksi_Primary');
-    XLSX.writeFile(wb, 'template_gr_produksi_sap_primary.xlsx');
+    downloadUnifiedItInventoryBzWorkbook(
+      'template_it_inventory_bz_primary.xlsx',
+      'SAP_IT_Inventory_BZ',
+      bzRows
+    );
     return;
   }
+  const wb = XLSX.utils.book_new();
   const rows = SAMPLE_PRODUCTION_MES_ROWS.map((r) => ({
     SAP_Code: r.sapCode,
     Item_Name: r.itemName,
@@ -919,6 +1059,40 @@ export function downloadProductionStockTemplate(source: 'MES' | 'SAP' = 'MES'): 
   const ws = XLSX.utils.json_to_sheet(rows);
   XLSX.utils.book_append_sheet(wb, ws, 'MES_Semi_Packing');
   XLSX.writeFile(wb, 'template_stok_masuk_produksi_mes.xlsx');
+}
+
+export function downloadSapGiBzTemplate(): void {
+  const bzRows: ItInventoryBzExportInput[] = SAMPLE_MES_GI_ROWS.map((r) => ({
+    matDocument: r.lotId.replace('MATDOC-', ''),
+    docYear: '2026',
+    documentDate: r.giDate,
+    postingDate: r.giDate,
+    entryDate: r.giDate,
+    enteredBy: 'SAP_PP',
+    headerText: r.note,
+    docItem: '1',
+    movementType: '261',
+    inOutType: 'GI_PROD',
+    material: r.sapCode,
+    materialDesc: r.itemName,
+    valClass: '3000',
+    plant: '1ID4',
+    location: '7100',
+    batchNo: r.batchNo,
+    debitCredit: 'H',
+    unit: 'KG',
+    qtyBase: r.qty,
+    qtyInEntry: r.qty,
+    unitOfEntry: 'KG',
+    pmOrder: r.workOrder,
+    itemText: r.note,
+    toSloc: '7100',
+  }));
+  downloadUnifiedItInventoryBzWorkbook(
+    'template_it_inventory_bz_gi_primary.xlsx',
+    'SAP_IT_Inventory_BZ',
+    bzRows
+  );
 }
 
 export function downloadMesGiTemplate(): void {

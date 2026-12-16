@@ -11,7 +11,12 @@ import {
   WasteBomEntry,
   WasteRecord,
 } from '../types/wms';
-import { parseBarcode, resolveTxCropYear } from './barcode';
+import {
+  computeSlocBalances,
+  isDustCategoryItem,
+  parseBarcode,
+  resolveTxCropYear,
+} from './barcode';
 
 export interface FifoAllocation {
   txId: number;
@@ -1036,3 +1041,274 @@ export function isSecondaryScopeRevision(
   const hay = `${rev.reason} ${rev.proposedNote ?? ''} ${rev.originalNote} ${rev.proposedLotId ?? ''}`;
   return /secondary|dust|ntm|8100|dst-sec|\[sec\]/i.test(hay);
 }
+
+/**
+ * Pure deterministic date-age calculation relative to explicit reference date (YYYY-MM-DD).
+ * Avoids impure render-time Date.now() jitter when refDateStr is supplied from dataset max date.
+ */
+export function calcDaysAge(dateStr: string, refDateStr?: string): number {
+  const d1 = (dateStr || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d1)) return 0;
+  const d2 =
+    refDateStr && /^\d{4}-\d{2}-\d{2}$/.test(refDateStr.slice(0, 10))
+      ? refDateStr.slice(0, 10)
+      : d1;
+  const t1 = Date.parse(`${d1}T00:00:00Z`);
+  const t2 = Date.parse(`${d2}T00:00:00Z`);
+  if (Number.isNaN(t1) || Number.isNaN(t2)) return 0;
+  return Math.max(0, Math.round((t2 - t1) / 86400000));
+}
+
+export interface TobaccoMassBalance {
+  inboundGrKg: number;
+  movedToProdKg: number;
+  mesGiConsumedKg: number;
+  shopFloorWip7100Kg: number;
+  warehouseStorageKg: number;
+  blockedStockKg: number;
+  dust8100Kg: number;
+  outflowSalesDisposeKg: number;
+  wasteTotalKg: number;
+  wasteTracedKg: number;
+  wasteUntracedKg: number;
+  wasteTracedPct: number;
+  remainingFifoQuotaKg: number;
+  referenceDate: string;
+}
+
+export function computeTobaccoMassBalance(
+  transactions: StockTransaction[],
+  items: StockItem[],
+  fifoResult: FifoTraceabilityResult,
+  activeMonth: string
+): TobaccoMassBalance {
+  const activeTxs = transactions.filter((t) => !t.reversed);
+  const monthTxs =
+    !activeMonth || activeMonth === 'ALL'
+      ? activeTxs
+      : activeTxs.filter((t) => t.time.slice(0, 7) === activeMonth);
+
+  const txAmount = (t: StockTransaction) =>
+    Math.abs(t.transferQty ?? t.qtyDelta ?? 0);
+
+  const inboundGrKg = Number(
+    monthTxs
+      .filter((t) => t.type === 'STOCK_IN')
+      .reduce((s, t) => s + txAmount(t), 0)
+      .toFixed(2)
+  );
+  const movedToProdKg = Number(
+    monthTxs
+      .filter((t) => t.type === 'MOVE_TO_PRODUCTION')
+      .reduce((s, t) => s + txAmount(t), 0)
+      .toFixed(2)
+  );
+  const mesGiConsumedKg = Number(
+    monthTxs
+      .filter((t) => t.type === 'GOODS_ISSUE_MES')
+      .reduce((s, t) => s + txAmount(t), 0)
+      .toFixed(2)
+  );
+  const outflowSalesDisposeKg = Number(
+    monthTxs
+      .filter((t) => t.type === 'STOCK_OUT')
+      .reduce((s, t) => s + txAmount(t), 0)
+      .toFixed(2)
+  );
+
+  // Live balances across locations via computeSlocBalances
+  const blockedStockKg = Number(
+    activeTxs
+      .filter(
+        (t) =>
+          t.type === 'STOCK_IN' &&
+          (t.blockStatus === 'BLOCKED' ||
+            (t.isBlockStock && t.blockStatus !== 'RELEASED'))
+      )
+      .reduce((s, t) => s + txAmount(t), 0)
+      .toFixed(2)
+  );
+
+  let warehouseStorageKg = 0;
+  let dust8100Kg = 0;
+  let shopFloorWip7100Kg = 0;
+
+  for (const item of items) {
+    const isDust = isDustCategoryItem(item);
+    const sloc = computeSlocBalances(
+      transactions,
+      item.code,
+      item.stock,
+      isDust ? '8100' : '8000'
+    );
+    const chamberSum = Object.values(sloc.chambers).reduce((a, b) => a + b, 0);
+    warehouseStorageKg += Math.max(0, chamberSum + sloc.warehouse8000);
+    dust8100Kg += Math.max(0, sloc.warehouse8100);
+    shopFloorWip7100Kg += Math.max(0, sloc.shopFloor7100);
+  }
+
+  let maxDate = '';
+  for (const tx of activeTxs) {
+    const d = tx.time.slice(0, 10);
+    if (d > maxDate) maxDate = d;
+  }
+  for (const row of fifoResult.traceRows) {
+    const d = (row.waste.wasteDate || '').slice(0, 10);
+    if (d > maxDate) maxDate = d;
+  }
+
+  const wasteTracedPct =
+    fifoResult.totalWaste > 0
+      ? Number(((fifoResult.totalTraced / fifoResult.totalWaste) * 100).toFixed(1))
+      : 100;
+
+  return {
+    inboundGrKg,
+    movedToProdKg,
+    mesGiConsumedKg,
+    shopFloorWip7100Kg: Number(shopFloorWip7100Kg.toFixed(2)),
+    warehouseStorageKg: Number(warehouseStorageKg.toFixed(2)),
+    blockedStockKg,
+    dust8100Kg: Number(dust8100Kg.toFixed(2)),
+    outflowSalesDisposeKg,
+    wasteTotalKg: fifoResult.totalWaste,
+    wasteTracedKg: fifoResult.totalTraced,
+    wasteUntracedKg: fifoResult.totalUnallocated,
+    wasteTracedPct,
+    remainingFifoQuotaKg: fifoResult.quotaTotals.remainingQuotaKg,
+    referenceDate: maxDate || '2026-04-15',
+  };
+}
+
+export interface TobaccoAuditChain {
+  query: string;
+  inboundReceipts: StockTransaction[];
+  productionLots: LotSummary[];
+  mesGiRecords: StockTransaction[];
+  wasteRows: TraceRow[];
+  secondaryBridges: SecondaryBridgeSummary[];
+}
+
+export function searchTobaccoAuditChain(
+  query: string,
+  transactions: StockTransaction[],
+  fifoResult: FifoTraceabilityResult
+): TobaccoAuditChain {
+  const q = query.trim().toLowerCase();
+  if (!q) {
+    return {
+      query: '',
+      inboundReceipts: [],
+      productionLots: [],
+      mesGiRecords: [],
+      wasteRows: [],
+      secondaryBridges: [],
+    };
+  }
+
+  const activeTxs = transactions.filter((t) => !t.reversed);
+  const matchesStr = (...vals: (string | undefined | null)[]) =>
+    vals.some((v) => v && v.toLowerCase().includes(q));
+
+  const productionLots = fifoResult.lotSummaries.filter((l) =>
+    matchesStr(
+      l.lotId,
+      l.batchNo,
+      l.cartonNo,
+      l.barcode,
+      l.itemCode,
+      l.itemName,
+      ...l.poNumbers,
+      ...l.ajuNumbers
+    )
+  );
+
+  const wasteRows = fifoResult.traceRows.filter(
+    (r) =>
+      matchesStr(
+        r.waste.batchRef,
+        r.waste.itemCode,
+        r.waste.itemName,
+        r.waste.finishedGoodCode,
+        r.waste.finishedGoodName,
+        r.waste.lineOrReason
+      ) ||
+      r.allocations.some((a) =>
+        matchesStr(
+          a.lotId,
+          a.batchNo,
+          a.cartonNo,
+          a.barcode,
+          ...a.poNumbers,
+          ...a.ajuNumbers
+        )
+      )
+  );
+
+  const matchedItemCodes = new Set<string>();
+  const matchedPos = new Set<string>();
+  const matchedAjus = new Set<string>();
+
+  productionLots.forEach((l) => {
+    matchedItemCodes.add(l.itemCode);
+    l.poNumbers.forEach((p) => matchedPos.add(p.toLowerCase()));
+    l.ajuNumbers.forEach((a) => matchedAjus.add(a.toLowerCase()));
+  });
+  wasteRows.forEach((w) => {
+    w.allocations.forEach((a) => {
+      matchedItemCodes.add(a.itemCode);
+      a.poNumbers.forEach((p) => matchedPos.add(p.toLowerCase()));
+      a.ajuNumbers.forEach((aj) => matchedAjus.add(aj.toLowerCase()));
+    });
+  });
+
+  const inboundReceipts = activeTxs.filter(
+    (t) =>
+      t.type === 'STOCK_IN' &&
+      (matchesStr(
+        t.poNo,
+        t.ajuNo,
+        t.blNo,
+        t.lotId,
+        t.batchNo,
+        t.itemCode,
+        t.docRef,
+        t.tmDocNo
+      ) ||
+        (t.poNo && matchedPos.has(t.poNo.toLowerCase())) ||
+        (t.ajuNo && matchedAjus.has(t.ajuNo.toLowerCase())))
+  );
+
+  const mesGiRecords = activeTxs.filter(
+    (t) =>
+      t.type === 'GOODS_ISSUE_MES' &&
+      (matchesStr(t.ppgNo, t.lotId, t.batchNo, t.itemCode, t.docRef, t.note) ||
+        matchedItemCodes.has(t.itemCode))
+  );
+
+  const secondaryBridges = fifoResult.secondaryBridges.filter(
+    (b) =>
+      matchesStr(
+        b.prodOrder,
+        b.batchNo,
+        b.fgCode,
+        b.cutRagCode,
+        b.primaryPpgNo,
+        b.primaryProdOrder,
+        ...b.linkedPoAju
+      ) ||
+      b.tobaccoMaterials.some((m) =>
+        matchesStr(m.itemCode, ...m.lotIds, ...m.poNumbers, ...m.ajuNumbers)
+      )
+  );
+
+  return {
+    query: query.trim(),
+    inboundReceipts: inboundReceipts.slice(0, 12),
+    productionLots: productionLots.slice(0, 12),
+    mesGiRecords: mesGiRecords.slice(0, 12),
+    wasteRows: wasteRows.slice(0, 12),
+    secondaryBridges: secondaryBridges.slice(0, 8),
+  };
+}
+
