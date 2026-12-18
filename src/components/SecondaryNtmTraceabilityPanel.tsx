@@ -27,6 +27,8 @@ import { useWms } from '../context/WmsContext';
 import {
   explodeFilterSapBom,
   explodeFgSapBom,
+  getFgNonPackagingBreakdown,
+  getFilterFormingBreakdown,
   SAP_FILTER_ALIAS_MAP,
   SAP_FILTER_INHOUSE_BOMS,
   SAP_FINISH_GOOD_BOMS,
@@ -113,6 +115,12 @@ export function SecondaryNtmTraceabilityPanel() {
     ntmConversionRules[0]?.id ?? ''
   );
   const [calcWasteKg, setCalcWasteKg] = useState<string>('10');
+  const [calcFgCode, setCalcFgCode] = useState<string>(
+    SAP_FINISH_GOOD_BOMS[0]?.fgCode ?? '10000214A0'
+  );
+  const [calcFilterCode, setCalcFilterCode] = useState<string>(
+    SAP_FILTER_INHOUSE_BOMS[0]?.filterCode ?? '1000050224'
+  );
   const [supEditorMode, setSupEditorMode] = useState<'closed' | 'edit' | 'new'>('closed');
   const [draftRuleId, setDraftRuleId] = useState<string | undefined>(undefined);
   const [draftWasteCode, setDraftWasteCode] = useState('');
@@ -130,7 +138,7 @@ export function SecondaryNtmTraceabilityPanel() {
   const [editAjuInput, setEditAjuInput] = useState('');
   const [editPoInput, setEditPoInput] = useState('');
 
-  // 360 Audit Inspector Modal query (WMS Lot / Original Lot / AJU / Prod Order)
+  // 360 Audit Inspector Modal query (LPB / Original Lot / AJU / Prod Order)
   const [inspectorQuery, setInspectorQuery] = useState<string | null>(null);
 
   // Master BOM 2-Level Explorer state (62 Finish Goods + 30 In-house Filters)
@@ -266,6 +274,34 @@ export function SecondaryNtmTraceabilityPanel() {
     draftSourceUom,
   ]);
 
+  const compositeCalcBreakdown = useMemo(() => {
+    if (supEditorMode !== 'closed' || !activeCalcRule) return null;
+    const wasteUpper = activeCalcRule.wasteCode.trim().toUpperCase();
+    const kg = Math.max(0, Number(calcWasteKg) || 0);
+    const rulesForWaste = ntmConversionRules.filter(
+      (r) => r.wasteCode.trim().toUpperCase() === wasteUpper
+    );
+    const factorLookup = (compCode: string) => {
+      const cUp = compCode.trim().toUpperCase();
+      const matched = rulesForWaste.find(
+        (r) => r.ntmCode.trim().toUpperCase() === cUp
+      );
+      return matched && matched.wasteToSourceFactor > 0
+        ? matched.wasteToSourceFactor
+        : 1;
+    };
+
+    if (wasteUpper === '1000056454') {
+      const bd = getFgNonPackagingBreakdown(calcFgCode, kg, factorLookup);
+      return bd ? { mode: 'RECLAIM_NON_PKG' as const, data: bd } : null;
+    }
+    if (wasteUpper === '1000056583') {
+      const bd = getFilterFormingBreakdown(calcFilterCode, kg, factorLookup);
+      return bd ? { mode: 'FILTER_FORMING' as const, data: bd } : null;
+    }
+    return null;
+  }, [activeCalcRule, calcWasteKg, calcFgCode, calcFilterCode, ntmConversionRules, supEditorMode]);
+
   const filteredTraceRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return summary.traceRows.filter((row) => {
@@ -281,10 +317,8 @@ export function SecondaryNtmTraceabilityPanel() {
         row.waste.wasteName,
         row.resolvedNtmCode,
         row.resolvedNtmName,
-        row.waste.wmsLotRef ?? '',
         row.waste.originalLotRef ?? '',
         ...row.allocations.flatMap((a) => [
-          a.wmsLot,
           a.originalLot,
           a.ajuNo,
           a.poNo ?? '',
@@ -311,7 +345,6 @@ export function SecondaryNtmTraceabilityPanel() {
         row.ntmCode,
         row.ntmName,
         ...row.allocations.flatMap((a) => [
-          a.wmsLot,
           a.originalLot,
           a.ajuNo,
           a.regNo ?? '',
@@ -330,7 +363,6 @@ export function SecondaryNtmTraceabilityPanel() {
       if (lotMissingAjuOnly && lot.ajuNo.trim()) return false;
       if (!q) return true;
       return [
-        lot.wmsLot,
         lot.originalLot,
         lot.ajuNo,
         lot.customsDocType ?? '',
@@ -350,22 +382,19 @@ export function SecondaryNtmTraceabilityPanel() {
   }, [summary.lotLedger, lotMissingAjuOnly, search]);
 
   const duplicateLotCount = useMemo(() => {
-    const seenWms = new Set<string>();
-    const seenOrig = new Set<string>();
+    const seenLotKeys = new Set<string>();
     let dupes = 0;
     for (const lot of ntmLotMappings) {
-      const w = lot.wmsLot.trim().toUpperCase();
-      const o = lot.originalLot.trim().toUpperCase();
-      let isDup = false;
-      if (w && w !== '-') {
-        if (seenWms.has(w)) isDup = true;
-        seenWms.add(w);
+      const doc = (lot.matDoc101 ?? '').trim().toUpperCase();
+      const orig = lot.originalLot.trim().toUpperCase();
+      const mat = lot.ntmCode.trim().toUpperCase();
+      const key = `${doc}|${orig}|${mat}`;
+      if ((doc && doc !== '-') || (orig && orig !== '-')) {
+        if (seenLotKeys.has(key)) {
+          dupes += 1;
+        }
+        seenLotKeys.add(key);
       }
-      if (o && o !== '-') {
-        if (seenOrig.has(o)) isDup = true;
-        seenOrig.add(o);
-      }
-      if (isDup) dupes += 1;
     }
     return dupes;
   }, [ntmLotMappings]);
@@ -952,7 +981,6 @@ export function SecondaryNtmTraceabilityPanel() {
           r.convertedSourceKg,
           r.convertedSourceUnits,
           r.sourceUom,
-          r.waste.wmsLotRef ?? '-',
           r.waste.originalLotRef ?? '-',
           '-',
           r.waste.ajuRef ?? '-',
@@ -979,7 +1007,6 @@ export function SecondaryNtmTraceabilityPanel() {
             r.convertedSourceKg,
             r.convertedSourceUnits,
             r.sourceUom,
-            a.wmsLot,
             a.originalLot,
             a.matDoc101 ?? '-',
             a.ajuNo || '-',
@@ -1009,7 +1036,6 @@ export function SecondaryNtmTraceabilityPanel() {
         'Converted_Trace_KG',
         'Converted_Native_Qty',
         'Material_UoM',
-        'WMS_Lot',
         'Original_Lot',
         'GR_Doc_No',
         'No_AJU',
@@ -1042,7 +1068,6 @@ export function SecondaryNtmTraceabilityPanel() {
           Converted_Trace_KG: r.convertedSourceKg,
           Converted_Native_Qty: r.convertedSourceUnits,
           Material_UoM: r.sourceUom,
-          WMS_Lot: r.waste.wmsLotRef ?? '-',
           Original_Lot: r.waste.originalLotRef ?? '-',
           GR_Doc_No: '-',
           No_AJU: r.waste.ajuRef ?? '-',
@@ -1069,7 +1094,6 @@ export function SecondaryNtmTraceabilityPanel() {
             Converted_Trace_KG: r.convertedSourceKg,
             Converted_Native_Qty: r.convertedSourceUnits,
             Material_UoM: r.sourceUom,
-            WMS_Lot: a.wmsLot,
             Original_Lot: a.originalLot,
             GR_Doc_No: a.matDoc101 ?? '-',
             No_AJU: a.ajuNo || '-',
@@ -1102,7 +1126,6 @@ export function SecondaryNtmTraceabilityPanel() {
           Effective_Consumed_Kg: g.effectiveConsumedKg,
           Variance_Kg: g.varianceKg,
           Variance_Pct: `${g.variancePct}%`,
-          WMS_Lot: '-',
           Original_Lot: '-',
           Jenis_Dokumen: '-',
           No_AJU: '-',
@@ -1130,7 +1153,6 @@ export function SecondaryNtmTraceabilityPanel() {
             Effective_Consumed_Kg: g.effectiveConsumedKg,
             Variance_Kg: g.varianceKg,
             Variance_Pct: `${g.variancePct}%`,
-            WMS_Lot: a.wmsLot,
             Original_Lot: a.originalLot,
             Jenis_Dokumen: a.customsDocType ?? '-',
             No_AJU: a.ajuNo || '-',
@@ -1145,13 +1167,12 @@ export function SecondaryNtmTraceabilityPanel() {
 
     const lotSheetRows = summary.lotLedger.map(
       ({ lot, giConsumedKg, wasteAttributedKg, remainingKg }) => ({
-        WMS_Lot: lot.wmsLot,
+        No_Bukti_Penerimaan: lot.matDoc101 ?? '-',
         Original_Lot: lot.originalLot,
         Jenis_Dokumen: lot.customsDocType ?? '-',
         Nomor_AJU: lot.ajuNo || '-',
         Nomor_Pendaftaran: lot.regNo ?? '-',
         Tanggal_Pendaftaran: lot.regDate ?? '-',
-        No_Bukti_Penerimaan: lot.matDoc101 ?? '-',
         Tanggal_Penerimaan: lot.receivedDate,
         PO_No: lot.poNo ?? '-',
         BL_No: lot.blNo ?? '-',
@@ -1616,6 +1637,108 @@ export function SecondaryNtmTraceabilityPanel() {
               </div>
             </div>
 
+            {compositeCalcBreakdown && (
+              <div className="rounded-DEFAULT border border-light-primary/30 bg-light-primary/5 p-3 flex flex-col gap-2">
+                <div className="font-label text-label-sm text-light-primary">
+                  {compositeCalcBreakdown.mode === 'RECLAIM_NON_PKG'
+                    ? t.traceability.ntmCalcReclaimTitle
+                    : t.traceability.ntmCalcFilterRodTitle}
+                </div>
+                {compositeCalcBreakdown.mode === 'RECLAIM_NON_PKG' ? (
+                  <label className="flex flex-col gap-1">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmCalcSelectFgLabel}
+                    </span>
+                    <select
+                      value={calcFgCode}
+                      onChange={(e) => setCalcFgCode(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-on-surface"
+                    >
+                      {SAP_FINISH_GOOD_BOMS.map((fg) => (
+                        <option key={fg.fgCode} value={fg.fgCode}>
+                          {fg.fgCode} — {fg.fgName}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <label className="flex flex-col gap-1">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">
+                      {t.traceability.ntmCalcSelectFilterLabel}
+                    </span>
+                    <select
+                      value={calcFilterCode}
+                      onChange={(e) => setCalcFilterCode(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-on-surface"
+                    >
+                      {SAP_FILTER_INHOUSE_BOMS.map((fl) => (
+                        <option key={fl.filterCode} value={fl.filterCode}>
+                          Filter {fl.filterCode} — {fl.filterName}
+                        </option>
+                      ))}
+                      {SAP_FINISH_GOOD_BOMS.filter((fg) => fg.resolvedInhouseFilterCode).map(
+                        (fg) => (
+                          <option key={`fg-${fg.fgCode}`} value={fg.fgCode}>
+                            FG {fg.fgCode} → Filter {fg.resolvedInhouseFilterCode} ({fg.fgName})
+                          </option>
+                        )
+                      )}
+                    </select>
+                  </label>
+                )}
+
+                <div className="max-h-56 overflow-auto rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-lowest">
+                  <table className="w-full border-collapse text-left">
+                    <thead className="bg-light-surface-container-low border-b border-light-outline-variant">
+                      <tr>
+                        <th className="px-2 py-1.5 font-label text-label-sm text-light-on-surface-variant">
+                          {t.traceability.ntmCalcColGroup}
+                        </th>
+                        <th className="px-2 py-1.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                          {t.traceability.ntmCalcColShare}
+                        </th>
+                        <th className="px-2 py-1.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                          {t.traceability.ntmCalcColConverted}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-light-outline-variant/60 font-mono text-label-sm">
+                      {compositeCalcBreakdown.data.items.map((it, idx) => (
+                        <tr key={`${it.code}-${idx}`}>
+                          <td className="px-2 py-1.5">
+                            <div className="font-semibold text-light-on-surface">
+                              {it.group}{' '}
+                              <span
+                                className={
+                                  it.isTobaccoCutRag ? 'text-warning' : 'text-light-primary'
+                                }
+                              >
+                                {it.isTobaccoCutRag
+                                  ? t.traceability.ntmCalcTobaccoFifoTag
+                                  : t.traceability.ntmCalcNtmFifoTag}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-light-on-surface-variant truncate max-w-[200px]">
+                              {it.code} · {it.name}
+                            </div>
+                          </td>
+                          <td className="px-2 py-1.5 text-right tabular-nums text-light-on-surface">
+                            {it.sharePct}%
+                          </td>
+                          <td className="px-2 py-1.5 text-right tabular-nums text-light-primary font-semibold whitespace-nowrap">
+                            {it.allocatedKg.toLocaleString('id-ID')} kg
+                            {it.uom !== 'KG'
+                              ? ` (${it.allocatedUnits.toLocaleString('id-ID')} ${it.uom})`
+                              : ''}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
             {/* Supervisor Secondary Setting Control */}
             <div className="rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low/70 p-3 flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1724,6 +1847,8 @@ export function SecondaryNtmTraceabilityPanel() {
                       <option value="BOPP_FILM">BOPP_FILM</option>
                       <option value="TEAR_TAPE">TEAR_TAPE</option>
                       <option value="CARTON_BOX">CARTON_BOX</option>
+                      <option value="ADHESIVE">ADHESIVE</option>
+                      <option value="TOBACCO_CUTRAG">TOBACCO_CUTRAG</option>
                     </select>
                   </label>
                   <label className="flex flex-col gap-0.5">
@@ -1739,6 +1864,10 @@ export function SecondaryNtmTraceabilityPanel() {
                       <option value="BOBBIN">BOBBIN</option>
                       <option value="REEL">REEL</option>
                       <option value="ROLL">ROLL</option>
+                      <option value="RL">RL</option>
+                      <option value="KST">KST</option>
+                      <option value="KSH">KSH</option>
+                      <option value="SH">SH</option>
                       <option value="CARTON">CARTON</option>
                       <option value="PCS">PCS</option>
                       <option value="KG">KG</option>
@@ -1917,7 +2046,7 @@ export function SecondaryNtmTraceabilityPanel() {
                   </span>
                 </div>
                 <div className="font-body text-label-sm text-light-on-surface-variant">
-                  Dokumen BC, No. AJU, Bukti Penerimaan, Kode &amp; Netto (kg), WMS Lot &amp; Original Lot
+                  Dokumen BC, No. AJU, Bukti Penerimaan (LPB), Kode &amp; Netto (kg), Original Lot &amp; Tanggal FIFO
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1962,7 +2091,7 @@ export function SecondaryNtmTraceabilityPanel() {
                   </span>
                 </div>
                 <div className="font-body text-label-sm text-light-on-surface-variant">
-                  Kaitkan Original Lot / WMS Lot dengan Jenis Dokumen, Nomor AJU, Nopen &amp; PO
+                  Kaitkan LPB / Original Lot dengan Jenis Dokumen, Nomor AJU, Nopen &amp; PO
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -2408,6 +2537,14 @@ export function SecondaryNtmTraceabilityPanel() {
                         <div className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
                           {row.kgPerSourceUnit} kg/{row.sourceUom} · BOM Share: {row.bomSharePct}%
                         </div>
+                        {row.cutRagTobaccoShareInfo && (
+                          <div className="font-mono text-[11px] text-warning tabular-nums">
+                            Cut-Rag {row.cutRagTobaccoShareInfo.cutRagCode}:{' '}
+                            {row.cutRagTobaccoShareInfo.sharePct}% (
+                            {row.cutRagTobaccoShareInfo.kg.toLocaleString('id-ID')} kg) ·{' '}
+                            {t.traceability.ntmCutRagTobaccoFifoNote}
+                          </div>
+                        )}
                       </td>
 
                       <td className="px-3 py-2.5">
@@ -2438,8 +2575,8 @@ export function SecondaryNtmTraceabilityPanel() {
                         {row.allocations.length === 0 ? (
                           <span className="font-body text-label-sm text-light-on-surface-variant">
                             {t.traceability.unlinkedDoc}
-                            {row.waste.wmsLotRef || row.waste.originalLotRef
-                              ? ` (Ref: ${row.waste.wmsLotRef ?? '-'} / ${row.waste.originalLotRef ?? '-'})`
+                            {row.waste.originalLotRef
+                              ? ` (Ref: ${row.waste.originalLotRef})`
                               : ''}
                           </span>
                         ) : (
@@ -2452,10 +2589,12 @@ export function SecondaryNtmTraceabilityPanel() {
                                 <div className="flex items-center justify-between gap-3">
                                   <button
                                     type="button"
-                                    onClick={() => setInspectorQuery(a.wmsLot || a.ajuNo)}
+                                    onClick={() =>
+                                      setInspectorQuery(a.matDoc101 || a.originalLot || a.ajuNo)
+                                    }
                                     className="text-left text-light-primary font-semibold hover:underline"
                                   >
-                                    {a.wmsLot} · Orig {a.originalLot}
+                                    {a.matDoc101 ? `LPB ${a.matDoc101} · ` : ''}Orig {a.originalLot}
                                   </button>
                                   <span className="tabular-nums text-light-on-surface whitespace-nowrap shrink-0">
                                     {a.allocatedSourceKg.toLocaleString('id-ID')} kg ({a.allocatedSourceUnits.toLocaleString('id-ID')} {a.sourceUom})
@@ -2637,10 +2776,12 @@ export function SecondaryNtmTraceabilityPanel() {
                                 <div className="flex items-center justify-between gap-3">
                                   <button
                                     type="button"
-                                    onClick={() => setInspectorQuery(a.wmsLot || a.ajuNo)}
+                                    onClick={() =>
+                                      setInspectorQuery(a.matDoc101 || a.originalLot || a.ajuNo)
+                                    }
                                     className="text-left text-light-primary font-semibold hover:underline"
                                   >
-                                    {a.wmsLot} · Orig {a.originalLot}
+                                    {a.matDoc101 ? `LPB ${a.matDoc101} · ` : ''}Orig {a.originalLot}
                                   </button>
                                   <span className="tabular-nums text-light-on-surface whitespace-nowrap shrink-0">
                                     {a.allocatedSourceKg.toLocaleString('id-ID')} kg ({a.allocatedSourceUnits.toLocaleString('id-ID')} {a.sourceUom})
@@ -2752,10 +2893,12 @@ export function SecondaryNtmTraceabilityPanel() {
                             </span>
                             <button
                               type="button"
-                              onClick={() => setInspectorQuery(lot.wmsLot || lot.ajuNo)}
+                              onClick={() =>
+                                setInspectorQuery(lot.matDoc101 || lot.originalLot || lot.ajuNo)
+                              }
                               className="font-semibold text-light-primary hover:underline text-left"
                             >
-                              {lot.wmsLot}
+                              {lot.matDoc101 || lot.originalLot}
                             </button>
                           </div>
                           <div className="text-light-on-surface">
@@ -2763,7 +2906,6 @@ export function SecondaryNtmTraceabilityPanel() {
                           </div>
                           <div className="text-label-sm text-light-on-surface-variant tabular-nums">
                             {lot.receivedDate} · {t.traceability.lotAgeDays(ageDays)}
-                            {lot.matDoc101 ? ` · LPB ${lot.matDoc101}` : ''}
                           </div>
                         </td>
 
@@ -3660,7 +3802,7 @@ export function SecondaryNtmTraceabilityPanel() {
                       >
                         <div>
                           <div className="font-semibold text-light-primary">
-                            {lot.wmsLot} · Orig {lot.originalLot}
+                            {lot.matDoc101 ? `LPB ${lot.matDoc101} · ` : ''}Orig {lot.originalLot}
                           </div>
                           <div className="text-light-on-surface-variant">
                             {[

@@ -855,8 +855,10 @@ export function LaporanMutasiStokPage({
         Native_UOM: r.sourceUom,
         Converted_KG: r.convertedSourceKg,
         Converted_Units: r.convertedSourceUnits,
-        WMS_Original_Lots:
-          r.allocations.map((a) => `${a.wmsLot} / ${a.originalLot}`).join(', ') || '-',
+        FIFO_Lot_Refs:
+          r.allocations
+            .map((a) => `${a.matDoc101 ? `${a.matDoc101} / ` : ''}${a.originalLot}`)
+            .join(', ') || '-',
         AJU_Links:
           r.allocations.map((a) => a.ajuNo || 'MISSING_AJU').join(', ') || '-',
         PO_Links: r.allocations.map((a) => a.poNo || '-').join(', ') || '-',
@@ -884,8 +886,10 @@ export function LaporanMutasiStokPage({
         Actual_GI_Kg: g.actualGiKg,
         Effective_FIFO_Kg: g.effectiveConsumedKg,
         Variance_Kg: g.varianceKg,
-        WMS_Original_Lots:
-          g.allocations.map((a) => `${a.wmsLot} / ${a.originalLot}`).join(', ') || '-',
+        FIFO_Lot_Refs:
+          g.allocations
+            .map((a) => `${a.matDoc101 ? `${a.matDoc101} / ` : ''}${a.originalLot}`)
+            .join(', ') || '-',
         AJU_Links: g.allocations.map((a) => a.ajuNo || 'MISSING_AJU').join(', ') || '-',
         Status: g.status,
       })),
@@ -895,13 +899,12 @@ export function LaporanMutasiStokPage({
   const ntmLotLedgerReportRows = useMemo(
     () =>
       ntmSummary.lotLedger.map(({ lot, giConsumedKg, wasteAttributedKg, remainingKg }) => ({
-        WMS_Lot: lot.wmsLot,
+        No_Bukti_Penerimaan: lot.matDoc101 ?? '-',
         Original_Lot: lot.originalLot,
         Jenis_Dokumen: lot.customsDocType ?? '-',
         No_AJU: lot.ajuNo || '-',
         No_Pendaftaran: lot.regNo ?? '-',
         PO_No: lot.poNo ?? '-',
-        No_Bukti_Penerimaan: lot.matDoc101 ?? '-',
         NTM_Code: lot.ntmCode,
         NTM_Name: lot.ntmName,
         Native_UOM: lot.receivedUom,
@@ -1952,7 +1955,7 @@ export function LaporanMutasiStokPage({
                           </div>
                         </td>
                         <td className="px-3 py-2 font-mono text-mono-sm">
-                          <div>{r.WMS_Original_Lots}</div>
+                          <div>{r.FIFO_Lot_Refs}</div>
                           <div className="text-label-sm text-success">AJU: {r.AJU_Links}</div>
                         </td>
                         <td className="px-3 py-2 font-mono text-label-sm">
@@ -2040,7 +2043,7 @@ export function LaporanMutasiStokPage({
                           </div>
                         </td>
                         <td className="px-3 py-2 font-mono text-mono-sm">
-                          <div>{g.WMS_Original_Lots}</div>
+                          <div>{g.FIFO_Lot_Refs}</div>
                           <div className="text-label-sm text-success">AJU: {g.AJU_Links}</div>
                         </td>
                         <td className="px-3 py-2 font-mono text-label-sm whitespace-nowrap">
@@ -2091,10 +2094,14 @@ export function LaporanMutasiStokPage({
                     </tr>
                   ) : (
                     ntmLotLedgerReportRows.map((l, i) => (
-                      <tr key={`${l.WMS_Lot}-${l.NTM_Code}-${i}`} className="hover:bg-light-surface-container-low/60 align-top">
+                      <tr key={`${l.No_Bukti_Penerimaan}-${l.Original_Lot}-${i}`} className="hover:bg-light-surface-container-low/60 align-top">
                         <td className="px-3 py-2 font-mono text-mono-sm whitespace-nowrap">
-                          <div className="font-semibold text-light-primary">{l.WMS_Lot}</div>
-                          <div className="text-label-sm text-light-on-surface-variant">{l.Original_Lot}</div>
+                          <div className="font-semibold text-light-primary">
+                            {l.No_Bukti_Penerimaan !== '-' ? l.No_Bukti_Penerimaan : l.Original_Lot}
+                          </div>
+                          <div className="text-label-sm text-light-on-surface-variant">
+                            Orig: {l.Original_Lot}
+                          </div>
                         </td>
                         <td className="px-3 py-2 font-mono text-mono-sm">
                           <div className={l.No_AJU !== '-' ? 'text-success font-medium' : 'text-warning font-medium'}>
@@ -2884,33 +2891,6 @@ export function LaporanMutasiStokPage({
               {t.common.reset}
             </button>
           </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-gutter-xs">
-          <button
-            type="button"
-            onClick={handlePresetAllDates}
-            className={`px-2.5 py-1 rounded-DEFAULT border font-label text-label-sm transition-colors duration-state-change ${
-              !filterFrom && !filterTo
-                ? 'bg-light-primary text-light-on-primary border-light-primary'
-                : 'bg-light-surface-container-low border-light-outline-variant text-light-on-surface-variant hover:text-light-on-surface'
-            }`}
-          >
-            {t.common.allPeriod}
-          </button>
-          <button
-            type="button"
-            onClick={handlePresetThisMonth}
-            className="px-2.5 py-1 rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low font-label text-label-sm text-light-on-surface-variant hover:text-light-on-surface transition-colors duration-state-change"
-          >
-            {t.common.thisMonth}
-          </button>
-          <button
-            type="button"
-            onClick={handlePresetLast30Days}
-            className="px-2.5 py-1 rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low font-label text-label-sm text-light-on-surface-variant hover:text-light-on-surface transition-colors duration-state-change"
-          >
-            {t.common.last30Days}
-          </button>
         </div>
         <div className="flex flex-wrap items-center gap-gutter-xs">
           <button

@@ -89,8 +89,6 @@ export function PembatalanTransaksiPage({
 
   const [txSearchQuery, setTxSearchQuery] = useState('');
 
-  const [txSearchQuery, setTxSearchQuery] = useState('');
-
   const reversibleTxs = useMemo(
     () =>
       transactions.filter((tx) => {
@@ -104,24 +102,6 @@ export function PembatalanTransaksiPage({
       }),
     [transactions, isSecondaryWorkspace, itemCatMap]
   );
-
-  const filteredReversibleTxs = useMemo(() => {
-    const q = txSearchQuery.trim().toLowerCase();
-    if (!q) return reversibleTxs;
-    return reversibleTxs.filter(
-      (tx) =>
-        `#${tx.id}`.includes(q) ||
-        String(tx.id).includes(q) ||
-        tx.itemCode.toLowerCase().includes(q) ||
-        tx.itemName.toLowerCase().includes(q) ||
-        tx.type.toLowerCase().includes(q) ||
-        (tx.barcode || '').toLowerCase().includes(q) ||
-        (tx.batchNo || '').toLowerCase().includes(q) ||
-        (tx.lotId || '').toLowerCase().includes(q) ||
-        (tx.poNo || '').toLowerCase().includes(q) ||
-        (tx.ajuNo || '').toLowerCase().includes(q)
-    );
-  }, [reversibleTxs, txSearchQuery]);
 
   const filteredReversibleTxs = useMemo(() => {
     const q = txSearchQuery.trim().toLowerCase();

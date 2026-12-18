@@ -1185,11 +1185,12 @@ export function DashboardPage({
                           <div className="divide-y divide-light-outline-variant/60">
                             {r.allocations.map((a, idx) => (
                               <div
-                                key={`${a.wmsLot}-${idx}`}
+                                key={`${a.lotId}-${idx}`}
                                 className="py-1 first:pt-0 last:pb-0 flex items-baseline justify-between gap-3 tabular-nums"
                               >
                                 <span className="min-w-0">
-                                  {a.wmsLot} · {a.originalLot} ·{' '}
+                                  {a.matDoc101 ? `${a.matDoc101} · ` : ''}
+                                  {a.originalLot} ·{' '}
                                   <span className={a.ajuNo ? 'text-success font-medium' : 'text-warning font-medium'}>
                                     {a.ajuNo || 'MISSING_AJU'}
                                   </span>

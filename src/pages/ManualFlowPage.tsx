@@ -35,6 +35,7 @@ type FlowNodeId =
   | 'inbound-sap'
   | 'inbound-mes'
   | 'inbound-dust'
+  | 'mb51-init'
   | 'chamber-storage'
   | 'warehouse-8000'
   | 'warehouse-8100'
@@ -52,6 +53,7 @@ const NODE_TARGET_PAGE: Record<FlowNodeId, PageId> = {
   'inbound-sap': 'tambah-stok',
   'inbound-mes': 'tambah-stok',
   'inbound-dust': 'traceability',
+  'mb51-init': 'setting',
   'chamber-storage': 'saldo',
   'warehouse-8000': 'saldo',
   'warehouse-8100': 'saldo',
@@ -77,13 +79,14 @@ const SVG_NODES: SvgNodeGeom[] = [
   { id: 'inbound-sap', x: 20, y: 110, w: 192, h: 86, tone: 'secondary' },
   { id: 'inbound-mes', x: 20, y: 206, w: 192, h: 82, tone: 'secondary' },
   { id: 'inbound-dust', x: 20, y: 298, w: 192, h: 82, tone: 'warning' },
+  { id: 'mb51-init', x: 20, y: 392, w: 192, h: 84, tone: 'primary' },
   { id: 'chamber-storage', x: 264, y: 20, w: 198, h: 98, tone: 'primary' },
   { id: 'warehouse-8000', x: 264, y: 140, w: 198, h: 102, tone: 'success' },
   { id: 'warehouse-8100', x: 264, y: 264, w: 198, h: 112, tone: 'warning' },
   { id: 'prod-7100', x: 520, y: 24, w: 202, h: 100, tone: 'primary' },
   { id: 'mes-gi-consume', x: 520, y: 148, w: 202, h: 100, tone: 'warning' },
   { id: 'sales-dispose', x: 520, y: 272, w: 202, h: 104, tone: 'secondary' },
-  { id: 'secondary-ntm', x: 520, y: 404, w: 202, h: 84, tone: 'secondary' },
+  { id: 'secondary-ntm', x: 520, y: 400, w: 202, h: 84, tone: 'secondary' },
   { id: 'traceability', x: 764, y: 40, w: 196, h: 144, tone: 'primary' },
   { id: 'audit-void', x: 764, y: 216, w: 196, h: 144, tone: 'secondary' },
 ];
@@ -215,7 +218,7 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
           {/* Interactive SVG Flowchart */}
           <div className="w-full overflow-x-auto rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant p-3">
             <svg
-              viewBox="0 0 980 504"
+              viewBox="0 0 980 516"
               className="w-full min-w-[820px] h-auto select-none"
               role="img"
               aria-label={t.manual.flowTitle}
@@ -375,17 +378,42 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
               />
               {/* Secondary NTM -> Traceability & Secondary Reports / AJU Audit */}
               <path
-                d="M722,424 L748,424 L748,176 L760,176"
+                d="M722,422 L748,422 L748,176 L760,176"
                 fill="none"
                 stroke="var(--color-light-primary)"
                 strokeWidth="1.8"
                 markerEnd="url(#wms-flow-arrow-primary)"
               />
               <path
-                d="M722,448 L862,448 L862,364"
+                d="M722,446 L862,446 L862,364"
                 fill="none"
                 stroke="var(--color-light-secondary)"
                 strokeWidth="1.8"
+                markerEnd="url(#wms-flow-arrow)"
+              />
+              {/* MB51 Beginning Balance [ADMIN] -> SLOC Pools & Audit Trail */}
+              <path
+                d="M212,426 L363,426 L363,380"
+                fill="none"
+                stroke="var(--color-light-primary)"
+                strokeWidth="1.8"
+                strokeDasharray="4 3"
+                markerEnd="url(#wms-flow-arrow-primary)"
+              />
+              <path
+                d="M212,454 L244,454 L244,230 L260,230"
+                fill="none"
+                stroke="var(--color-light-outline)"
+                strokeWidth="1.4"
+                strokeDasharray="4 3"
+                markerEnd="url(#wms-flow-arrow)"
+              />
+              <path
+                d="M212,468 L480,468 L480,498 L912,498 L912,364"
+                fill="none"
+                stroke="var(--color-light-outline)"
+                strokeWidth="1.4"
+                strokeDasharray="5 4"
                 markerEnd="url(#wms-flow-arrow)"
               />
 
@@ -427,8 +455,17 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                 DUST SEC &amp; PRI 8100 → FIFO
               </text>
               <text
+                x="232"
+                y="442"
+                fontSize="8.8"
+                fontFamily="var(--font-mono)"
+                fill="var(--color-light-primary)"
+              >
+                MB51 BEGIN BAL → SLOC
+              </text>
+              <text
                 x="732"
-                y="465"
+                y="462"
                 fontSize="9"
                 fontFamily="var(--font-mono)"
                 fill="var(--color-light-secondary)"
@@ -512,7 +549,7 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                         fontFamily="var(--font-mono)"
                         fill="var(--color-light-secondary)"
                       >
-                        29-Col GR · PPG · 7100/7910
+                        43-Col BZ · 29-Col GR · PPG
                       </text>
                     )}
                     {node.id === 'inbound-dust' && (
@@ -524,6 +561,17 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                         fill="var(--color-warning)"
                       >
                         Sec Connect ↔ Pri 8100
+                      </text>
+                    )}
+                    {node.id === 'mb51-init' && (
+                      <text
+                        x={node.x + 12}
+                        y={node.y + 75}
+                        fontSize="9.1"
+                        fontFamily="var(--font-mono)"
+                        fill="var(--color-light-primary)"
+                      >
+                        17-Col MB51 · SLOC Init [ADMIN]
                       </text>
                     )}
                     {node.id === 'chamber-storage' && (
@@ -595,12 +643,12 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                     {node.id === 'secondary-ntm' && (
                       <text
                         x={node.x + 12}
-                        y={node.y + 76}
-                        fontSize="9.2"
+                        y={node.y + 75}
+                        fontSize="9.1"
                         fontFamily="var(--font-mono)"
                         fill="var(--color-light-secondary)"
                       >
-                        KG×Factor · Lot → No. AJU
+                        FIFO · 62 FG / 30 Filter BOM
                       </text>
                     )}
                     {node.id === 'traceability' && (
@@ -621,7 +669,7 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                           fontFamily="var(--font-mono)"
                           fill="var(--color-light-on-surface-variant)"
                         >
-                          Kuota FIFO + BOM [ADMIN]
+                          Kuota FIFO + 2-Lv BOM [ADMIN]
                         </text>
                         <text
                           x={node.x + 12}
@@ -652,7 +700,7 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
                           fontFamily="var(--font-mono)"
                           fill="var(--color-light-on-surface-variant)"
                         >
-                          SAP/MES/WMS · Excel · Themes
+                          MB51 · Excel · SAP/MES · Themes
                         </text>
                       </>
                     )}
@@ -1123,7 +1171,7 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
               </div>
             </article>
 
-            {/* Secondary NTM Traceability Chain (Waste KG -> Supervisor UOM Conv -> WMS/Orig Lot -> No. AJU) */}
+            {/* Secondary NTM Traceability Chain (Waste KG -> Supervisor UOM Conv -> FIFO Purchase GR / Orig Lot -> No. AJU) */}
             <article className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
               <header className="flex flex-wrap items-start justify-between gap-gutter-sm">
                 <div className="flex flex-col gap-0.5">

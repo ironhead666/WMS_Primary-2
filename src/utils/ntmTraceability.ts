@@ -10,6 +10,8 @@ import {
   NtmWasteRecord,
 } from '../types/wms';
 import {
+  getFgNonPackagingBreakdown,
+  getFilterFormingBreakdown,
   resolveInhouseFilterCode,
   SAP_NTM_BOM_RATIOS,
   SAP_NTM_CONVERSION_RULES,
@@ -111,8 +113,15 @@ function formatDateValue(val: unknown): string {
 
 export function inferNtmCategory(rawCat: string, nameHint = ''): NtmCategory {
   const txt = `${rawCat} ${nameHint}`.toUpperCase();
+  if (txt.includes('TOBACCO_CUTRAG') || txt.includes('CUTRAG') || txt.includes('CUT-RAG')) {
+    return 'TOBACCO_CUTRAG';
+  }
   if (txt.includes('FILTER WRAPPING') || txt.includes('PLUG WRAP')) {
     return 'CIGARETTE_PAPER';
+  }
+  if (txt.includes('TAPE') || txt.includes('TEAR')) return 'TEAR_TAPE';
+  if (txt.includes('ADHESIVE') || txt.includes('HOT MELT')) {
+    return 'ADHESIVE';
   }
   if (
     txt.includes('FILTER') ||
@@ -120,9 +129,7 @@ export function inferNtmCategory(rawCat: string, nameHint = ''): NtmCategory {
     txt.includes('TRIACETIN') ||
     txt.includes('PLASTICIZER') ||
     txt.includes('CAPSULE') ||
-    txt.includes('FLAVOR') ||
-    txt.includes('ADHESIVE') ||
-    txt.includes('HOT MELT')
+    txt.includes('FLAVOR')
   ) {
     return 'FILTER_ROD';
   }
@@ -136,7 +143,6 @@ export function inferNtmCategory(rawCat: string, nameHint = ''): NtmCategory {
     return 'INNER_LINER_FOIL';
   }
   if (txt.includes('BOPP') || txt.includes('OPP') || txt.includes('FILM')) return 'BOPP_FILM';
-  if (txt.includes('TAPE') || txt.includes('TEAR')) return 'TEAR_TAPE';
   if (txt.includes('BLANK') || txt.includes('HLP') || txt.includes('HARD PACK') || txt.includes('LABEL')) {
     return 'PACK_BLANK';
   }
@@ -144,16 +150,17 @@ export function inferNtmCategory(rawCat: string, nameHint = ''): NtmCategory {
 }
 
 export function computeLotMappingStatus(
-  wmsLot: string,
   originalLot: string,
-  ajuNo: string
+  ajuNo: string,
+  matDoc101?: string
 ): NtmLotMapping['status'] {
-  const cleanWms = wmsLot.trim();
   const cleanOrig = originalLot.trim();
   const cleanAju = ajuNo.trim();
-  if (!cleanWms || cleanWms === '-') return 'MISSING_WMS_LOT';
+  const cleanDoc = (matDoc101 ?? '').trim();
   if (!cleanAju) return 'MISSING_AJU';
-  if (!cleanOrig || cleanOrig === '-') return 'MISSING_AJU';
+  if ((!cleanOrig || cleanOrig === '-') && (!cleanDoc || cleanDoc === '-')) {
+    return 'MISSING_AJU';
+  }
   return 'MAPPED';
 }
 
@@ -382,7 +389,6 @@ export const INITIAL_NTM_BOM_RATIOS: NtmBomRatioRule[] = [
 export const INITIAL_NTM_LOT_MAPPINGS: NtmLotMapping[] = [
   {
     id: 'ntm-lot-01a',
-    wmsLot: 'WMS-NTM-261201',
     originalLot: 'ORIG-FLT-2609A1',
     ajuNo: '040200-008911',
     customsDocType: 'BC 2.3',
@@ -409,7 +415,6 @@ export const INITIAL_NTM_LOT_MAPPINGS: NtmLotMapping[] = [
   },
   {
     id: 'ntm-lot-01b',
-    wmsLot: 'WMS-NTM-261206',
     originalLot: 'ORIG-FLT-2610A2',
     ajuNo: '040200-008945',
     customsDocType: 'BC 2.3',
@@ -436,7 +441,6 @@ export const INITIAL_NTM_LOT_MAPPINGS: NtmLotMapping[] = [
   },
   {
     id: 'ntm-lot-02',
-    wmsLot: 'WMS-NTM-261202',
     originalLot: 'ORIG-CGP-2610B4',
     ajuNo: '040200-008912',
     customsDocType: 'BC 2.3',
@@ -463,7 +467,6 @@ export const INITIAL_NTM_LOT_MAPPINGS: NtmLotMapping[] = [
   },
   {
     id: 'ntm-lot-03',
-    wmsLot: 'WMS-NTM-261203',
     originalLot: 'ORIG-TIP-2610C7',
     ajuNo: '040200-008913',
     customsDocType: 'BC 2.3',
@@ -490,7 +493,6 @@ export const INITIAL_NTM_LOT_MAPPINGS: NtmLotMapping[] = [
   },
   {
     id: 'ntm-lot-04',
-    wmsLot: 'WMS-NTM-261204',
     originalLot: 'ORIG-FOIL-2611D2',
     ajuNo: '040200-008914',
     customsDocType: 'BC 2.3',
@@ -517,7 +519,6 @@ export const INITIAL_NTM_LOT_MAPPINGS: NtmLotMapping[] = [
   },
   {
     id: 'ntm-lot-05',
-    wmsLot: 'WMS-NTM-261205',
     originalLot: 'ORIG-BLK-2611E9',
     ajuNo: '040200-008915',
     customsDocType: 'BC 4.0',
@@ -726,7 +727,7 @@ export const INITIAL_NTM_WASTE_RECORDS: NtmWasteRecord[] = [
 
 export interface NtmAjuLookupRow {
   originalLot: string;
-  wmsLot?: string;
+  matDoc101?: string;
   ajuNo: string;
   customsDocType?: string;
   regNo?: string;
@@ -802,15 +803,15 @@ export function parseNtmItInventoryBzBuffer(
     }
 
     if (flow === 'GR_PUR') {
-      const wmsLot = row.toBatch || row.batchNo || '-';
       const originalLot =
-        row.batchNo || (row.matDocument ? `${row.matDocument}-${idx + 1}` : '-');
+        row.batchNo ||
+        row.toBatch ||
+        (row.matDocument ? `${row.matDocument}-${idx + 1}` : '-');
       const ajuNo = row.regNumber || '';
       const kgPerUnit = uom === 'KG' ? 1 : mappedKgPerUnit;
       const receivedKg = uom === 'KG' ? qty : Number((qty * kgPerUnit).toFixed(2));
       lots.push({
         id: `ntm-lot-bz-${Date.now()}-${idx}`,
-        wmsLot,
         originalLot,
         ajuNo,
         customsDocType: row.customsType || 'BC 2.3',
@@ -830,7 +831,7 @@ export function parseNtmItInventoryBzBuffer(
         kgPerUnit: Number(kgPerUnit.toFixed(3)),
         receivedKg: Number(receivedKg.toFixed(2)),
         supplierName: row.vendorName || row.vendor || undefined,
-        status: computeLotMappingStatus(wmsLot, originalLot, ajuNo),
+        status: computeLotMappingStatus(originalLot, ajuNo, row.matDocument),
         uploadedAt,
         sourceFile,
       });
@@ -865,8 +866,7 @@ export function parseNtmItInventoryBzBuffer(
         giUom: uom,
         kgPerUnit: Number(kgPerUnit.toFixed(3)),
         giKg: Number(giKg.toFixed(2)),
-        wmsLotRef: row.toBatch || undefined,
-        originalLotRef: row.batchNo || undefined,
+        originalLotRef: row.batchNo || row.toBatch || undefined,
         sloc: row.location || '7100',
         uploadedAt,
         sourceFile,
@@ -883,8 +883,7 @@ export function parseNtmItInventoryBzBuffer(
         wasteCode: row.material,
         wasteName: row.materialDesc || row.material,
         wasteKg: Number(qty.toFixed(2)),
-        wmsLotRef: row.toBatch || undefined,
-        originalLotRef: row.batchNo || undefined,
+        originalLotRef: row.batchNo || row.toBatch || undefined,
         ajuRef: row.regNumber || undefined,
         lineOrMachine:
           row.headerText || row.itemText || (row.location ? `SLOC ${row.location}` : 'Secondary Line'),
@@ -898,7 +897,7 @@ export function parseNtmItInventoryBzBuffer(
 }
 
 /**
- * Supports both IT Inventory Send Pemasukan Pembelian Excel columns AND WMS/Original Lot columns.
+ * Supports IT Inventory Send Pemasukan Pembelian Excel columns for chronological FIFO lots.
  */
 export function parseNtmLotMappingWorkbook(
   rawRows: Record<string, unknown>[],
@@ -909,15 +908,6 @@ export function parseNtmLotMappingWorkbook(
   const out: NtmLotMapping[] = [];
 
   rawRows.forEach((row, idx) => {
-    const wmsLot = getField(row, [
-      'wmslot',
-      'lotwms',
-      'wmsbatch',
-      'internallot',
-      'lotid',
-      'nolotwms',
-      'wms',
-    ]);
     const originalLot = getField(row, [
       'originallot',
       'origlot',
@@ -1067,15 +1057,14 @@ export function parseNtmLotMappingWorkbook(
       getField(row, ['nilaipabean', 'nilaibarang', 'customsvalue', 'cif', 'nilai'])
     );
 
-    // Accept valid Purchase GR / IT Inventory rows (even if WMS Lot is not yet assigned)
-    if (!ntmCode || (!wmsLot && !originalLot && !matDoc101 && !ajuNo)) return;
+    // Accept valid Purchase GR / IT Inventory rows for chronological FIFO pool
+    if (!ntmCode || (!originalLot && !matDoc101 && !ajuNo)) return;
 
     const safeAju = ajuNo || regNo || '';
     const safeOrig = originalLot || (matDoc101 ? `${matDoc101}-${idx + 1}` : '-');
 
     out.push({
       id: `ntm-lot-upl-${Date.now()}-${idx}`,
-      wmsLot: wmsLot || '-',
       originalLot: safeOrig,
       ajuNo: safeAju,
       customsDocType: customsDocType || undefined,
@@ -1099,7 +1088,7 @@ export function parseNtmLotMappingWorkbook(
         undefined,
       originCountry:
         getField(row, ['negaraasal', 'origincountry', 'origin', 'asal']) || undefined,
-      status: computeLotMappingStatus(wmsLot, safeOrig, safeAju),
+      status: computeLotMappingStatus(safeOrig, safeAju, matDoc101),
       uploadedAt,
       sourceFile,
     });
@@ -1122,8 +1111,18 @@ export function parseNtmAjuLookupWorkbook(
       'supplierlot',
       'batchsupplier',
       'lotasal',
+      'nobatch',
+      'batch',
     ]);
-    const wmsLot = getField(row, ['wmslot', 'lotwms', 'wmsbatch', 'internallot']);
+    const matDoc101 = getField(row, [
+      'nobuktipenerimaan',
+      'nomorbuktipenerimaan',
+      'buktipenerimaan',
+      'nolpb',
+      'grdocno',
+      'grdoc',
+      'matdocument',
+    ]);
     const ajuNo = getField(row, [
       'nomoraju',
       'noaju',
@@ -1133,11 +1132,11 @@ export function parseNtmAjuLookupWorkbook(
     ]);
     const regNo = getField(row, ['nomorpendaftaran', 'nopendaftaran', 'nodaftar', 'regnumber', 'regno']);
     const effectiveAju = ajuNo || regNo;
-    if (!effectiveAju || (!originalLot && !wmsLot)) return;
+    if (!effectiveAju || (!originalLot && !matDoc101)) return;
 
     out.push({
       originalLot,
-      wmsLot: wmsLot || undefined,
+      matDoc101: matDoc101 || undefined,
       ajuNo: effectiveAju,
       customsDocType: getField(row, ['jenisdokumen', 'dokpabean', 'doctype']) || undefined,
       regNo: regNo || undefined,
@@ -1165,10 +1164,10 @@ export function mergeNtmLotWithAju(
   sourceFile = 'ntm_aju_mapping.xlsx'
 ): { merged: NtmLotMapping[]; matchedCount: number; insertedCount: number } {
   const byOrig = new Map<string, NtmAjuLookupRow>();
-  const byWms = new Map<string, NtmAjuLookupRow>();
+  const byDoc = new Map<string, NtmAjuLookupRow>();
   for (const l of lookups) {
     if (l.originalLot) byOrig.set(l.originalLot.trim().toUpperCase(), l);
-    if (l.wmsLot) byWms.set(l.wmsLot.trim().toUpperCase(), l);
+    if (l.matDoc101) byDoc.set(l.matDoc101.trim().toUpperCase(), l);
   }
 
   let matchedCount = 0;
@@ -1177,7 +1176,7 @@ export function mergeNtmLotWithAju(
   const updated = existing.map((lot) => {
     const match =
       byOrig.get(lot.originalLot.trim().toUpperCase()) ||
-      byWms.get(lot.wmsLot.trim().toUpperCase());
+      (lot.matDoc101 ? byDoc.get(lot.matDoc101.trim().toUpperCase()) : undefined);
     if (!match) return lot;
     matchedCount += 1;
     matchedLookupKeys.add(match);
@@ -1192,7 +1191,7 @@ export function mergeNtmLotWithAju(
       blNo: match.blNo || lot.blNo,
       supplierName: match.supplierName || lot.supplierName,
       originCountry: match.originCountry || lot.originCountry,
-      status: computeLotMappingStatus(lot.wmsLot, lot.originalLot, nextAju),
+      status: computeLotMappingStatus(lot.originalLot, nextAju, lot.matDoc101),
     };
   });
 
@@ -1201,17 +1200,17 @@ export function mergeNtmLotWithAju(
   lookups.forEach((lk, idx) => {
     if (matchedLookupKeys.has(lk)) return;
     insertedCount += 1;
-    const wmsLot = lk.wmsLot || '';
+    const origLot = lk.originalLot || (lk.matDoc101 ? `${lk.matDoc101}-${idx + 1}` : '-');
     updated.push({
       id: `ntm-lot-aju-${Date.now()}-${idx}`,
-      wmsLot: wmsLot || '-',
-      originalLot: lk.originalLot || '-',
+      originalLot: origLot,
       ajuNo: lk.ajuNo,
       customsDocType: lk.customsDocType,
       regNo: lk.regNo,
       regDate: lk.regDate,
       poNo: lk.poNo,
       blNo: lk.blNo,
+      matDoc101: lk.matDoc101,
       ntmCode: lk.ntmCode || 'NTM-UNASSIGNED',
       ntmName: lk.ntmName || lk.originalLot || 'Unmatched AJU NTM Lot',
       ntmCategory: inferNtmCategory('', lk.ntmName || ''),
@@ -1222,7 +1221,7 @@ export function mergeNtmLotWithAju(
       receivedKg: 0,
       supplierName: lk.supplierName,
       originCountry: lk.originCountry,
-      status: computeLotMappingStatus(wmsLot, lk.originalLot, lk.ajuNo),
+      status: computeLotMappingStatus(origLot, lk.ajuNo, lk.matDoc101),
       uploadedAt: now,
       sourceFile,
     });
@@ -1455,7 +1454,6 @@ export function parseSapSecondaryProdGiWorkbook(
       giUom,
       kgPerUnit: Number(kgPerUnit.toFixed(3)),
       giKg: Number(giKg.toFixed(2)),
-      wmsLotRef: getField(row, ['wmslotref', 'wmslot', 'lotwms']) || undefined,
       originalLotRef:
         getField(row, ['originallotref', 'originallot', 'origlot', 'batch', 'charg']) ||
         undefined,
@@ -1564,8 +1562,7 @@ export function parseNtmWasteWorkbook(
     const wasteKg = parseFlexNum(
       getField(row, ['wastekg', 'wasteqtykg', 'qtykg', 'weightkg', 'qty', 'berat'])
     );
-    const wmsLotRef = getField(row, ['wmslotref', 'wmslot', 'lotwms']);
-    const originalLotRef = getField(row, ['originallotref', 'originallot', 'origlot', 'vendorlot']);
+    const originalLotRef = getField(row, ['originallotref', 'originallot', 'origlot', 'vendorlot', 'batch']);
     const ajuRef = getField(row, ['ajuref', 'ajuno', 'noaju', 'aju']);
     const lineOrMachine =
       getField(row, ['lineormachine', 'line', 'machine', 'reason', 'proses']) ||
@@ -1586,7 +1583,6 @@ export function parseNtmWasteWorkbook(
       ntmCode: ntmCode || undefined,
       ntmName: ntmName || undefined,
       wasteKg: Number(wasteKg.toFixed(2)),
-      wmsLotRef: wmsLotRef || undefined,
       originalLotRef: originalLotRef || undefined,
       ajuRef: ajuRef || undefined,
       lineOrMachine,
@@ -1600,7 +1596,6 @@ export function parseNtmWasteWorkbook(
 
 export interface NtmAllocatedLotDetail {
   lotId: string;
-  wmsLot: string;
   originalLot: string;
   ajuNo: string;
   customsDocType?: string;
@@ -1666,6 +1661,12 @@ export interface NtmWasteTraceRow {
   unallocatedSourceKg: number;
   allocations: NtmAllocatedLotDetail[];
   status: 'TRACED' | 'MISSING_AJU' | 'PARTIAL' | 'UNTRACED';
+  cutRagTobaccoShareInfo?: {
+    cutRagCode: string;
+    cutRagName: string;
+    sharePct: number;
+    kg: number;
+  };
 }
 
 export interface NtmLotLedgerRow {
@@ -1692,7 +1693,6 @@ export interface NtmTraceabilitySummary {
   totalRemainingPurchaseKg: number;
   totalMappedLots: number;
   missingAjuCount: number;
-  missingWmsLotCount: number;
   giTraceRows: NtmProductionUsageTraceRow[];
   traceRows: NtmWasteTraceRow[];
   lotLedger: NtmLotLedgerRow[];
@@ -1864,7 +1864,6 @@ export function computeNtmTraceability(
     effectiveConsumedKg: number;
     effectiveUom: string;
     unitKg: number;
-    wmsLotRef?: string;
     originalLotRef?: string;
   }
 
@@ -1953,7 +1952,6 @@ export function computeNtmTraceability(
           uomByNtm.get(ntmKey) ||
           'KG',
         unitKg,
-        wmsLotRef: matchingGis.find((g) => g.wmsLotRef)?.wmsLotRef,
         originalLotRef: matchingGis.find((g) => g.originalLotRef)?.originalLotRef,
       });
     });
@@ -1994,7 +1992,6 @@ export function computeNtmTraceability(
       effectiveConsumedKg: actualGiKg,
       effectiveUom: g.giUom || uomByNtm.get(ntmKey) || 'KG',
       unitKg,
-      wmsLotRef: g.wmsLotRef,
       originalLotRef: g.originalLotRef,
     });
   }
@@ -2030,7 +2027,6 @@ export function computeNtmTraceability(
 
       allocations.push({
         lotId: entry.lot.id,
-        wmsLot: entry.lot.wmsLot,
         originalLot: entry.lot.originalLot,
         ajuNo: entry.lot.ajuNo || '',
         customsDocType: entry.lot.customsDocType,
@@ -2059,18 +2055,14 @@ export function computeNtmTraceability(
       });
     };
 
-    // Pass 1: Explicit WMS/Orig Lot reference on GI if provided
-    if (task.wmsLotRef || task.originalLotRef) {
+    // Pass 1: Explicit Original/Batch Lot reference on GI if provided
+    if (task.originalLotRef) {
       for (const entry of sortedLots) {
         if (remainingNeedKg <= 0.001) break;
         if (entry.lot.ntmCode.trim().toUpperCase() !== task.ntmCode.trim().toUpperCase()) continue;
-        const wmsMatch =
-          task.wmsLotRef &&
-          entry.lot.wmsLot.trim().toUpperCase() === task.wmsLotRef.trim().toUpperCase();
         const origMatch =
-          task.originalLotRef &&
           entry.lot.originalLot.trim().toUpperCase() === task.originalLotRef.trim().toUpperCase();
-        if (wmsMatch || origMatch) takeFromLotForGi(entry);
+        if (origMatch) takeFromLotForGi(entry);
       }
     }
 
@@ -2165,51 +2157,218 @@ export function computeNtmTraceability(
   sortedWastes.forEach((w) => {
     totalWasteKg = Number((totalWasteKg + w.wasteKg).toFixed(2));
 
-    const matchedRulesRaw = rulesByWasteCode.get(w.wasteCode.trim().toUpperCase()) ?? [];
+    const wasteCodeUpper = w.wasteCode.trim().toUpperCase();
+    const matchedRulesRaw = rulesByWasteCode.get(wasteCodeUpper) ?? [];
     const exactSingleRule = w.ntmCode
       ? matchedRulesRaw.find(
           (r) => r.ntmCode.trim().toUpperCase() === w.ntmCode!.trim().toUpperCase()
         )
       : undefined;
-    const effectiveRules: (NtmConversionRule | undefined)[] = exactSingleRule
-      ? [exactSingleRule]
-      : matchedRulesRaw.length > 0
-      ? matchedRulesRaw
-      : [w.ntmCode ? ruleByNtmCode.get(w.ntmCode.trim().toUpperCase()) : undefined];
 
-    // Compute BOM Ratio shares if composite waste maps to 2+ NTM materials
-    const fgBomMap = bomByFgMap.get(w.fgCode.trim().toUpperCase());
-    const bomShares: number[] = (() => {
-      if (effectiveRules.length <= 1) return [100];
-      const weights = effectiveRules.map((r) => {
+    interface ResolvedSplitPart {
+      rule?: NtmConversionRule;
+      resolvedNtmCode: string;
+      resolvedNtmName: string;
+      sourceUom: string;
+      kgPerSourceUnit: number;
+      conversionFactor: number;
+      bomSharePct: number;
+      convertedSourceKg: number;
+      cutRagTobaccoShareInfo?: NtmWasteTraceRow['cutRagTobaccoShareInfo'];
+    }
+
+    const findMatchingRuleForComp = (
+      compCode: string,
+      compCat: NtmCategory
+    ): NtmConversionRule | undefined => {
+      const cUpper = compCode.trim().toUpperCase();
+      return (
+        matchedRulesRaw.find((r) => r.ntmCode.trim().toUpperCase() === cUpper) ??
+        matchedRulesRaw.find((r) => r.ntmCategory === compCat)
+      );
+    };
+
+    let splitParts: ResolvedSplitPart[] = [];
+
+    // Dynamic Non-Packaging BOM split for 1000056454 (WASTE_CIG. AVAL_RECLAIM)
+    if (!exactSingleRule && wasteCodeUpper === '1000056454') {
+      const fgBreakdown = getFgNonPackagingBreakdown(w.fgCode, w.wasteKg, (compCode) => {
+        const cUpper = compCode.trim().toUpperCase();
+        const r =
+          matchedRulesRaw.find((mr) => mr.ntmCode.trim().toUpperCase() === cUpper) ??
+          matchedRulesRaw.find((mr) => mr.ntmCategory !== 'TOBACCO_CUTRAG');
+        return r && r.wasteToSourceFactor > 0 ? r.wasteToSourceFactor : 1;
+      });
+      if (fgBreakdown) {
+        const cutRagInfo: NtmWasteTraceRow['cutRagTobaccoShareInfo'] = {
+          cutRagCode: fgBreakdown.cutRagCode,
+          cutRagName: fgBreakdown.cutRagName,
+          sharePct: fgBreakdown.cutRagSharePct,
+          kg: fgBreakdown.cutRagKg,
+        };
+        const ntmItems = fgBreakdown.items.filter((i) => !i.isTobaccoCutRag);
+        if (ntmItems.length > 0) {
+          splitParts = ntmItems.map((it) => {
+            const matchedRule = findMatchingRuleForComp(it.code, it.ntmCategory);
+            const kgPerUnit =
+              matchedRule?.kgPerSourceUnit && matchedRule.kgPerSourceUnit > 0 && matchedRule.ntmCode.trim().toUpperCase() === it.code.trim().toUpperCase()
+                ? matchedRule.kgPerSourceUnit
+                : it.kgPerUnit;
+            const factor =
+              matchedRule?.wasteToSourceFactor && matchedRule.wasteToSourceFactor > 0
+                ? matchedRule.wasteToSourceFactor
+                : 1;
+            return {
+              rule: matchedRule,
+              resolvedNtmCode: it.code,
+              resolvedNtmName: it.name,
+              sourceUom: matchedRule?.ntmCode.trim().toUpperCase() === it.code.trim().toUpperCase() ? matchedRule.sourceUom : it.uom,
+              kgPerSourceUnit: kgPerUnit,
+              conversionFactor: factor,
+              bomSharePct: it.sharePct,
+              convertedSourceKg: it.allocatedKg,
+              cutRagTobaccoShareInfo: cutRagInfo,
+            };
+          });
+        }
+      }
+    }
+
+    // Dynamic Filter-Forming BOM split for 1000056583 (WASTE_ROD FILTER PROD;-;0)
+    if (splitParts.length === 0 && !exactSingleRule && wasteCodeUpper === '1000056583') {
+      const fltTarget = w.fgCode || w.ntmCode;
+      const fltBreakdown = getFilterFormingBreakdown(fltTarget, w.wasteKg, (compCode) => {
+        const cUpper = compCode.trim().toUpperCase();
+        const r = matchedRulesRaw.find((mr) => mr.ntmCode.trim().toUpperCase() === cUpper);
+        return r && r.wasteToSourceFactor > 0 ? r.wasteToSourceFactor : 1;
+      });
+      if (fltBreakdown && fltBreakdown.items.length > 0) {
+        splitParts = fltBreakdown.items.map((it) => {
+          const matchedRule = findMatchingRuleForComp(it.code, it.ntmCategory);
+          const exactMatch =
+            matchedRule && matchedRule.ntmCode.trim().toUpperCase() === it.code.trim().toUpperCase();
+          const kgPerUnit =
+            exactMatch && matchedRule.kgPerSourceUnit > 0
+              ? matchedRule.kgPerSourceUnit
+              : it.kgPerUnit;
+          const factor =
+            matchedRule?.wasteToSourceFactor && matchedRule.wasteToSourceFactor > 0
+              ? matchedRule.wasteToSourceFactor
+              : 1;
+          return {
+            rule: matchedRule,
+            resolvedNtmCode: it.code,
+            resolvedNtmName: it.name,
+            sourceUom: exactMatch ? matchedRule.sourceUom : it.uom,
+            kgPerSourceUnit: kgPerUnit,
+            conversionFactor: factor,
+            bomSharePct: it.sharePct,
+            convertedSourceKg: it.allocatedKg,
+          };
+        });
+      }
+    }
+
+    // Default rule resolution & proportional BOM ratio split
+    if (splitParts.length === 0) {
+      const rawEffectiveRules: (NtmConversionRule | undefined)[] = exactSingleRule
+        ? [exactSingleRule]
+        : matchedRulesRaw.length > 0
+        ? matchedRulesRaw
+        : [w.ntmCode ? ruleByNtmCode.get(w.ntmCode.trim().toUpperCase()) : undefined];
+
+      const tobaccoRule = rawEffectiveRules.find((r) => r?.ntmCategory === 'TOBACCO_CUTRAG');
+      const effectiveRules =
+        rawEffectiveRules.length > 1 && tobaccoRule
+          ? rawEffectiveRules.filter((r) => r?.ntmCategory !== 'TOBACCO_CUTRAG')
+          : rawEffectiveRules;
+
+      const fgBomMap = bomByFgMap.get(w.fgCode.trim().toUpperCase());
+      const filterBomInfo = resolveInhouseFilterCode(w.fgCode)
+        ? bomByFgMap.get(resolveInhouseFilterCode(w.fgCode)!)
+        : undefined;
+      const activeBomMap = fgBomMap ?? filterBomInfo;
+
+      const weightsForAll = rawEffectiveRules.map((r) => {
         const code = (r?.ntmCode || w.ntmCode || '').trim().toUpperCase();
-        const bomEntry = fgBomMap?.get(code);
+        const bomEntry = activeBomMap?.get(code);
         if (bomEntry && bomEntry.bomQtyPerBase > 0) {
           return bomEntry.bomQtyPerBase * (bomEntry.kgPerUnit || 1);
         }
-        return 0;
+        return r?.ntmCategory === 'TOBACCO_CUTRAG' ? 70 : 0;
       });
-      const totalW = weights.reduce((a, b) => a + b, 0);
-      if (totalW > 0) {
-        return weights.map((wt) => Number(((wt / totalW) * 100).toFixed(2)));
-      }
-      const equalPct = Number((100 / effectiveRules.length).toFixed(2));
-      return effectiveRules.map(() => equalPct);
-    })();
+      const totalAllW = weightsForAll.reduce((a, b) => a + b, 0);
 
-    effectiveRules.forEach((rule, ruleIdx) => {
-      const resolvedNtmCode = rule?.ntmCode || w.ntmCode || w.wasteCode;
-      const resolvedNtmName = rule?.ntmName || w.ntmName || w.wasteName;
-      const sourceUom = rule?.sourceUom || 'KG';
-      const kgPerSourceUnit =
-        rule?.kgPerSourceUnit && rule.kgPerSourceUnit > 0 ? rule.kgPerSourceUnit : 1;
-      const conversionFactor =
-        rule?.wasteToSourceFactor && rule.wasteToSourceFactor > 0 ? rule.wasteToSourceFactor : 1;
-      const bomSharePct = bomShares[ruleIdx] ?? 100;
+      const cutRagShareInfo: NtmWasteTraceRow['cutRagTobaccoShareInfo'] = tobaccoRule
+        ? (() => {
+            const crIdx = rawEffectiveRules.indexOf(tobaccoRule);
+            const sharePct =
+              totalAllW > 0
+                ? Number(((weightsForAll[crIdx] / totalAllW) * 100).toFixed(2))
+                : 70.33;
+            return {
+              cutRagCode: tobaccoRule.ntmCode,
+              cutRagName: tobaccoRule.ntmName,
+              sharePct,
+              kg: Number((w.wasteKg * (sharePct / 100)).toFixed(3)),
+            };
+          })()
+        : undefined;
 
-      const convertedSourceKg = Number(
-        (w.wasteKg * (bomSharePct / 100) * conversionFactor).toFixed(3)
-      );
+      const bomShares: number[] = (() => {
+        if (effectiveRules.length <= 1 && !cutRagShareInfo) return [100];
+        const weights = effectiveRules.map((r) => {
+          const code = (r?.ntmCode || w.ntmCode || '').trim().toUpperCase();
+          const bomEntry = activeBomMap?.get(code);
+          if (bomEntry && bomEntry.bomQtyPerBase > 0) {
+            return bomEntry.bomQtyPerBase * (bomEntry.kgPerUnit || 1);
+          }
+          return 0;
+        });
+        const totalW = weights.reduce((a, b) => a + b, 0);
+        const remainingPct = cutRagShareInfo ? Math.max(0, 100 - cutRagShareInfo.sharePct) : 100;
+        if (totalW > 0) {
+          return weights.map((wt) => Number(((wt / totalW) * remainingPct).toFixed(2)));
+        }
+        const equalPct = Number((remainingPct / Math.max(1, effectiveRules.length)).toFixed(2));
+        return effectiveRules.map(() => equalPct);
+      })();
+
+      splitParts = effectiveRules.map((rule, ruleIdx) => {
+        const conversionFactor =
+          rule?.wasteToSourceFactor && rule.wasteToSourceFactor > 0 ? rule.wasteToSourceFactor : 1;
+        const bomSharePct = bomShares[ruleIdx] ?? 100;
+        return {
+          rule,
+          resolvedNtmCode: rule?.ntmCode || w.ntmCode || w.wasteCode,
+          resolvedNtmName: rule?.ntmName || w.ntmName || w.wasteName,
+          sourceUom: rule?.sourceUom || 'KG',
+          kgPerSourceUnit:
+            rule?.kgPerSourceUnit && rule.kgPerSourceUnit > 0 ? rule.kgPerSourceUnit : 1,
+          conversionFactor,
+          bomSharePct,
+          convertedSourceKg: Number(
+            (w.wasteKg * (bomSharePct / 100) * conversionFactor).toFixed(3)
+          ),
+          cutRagTobaccoShareInfo: cutRagShareInfo,
+        };
+      });
+    }
+
+    const totalSplitCount = splitParts.length;
+
+    splitParts.forEach((part, ruleIdx) => {
+      const {
+        rule,
+        resolvedNtmCode,
+        resolvedNtmName,
+        sourceUom,
+        kgPerSourceUnit,
+        conversionFactor,
+        bomSharePct,
+        convertedSourceKg,
+        cutRagTobaccoShareInfo,
+      } = part;
       const convertedSourceUnits = Number((convertedSourceKg / kgPerSourceUnit).toFixed(3));
 
       totalConvertedSourceKg = Number((totalConvertedSourceKg + convertedSourceKg).toFixed(2));
@@ -2239,7 +2398,6 @@ export function computeNtmTraceability(
         }
         allocations.push({
           lotId: entry.lot.id,
-          wmsLot: entry.lot.wmsLot,
           originalLot: entry.lot.originalLot,
           ajuNo: entry.lot.ajuNo || w.ajuRef || '',
           customsDocType: entry.lot.customsDocType,
@@ -2316,23 +2474,19 @@ export function computeNtmTraceability(
         pushAllocation(entry, takeKg);
       };
 
-      // Pass 2: Explicit WMS Lot or Original Lot match on remaining Purchase GR Pool
-      if (remainingNeedKg > 0.001 && (w.wmsLotRef || w.originalLotRef)) {
+      // Pass 2: Explicit Original/Batch Lot match on remaining Purchase GR Pool (if provided)
+      if (remainingNeedKg > 0.001 && w.originalLotRef) {
         for (const entry of sortedLots) {
           if (remainingNeedKg <= 0.001) break;
           if (
             entry.lot.ntmCode.trim().toUpperCase() !== resolvedNtmCode.trim().toUpperCase() &&
-            effectiveRules.length > 1
+            totalSplitCount > 1
           ) {
             continue;
           }
-          const wmsMatch =
-            w.wmsLotRef &&
-            entry.lot.wmsLot.trim().toUpperCase() === w.wmsLotRef.trim().toUpperCase();
           const origMatch =
-            w.originalLotRef &&
             entry.lot.originalLot.trim().toUpperCase() === w.originalLotRef.trim().toUpperCase();
-          if (wmsMatch || origMatch) {
+          if (origMatch) {
             takeDirectlyFromPurchaseLot(entry, 'DIRECT_LOT_REF');
           }
         }
@@ -2389,6 +2543,7 @@ export function computeNtmTraceability(
         unallocatedSourceKg,
         allocations,
         status,
+        cutRagTobaccoShareInfo,
       });
     });
   });
@@ -2430,7 +2585,6 @@ export function computeNtmTraceability(
     totalRemainingPurchaseKg,
     totalMappedLots: lotMappings.filter((l) => l.status === 'MAPPED').length,
     missingAjuCount: lotMappings.filter((l) => l.status === 'MISSING_AJU').length,
-    missingWmsLotCount: lotMappings.filter((l) => l.status === 'MISSING_WMS_LOT').length,
     giTraceRows,
     traceRows,
     lotLedger,
@@ -2451,7 +2605,7 @@ export function downloadNtmItInventoryGrTemplate(): void {
     entryDate: m.receivedDate,
     entryTime: '08:15:00',
     enteredBy: 'SAP_MM_GR',
-    headerText: m.wmsLot !== '-' ? m.wmsLot : '',
+    headerText: m.matDoc101 ?? 'GR_PUR',
     blNo: m.blNo ?? '',
     docItem: '1',
     customsType: m.customsDocType ?? 'BC 2.3',
@@ -2474,17 +2628,13 @@ export function downloadNtmItInventoryGrTemplate(): void {
     unitOfEntry: m.receivedUom,
     purchaseOrder: m.poNo ?? '',
     poItem: '10',
-    toBatch: m.wmsLot !== '-' ? m.wmsLot : '',
+    toBatch: '',
   }));
   downloadUnifiedItInventoryBzWorkbook(
     'template_it_inventory_bz_secondary_purchase_gr.xlsx',
     'SAP_IT_Inventory_BZ',
     rows
   );
-}
-
-export function downloadNtmWmsOriginalTemplate(): void {
-  downloadNtmItInventoryGrTemplate();
 }
 
 export function downloadSapSecondaryGrGiTemplate(): void {
@@ -2543,7 +2693,7 @@ export function downloadSapSecondaryGrGiTemplate(): void {
     pmOrder: g.prodOrder,
     itemText: g.fgName ?? 'Secondary NTM Consumption (GI)',
     toMaterial: g.fgCode ?? '',
-    toBatch: g.wmsLotRef ?? '',
+    toBatch: '',
   }));
 
   const bomRows = INITIAL_NTM_BOM_RATIOS.map((b) => ({
@@ -2570,8 +2720,8 @@ export function downloadSapSecondaryGrGiTemplate(): void {
 export function downloadNtmAjuLookupTemplate(): void {
   const wb = XLSX.utils.book_new();
   const rows = INITIAL_NTM_LOT_MAPPINGS.map((m) => ({
+    No_Bukti_Penerimaan: m.matDoc101 ?? '',
     Original_Lot: m.originalLot,
-    WMS_Lot: m.wmsLot,
     Jenis_Dokumen: m.customsDocType ?? 'BC 2.3',
     Nomor_AJU: m.ajuNo,
     Nomor_Pendaftaran: m.regNo ?? '',
@@ -2616,7 +2766,7 @@ export function downloadNtmWasteConversionTemplate(): void {
     pmOrder: w.prodOrder ?? '',
     itemText: w.ntmCode ? `${w.ntmCode} · ${w.fgName}` : w.fgName,
     toMaterial: w.fgCode,
-    toBatch: w.wmsLotRef ?? '',
+    toBatch: '',
   }));
   const convRows = INITIAL_NTM_CONVERSION_RULES.map((c) => ({
     Waste_Code: c.wasteCode,
@@ -2687,7 +2837,6 @@ export function lookupNtmChain(
 
   const lots = summary.lotLedger.filter((r) =>
     hasMatch(
-      r.lot.wmsLot,
       r.lot.originalLot,
       r.lot.ajuNo,
       r.lot.regNo,
@@ -2702,7 +2851,7 @@ export function lookupNtmChain(
     (g) =>
       hasMatch(g.prodOrder, g.sapGiDoc, g.sapGrDoc, g.fgCode, g.ntmCode, g.ntmName) ||
       g.allocations.some((a) =>
-        hasMatch(a.wmsLot, a.originalLot, a.ajuNo, a.poNo, a.matDoc101)
+        hasMatch(a.originalLot, a.ajuNo, a.poNo, a.matDoc101)
       )
   );
 
@@ -2718,7 +2867,7 @@ export function lookupNtmChain(
         w.resolvedNtmCode
       ) ||
       w.allocations.some((a) =>
-        hasMatch(a.wmsLot, a.originalLot, a.ajuNo, a.poNo, a.matDoc101)
+        hasMatch(a.originalLot, a.ajuNo, a.poNo, a.matDoc101)
       )
   );
 
@@ -2812,7 +2961,7 @@ export function buildNtmAuditSummarySheet(summary: NtmTraceabilitySummary) {
       Metric: 'Missing No. AJU Lots',
       Value_Kg: summary.missingAjuCount,
       Unit: 'Lots',
-      Notes: `Missing WMS Lot: ${summary.missingWmsLotCount}`,
+      Notes: 'Chronological FIFO · Purchase GR → Prod GI → Waste',
     },
   ];
 }

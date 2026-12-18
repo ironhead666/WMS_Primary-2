@@ -368,13 +368,6 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
     setItemMsg(null);
   };
 
-  const handleResetItemForm = () => {
-    setItemCode('');
-    setItemName('');
-    setItemCategory('Expanded Stem');
-    setItemMsg(null);
-  };
-
   const handleDownloadItemsExcel = () => {
     const rows = items.map((item) => ({
       Item_Code: item.code,
@@ -464,14 +457,6 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
     setGradeMsg(null);
   };
 
-  const handleResetGradeForm = () => {
-    setGradeCode('');
-    setDefaultQty('200');
-    setTargetItemCode(items[1]?.code ?? items[0]?.code ?? '');
-    setGradeType('Expanded Stem');
-    setGradeMsg(null);
-  };
-
   const handleDownloadGradesExcel = () => {
     const rows = grades.map((g) => ({
       Grade_Code: g.code,
@@ -548,13 +533,6 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
     setRefType(row.type);
     setRefCode(row.code);
     setRefLabel(row.label);
-    setRefMsg(null);
-  };
-
-  const handleResetRefForm = () => {
-    setRefType('origin');
-    setRefCode('');
-    setRefLabel('');
     setRefMsg(null);
   };
 
@@ -874,68 +852,6 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
       allowReapplyDuplicateSignature: mb51AllowReapply,
     });
     setMb51Msg({ ok: res.ok, text: res.message });
-  };
-
-  const handleExportMb51Report = () => {
-    if (mb51Rows.length === 0) return;
-    const matRows = mb51Report.materialRows.map((r) => ({
-      Material: r.material,
-      Description: r.materialDescription,
-      SAP_SLOC: r.sapSloc,
-      WMS_Target_SLOC: r.mappedSloc,
-      Base_UoM: r.baseUom,
-      Doc_Count: r.docCount,
-      In_Qty: r.inQty,
-      Out_Qty: r.outQty,
-      Net_MB51_Qty: r.netMb51Qty,
-      WMS_Current_Qty: r.currentWmsSlocQty,
-      Variance_Qty: r.varianceQty,
-      Status: r.status,
-      Sample_Docs: r.sampleDocs.join(', '),
-      Sample_Batches: r.sampleBatches.join(', '),
-    }));
-    const docRows = mb51Report.docRows.map((d) => ({
-      Material_Document: d.materialDocument,
-      Posting_Date: d.postingDate || '-',
-      Movement_Description: d.movementTypeText || '-',
-      SAP_SLOCs: d.sapSlocs.join(', '),
-      Line_Count: d.lineCount,
-      Net_Qty: d.netQty,
-      WMS_Match: d.foundInWms ? 'Found in WMS' : 'Not in WMS',
-      Matched_Tx_Count: d.matchedTxCount,
-    }));
-    const histRows = mb51SyncHistory.map((h) => ({
-      Synced_At: h.syncedAt,
-      User: h.syncedBy,
-      Mode: h.mode,
-      Cutover_Date: h.cutoverDate,
-      File: h.fileName,
-      SLOC_Mapping: h.slocMappingSummary || '-',
-      Applied_Items: h.appliedItemsCount,
-      New_Items: h.newItemsCreated,
-      Total_Delta_Kg: h.totalDeltaKg,
-      Notes: h.notes,
-    }));
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(
-      wb,
-      XLSX.utils.json_to_sheet(matRows.length ? matRows : [{ Info: 'No rows' }]),
-      'Material_Reconciliation'
-    );
-    XLSX.utils.book_append_sheet(
-      wb,
-      XLSX.utils.json_to_sheet(docRows.length ? docRows : [{ Info: 'No rows' }]),
-      'Material_Documents'
-    );
-    XLSX.utils.book_append_sheet(
-      wb,
-      XLSX.utils.json_to_sheet(histRows.length ? histRows : [{ Info: 'No history' }]),
-      'Sync_History'
-    );
-    XLSX.writeFile(
-      wb,
-      `SAP_MB51_Reconciliation_${new Date().toISOString().slice(0, 10)}.xlsx`
-    );
   };
 
   const renderInlineMsg = (msg: { ok: boolean; text: string } | null) => {
@@ -2089,7 +2005,6 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
             </button>
           </footer>
         </article>
-        </>
         )}
       </div>
       )}

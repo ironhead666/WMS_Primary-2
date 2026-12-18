@@ -447,8 +447,22 @@ function mergeFinishProductCatalog(
 
 function mergeSecondaryBoms(stored?: SecondaryBomEntry[]): SecondaryBomEntry[] {
   if (!Array.isArray(stored) || stored.length === 0) return INITIAL_SECONDARY_BOMS;
+  const seedById = new Map(INITIAL_SECONDARY_BOMS.map((s) => [s.id, s]));
+  const migratedStored = stored.map((s) => {
+    if (s.id.startsWith('sec-sap-') && s.id.endsWith('-rcl')) {
+      const seed = seedById.get(s.id);
+      if (seed) {
+        return {
+          ...s,
+          cutRagShareRatio: seed.cutRagShareRatio,
+          processName: seed.processName,
+        };
+      }
+    }
+    return s;
+  });
   const existingKeys = new Set(
-    stored.map(
+    migratedStored.map(
       (s) =>
         `${s.fgCode.trim().toUpperCase()}::${s.cutRagCode.trim().toUpperCase()}::${s.wasteCode
           .trim()
@@ -463,13 +477,27 @@ function mergeSecondaryBoms(stored?: SecondaryBomEntry[]): SecondaryBomEntry[] {
           .toUpperCase()}`
       )
   );
-  return [...stored, ...missing];
+  return [...migratedStored, ...missing];
 }
 
 function mergeNtmBomRatios(stored?: NtmBomRatioRule[]): NtmBomRatioRule[] {
   if (!Array.isArray(stored) || stored.length === 0) return INITIAL_NTM_BOM_RATIOS;
+  const seedById = new Map(INITIAL_NTM_BOM_RATIOS.map((r) => [r.id, r]));
+  const migratedStored = stored.map((r) => {
+    if (r.id.startsWith('ntm-bom-flt-')) {
+      const seed = seedById.get(r.id);
+      if (seed) {
+        return {
+          ...r,
+          kgPerUnit: seed.kgPerUnit,
+          wasteCode: seed.wasteCode,
+        };
+      }
+    }
+    return r;
+  });
   const existingKeys = new Set(
-    stored.map(
+    migratedStored.map(
       (r) => `${r.fgCode.trim().toUpperCase()}::${r.ntmCode.trim().toUpperCase()}`
     )
   );
@@ -479,15 +507,17 @@ function mergeNtmBomRatios(stored?: NtmBomRatioRule[]): NtmBomRatioRule[] {
         `${r.fgCode.trim().toUpperCase()}::${r.ntmCode.trim().toUpperCase()}`
       )
   );
-  return [...stored, ...missing];
+  return [...migratedStored, ...missing];
 }
 
 function mergeNtmConversionRules(stored?: NtmConversionRule[]): NtmConversionRule[] {
   if (!Array.isArray(stored) || stored.length === 0) {
     return INITIAL_NTM_CONVERSION_RULES;
   }
+  // Remove deprecated 1-to-1 filter rod rule so 1000056583 maps across all filter-forming materials
+  const cleanedStored = stored.filter((r) => r.id !== 'sap-conv-flt-rod');
   const existingKeys = new Set(
-    stored.map(
+    cleanedStored.map(
       (r) => `${r.wasteCode.trim().toUpperCase()}::${r.ntmCode.trim().toUpperCase()}`
     )
   );
@@ -497,7 +527,7 @@ function mergeNtmConversionRules(stored?: NtmConversionRule[]): NtmConversionRul
         `${r.wasteCode.trim().toUpperCase()}::${r.ntmCode.trim().toUpperCase()}`
       )
   );
-  return [...stored, ...missing];
+  return [...cleanedStored, ...missing];
 }
 
 function mapPageToPermissionKey(page: PageId): ViewPermissionKey {
@@ -4816,7 +4846,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
           user: actor,
           action: 'UPLOAD_NTM_LOTS',
           target: `ntm_lots (${sourceFile})`,
-          detail: `Upload ${records.length} NTM WMS Lot <-> Original Lot rows`,
+          detail: `Upload ${records.length} NTM Purchase GR FIFO rows`,
         },
         ...prev.auditLogs,
       ],
@@ -4887,7 +4917,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
             ...l,
             ajuNo: cleanAju,
             poNo: cleanPo ?? l.poNo,
-            status: computeLotMappingStatus(l.wmsLot, l.originalLot, cleanAju),
+            status: computeLotMappingStatus(l.originalLot, cleanAju, l.matDoc101),
           };
         }),
         auditLogs: [
@@ -4896,7 +4926,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
             time: timestamp,
             user: user.username,
             action: 'ASSIGN_NTM_AJU',
-            target: `ntm_lot (${targetLot.wmsLot})`,
+            target: `ntm_lot (${targetLot.matDoc101 || targetLot.originalLot})`,
             detail: `AJU: "${targetLot.ajuNo || '-'}" -> "${cleanAju}"${
               cleanPo ? ` | PO: ${cleanPo}` : ''
             }`,
@@ -4907,13 +4937,13 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     });
     return {
       ok: true,
-      message: t.messages.ntmAjuUpdated(targetLot.wmsLot, cleanAju),
+      message: t.messages.ntmAjuUpdated(targetLot.matDoc101 || targetLot.originalLot, cleanAju),
     };
   };
 
   const resetDefaultNtmLots = () => {
     if (state.currentUser?.role === 'VIEWER') return;
-    uploadNtmLotMappings(INITIAL_NTM_LOT_MAPPINGS, 'ntm_1cycle_wms_original_aju.xlsx');
+    uploadNtmLotMappings(INITIAL_NTM_LOT_MAPPINGS, 'it_inventory_send_gr_ntm_1cycle.xlsx');
   };
 
   const clearNtmLots = () => {
@@ -4932,7 +4962,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
             user: actor,
             action: 'CLEAR_NTM_LOTS',
             target: 'ntm_lots',
-            detail: `Cleared ${prev.ntmLotMappings.length} NTM WMS <-> Original Lot mappings`,
+            detail: `Cleared ${prev.ntmLotMappings.length} NTM Purchase GR FIFO lots`,
           },
           ...prev.auditLogs,
         ],

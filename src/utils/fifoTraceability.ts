@@ -11,6 +11,7 @@ import {
   WasteBomEntry,
   WasteRecord,
 } from '../types/wms';
+import { getFgNonPackagingBreakdown } from '../data/secondarySapBoms';
 import {
   computeSlocBalances,
   isDustCategoryItem,
@@ -710,7 +711,11 @@ export function computeFifoTraceability(
       }
 
       if (secondaryLinks.length === 0 && (waste.cutRagCodeRef || waste.ppgNoRef || waste.finishedGoodCode)) {
-        const refCutRagCode = waste.cutRagCodeRef || '1000051968';
+        const fgBreakdownFallback = waste.finishedGoodCode
+          ? getFgNonPackagingBreakdown(waste.finishedGoodCode, waste.wasteQty)
+          : null;
+        const refCutRagCode =
+          waste.cutRagCodeRef || fgBreakdownFallback?.cutRagCode || '1000051968';
         const linkedPrimaryLot = primaryGrPool.find(
           (p) =>
             p.itemCode === refCutRagCode &&
@@ -720,26 +725,70 @@ export function computeFifoTraceability(
         const cutRagItem = itemByCode.get(refCutRagCode);
         secondaryLinks.push({
           fgCode: waste.finishedGoodCode || '-',
-          fgName: waste.finishedGoodName || waste.finishedGoodCode || 'Secondary Finish Product',
+          fgName:
+            waste.finishedGoodName ||
+            fgBreakdownFallback?.fg.fgName ||
+            waste.finishedGoodCode ||
+            'Secondary Finish Product',
           viaCutRagCode: refCutRagCode,
-          viaCutRagName: linkedPrimaryLot?.itemName || cutRagItem?.name || refCutRagCode,
+          viaCutRagName:
+            linkedPrimaryLot?.itemName ||
+            fgBreakdownFallback?.cutRagName ||
+            cutRagItem?.name ||
+            refCutRagCode,
           viaPrimaryPpgNo: linkedPrimaryLot?.ppgNo || waste.ppgNoRef,
           viaPrimaryProdOrder: linkedPrimaryLot?.prodOrder,
         });
       }
     }
 
+    // Secondary composite non-packaging wastes (e.g. 1000056454 WASTE_CIG. AVAL_RECLAIM)
+    // contain both Cut-Rag Tobacco (~70%) and Non-Packaging NTM (~30% Paper/Filter/Tipping/Glue).
+    const matchedSecBomForRatio =
+      processStage === 'SECONDARY'
+        ? secondaryBoms.find(
+            (b) =>
+              b.wasteCode === waste.itemCode &&
+              (!waste.finishedGoodCode || b.fgCode === waste.finishedGoodCode)
+          )
+        : undefined;
+    let tobaccoShareRatio =
+      matchedSecBomForRatio?.cutRagShareRatio &&
+      matchedSecBomForRatio.cutRagShareRatio > 0 &&
+      matchedSecBomForRatio.cutRagShareRatio < 0.999
+        ? matchedSecBomForRatio.cutRagShareRatio
+        : 1;
+    if (
+      tobaccoShareRatio >= 0.999 &&
+      waste.itemCode === '1000056454' &&
+      waste.finishedGoodCode
+    ) {
+      const bd = getFgNonPackagingBreakdown(waste.finishedGoodCode, waste.wasteQty);
+      if (bd && bd.cutRagSharePct > 0 && bd.cutRagSharePct < 100) {
+        tobaccoShareRatio = Number((bd.cutRagSharePct / 100).toFixed(4));
+      }
+    }
+    const effectiveTobaccoTargetKg = Number(
+      (waste.wasteQty * tobaccoShareRatio).toFixed(2)
+    );
+
     let bomEntries = bomByWaste.get(waste.itemCode);
     if ((!bomEntries || bomEntries.length === 0) && processStage === 'SECONDARY' && rawMaterialNodesFallback.length > 0) {
       // Fall back to Raw Material share in Primary BOM so any shared dust traces to Raw Leaf FIFO lots
-      const totalRawKg = rawMaterialNodesFallback.reduce((s, n) => s + n.compQtyPer100Kg, 0) || 1;
-      bomEntries = rawMaterialNodesFallback.map((n, idx) => ({
+      const targetCutRagCode = secondaryLinks[0]?.viaCutRagCode;
+      const matchingRawNodes = targetCutRagCode
+        ? rawMaterialNodesFallback.filter((n) => n.fgCode === targetCutRagCode)
+        : [];
+      const activeRawNodes =
+        matchingRawNodes.length > 0 ? matchingRawNodes : rawMaterialNodesFallback;
+      const totalRawKg = activeRawNodes.reduce((s, n) => s + n.compQtyPer100Kg, 0) || 1;
+      bomEntries = activeRawNodes.map((n, idx) => ({
         id: `sec-fallback-${idx}-${n.componentCode}`,
         finishedGoodCode: waste.finishedGoodCode || n.fgCode,
         finishedGoodName: waste.finishedGoodName || n.fgName,
         wasteCode: waste.itemCode,
         wasteName: waste.itemName,
-        processName: `Secondary → Cut Rag (${secondaryLinks[0]?.viaCutRagCode || n.fgCode})`,
+        processName: `Secondary → Cut Rag (${targetCutRagCode || n.fgCode})`,
         sourceItemCode: n.componentCode,
         sourceItemName: n.description,
         bomQty: n.compQtyPer100Kg,
@@ -748,7 +797,7 @@ export function computeFifoTraceability(
     }
 
     if (bomEntries && bomEntries.length > 0) {
-      const apportioned = apportionWasteTargets(waste.wasteQty, bomEntries);
+      const apportioned = apportionWasteTargets(effectiveTobaccoTargetKg, bomEntries);
       const bomBreakdown: BomBreakdownItem[] = [];
       const rowAllocations: FifoAllocation[] = [];
       let rowTraced = 0;
@@ -784,7 +833,11 @@ export function computeFifoTraceability(
             sourceItemName: b.sourceItemName,
             processName:
               processStage === 'SECONDARY' && secondaryLinks.length > 0
-                ? `Secondary ${secondaryLinks[0].fgCode} · Cut Rag ${secondaryLinks[0].viaCutRagCode}`
+                ? tobaccoShareRatio < 0.999
+                  ? `Secondary ${secondaryLinks[0].fgCode} · Cut Rag ${secondaryLinks[0].viaCutRagCode} (${Number(
+                      (tobaccoShareRatio * 100).toFixed(2)
+                    )}% Non-Pkg)`
+                  : `Secondary ${secondaryLinks[0].fgCode} · Cut Rag ${secondaryLinks[0].viaCutRagCode}`
                 : b.processName,
             movedQtyInMonth: movedQtyByItem.get(b.sourceItemCode) ?? 0,
             sharePct,
@@ -796,7 +849,9 @@ export function computeFifoTraceability(
       });
 
       if (isTargetPeriod) {
-        const unallocatedQty = Number(Math.max(0, waste.wasteQty - rowTraced).toFixed(2));
+        const unallocatedQty = Number(
+          Math.max(0, effectiveTobaccoTargetKg - rowTraced).toFixed(2)
+        );
         totalTraced = Number((totalTraced + rowTraced).toFixed(2));
         const status: TraceRow['status'] =
           unallocatedQty <= 0.01
@@ -821,14 +876,16 @@ export function computeFifoTraceability(
       // Direct FIFO allocation on waste.itemCode
       const res = allocateFromLots(
         waste.itemCode,
-        waste.wasteQty,
+        effectiveTobaccoTargetKg,
         waste.wasteDate,
         isTargetPeriod,
         waste.cropYearRef
       );
       if (isTargetPeriod) {
         res.allocations.forEach((a) => impactedLotIds.add(a.txId));
-        const unallocatedQty = Number(Math.max(0, waste.wasteQty - res.allocated).toFixed(2));
+        const unallocatedQty = Number(
+          Math.max(0, effectiveTobaccoTargetKg - res.allocated).toFixed(2)
+        );
         totalTraced = Number((totalTraced + res.allocated).toFixed(2));
         const status: TraceRow['status'] =
           unallocatedQty <= 0.01
@@ -850,7 +907,9 @@ export function computeFifoTraceability(
     }
   }
 
-  const totalUnallocated = Number(Math.max(0, totalWaste - totalTraced).toFixed(2));
+  const totalUnallocated = Number(
+    traceRows.reduce((s, r) => s + Math.max(0, r.unallocatedQty), 0).toFixed(2)
+  );
 
   const visibleLots = lots.filter((lot) => {
     if (!monthFilter) return true;

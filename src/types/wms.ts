@@ -441,11 +441,12 @@ export type NtmCategory =
   | 'PACK_BLANK'
   | 'BOPP_FILM'
   | 'TEAR_TAPE'
-  | 'CARTON_BOX';
+  | 'CARTON_BOX'
+  | 'ADHESIVE'
+  | 'TOBACCO_CUTRAG';
 
 export interface NtmLotMapping {
   id: string;
-  wmsLot: string;
   originalLot: string;
   ajuNo: string;
   customsDocType?: string;
@@ -466,7 +467,7 @@ export interface NtmLotMapping {
   receivedKg: number;
   supplierName?: string;
   originCountry?: string;
-  status: 'MAPPED' | 'MISSING_AJU' | 'MISSING_WMS_LOT';
+  status: 'MAPPED' | 'MISSING_AJU';
   uploadedAt: string;
   sourceFile: string;
 }
@@ -515,7 +516,6 @@ export interface NtmSapProdGiRecord {
   giUom: string;
   kgPerUnit: number;
   giKg: number;
-  wmsLotRef?: string;
   originalLotRef?: string;
   sloc?: string;
   uploadedAt: string;
@@ -549,7 +549,6 @@ export interface NtmWasteRecord {
   ntmCode?: string;
   ntmName?: string;
   wasteKg: number;
-  wmsLotRef?: string;
   originalLotRef?: string;
   ajuRef?: string;
   lineOrMachine: string;

@@ -3562,6 +3562,233 @@ export function resolveInhouseFilterCode(code?: string): string | undefined {
 }
 
 
+export function isFgNonPackagingComponent(c: SapFgBomComponent): boolean {
+  if (c.isWaste) return false;
+  const fam = c.family.trim().toUpperCase();
+  const nm = c.componentName.trim().toUpperCase();
+  if (c.isCutRag || fam === 'CUTRAG') return true;
+  if (
+    fam === 'CIG. PAPER' ||
+    c.isFilter ||
+    fam === 'FILTER' ||
+    fam === 'TIP PAPER'
+  ) {
+    return true;
+  }
+  if (fam === 'ADHESIVE' && !nm.includes('HARD PACK') && !nm.includes('PACK')) {
+    return true;
+  }
+  return false;
+}
+
+export function isFilterFormingItem(it: SapFilterBomItem): boolean {
+  if (it.isWaste) return false;
+  const grp = it.matGroupDesc.trim().toUpperCase();
+  return grp !== 'BOX' && grp !== 'PE FILM';
+}
+
+export function getFilterItemKgPerUnit(it: SapFilterBomItem): number {
+  const uom = it.uom.trim().toUpperCase();
+  if (uom === 'KG') return 1;
+  if (uom === 'RL') return 4.5;
+  if (it.componentName.toUpperCase().includes('BOX') || it.matGroupDesc.toUpperCase() === 'BOX') {
+    return 0.42;
+  }
+  if (uom === 'SH') return 0.05;
+  return 1;
+}
+
+export function resolveFilterBomForCode(
+  codeOrFgCode?: string
+): { filter: SapFilterBomDefinition; viaFgCode?: string } | null {
+  if (!codeOrFgCode) return null;
+  const norm = codeOrFgCode.trim().toUpperCase();
+  const direct = resolveInhouseFilterCode(norm);
+  if (direct && SAP_FILTER_BOM_MAP[direct]) {
+    return { filter: SAP_FILTER_BOM_MAP[direct] };
+  }
+  const fg = SAP_FINISH_GOOD_BOM_MAP[norm];
+  if (fg) {
+    const fltCode =
+      fg.resolvedInhouseFilterCode || resolveInhouseFilterCode(fg.primaryFilterCode);
+    if (fltCode && SAP_FILTER_BOM_MAP[fltCode.toUpperCase()]) {
+      return { filter: SAP_FILTER_BOM_MAP[fltCode.toUpperCase()], viaFgCode: fg.fgCode };
+    }
+  }
+  return null;
+}
+
+export interface CompositeBomShareItem {
+  code: string;
+  name: string;
+  group: string;
+  ntmCategory: NtmCategory;
+  bomQtyPerBase: number;
+  uom: string;
+  kgPerUnit: number;
+  weightKg: number;
+  sharePct: number;
+  allocatedKg: number;
+  allocatedUnits: number;
+  isTobaccoCutRag: boolean;
+}
+
+function categoryFromFgFamily(fam: string, name: string): NtmCategory {
+  const f = fam.trim().toUpperCase();
+  const n = name.trim().toUpperCase();
+  if (f === 'CUTRAG') return 'TOBACCO_CUTRAG';
+  if (f === 'FILTER') return 'FILTER_ROD';
+  if (f === 'CIG. PAPER') return 'CIGARETTE_PAPER';
+  if (f === 'TIP PAPER') return 'TIPPING_PAPER';
+  if (f === 'ADHESIVE' || n.includes('ADHESIVE') || n.includes('HOT MELT')) return 'ADHESIVE';
+  return 'CARTON_BOX';
+}
+
+function categoryFromFilterGroup(grp: string, name: string): NtmCategory {
+  const g = grp.trim().toUpperCase();
+  const n = name.trim().toUpperCase();
+  if (g === 'FILTER WRAPPING PAPE' || n.includes('WRAPPING')) return 'CIGARETTE_PAPER';
+  if (g === 'ADHESIVE' || n.includes('ADHESIVE') || n.includes('HOT MELT')) return 'ADHESIVE';
+  if (g === 'BOX') return 'CARTON_BOX';
+  if (g === 'PE FILM') return 'BOPP_FILM';
+  return 'FILTER_ROD';
+}
+
+export function getFgNonPackagingBreakdown(
+  fgCode?: string,
+  wasteKg = 10,
+  factorLookup?: (componentCode: string) => number
+): {
+  fg: SapFgBomDefinition;
+  totalNonPkgKg: number;
+  cutRagSharePct: number;
+  cutRagKg: number;
+  cutRagCode: string;
+  cutRagName: string;
+  items: CompositeBomShareItem[];
+} | null {
+  if (!fgCode) return null;
+  const fg = SAP_FINISH_GOOD_BOM_MAP[fgCode.trim().toUpperCase()];
+  if (!fg) return null;
+  const nonPkgComps = fg.components.filter(
+    (c) => !c.isWaste && !c.isAlternate && c.qtyPer100Mcs > 0 && isFgNonPackagingComponent(c)
+  );
+  if (nonPkgComps.length === 0) return null;
+
+  const weighted = nonPkgComps.map((c) => {
+    const resolvedFlt = c.isFilter ? resolveInhouseFilterCode(c.componentCode) : undefined;
+    const effectiveCode = resolvedFlt || c.componentCode;
+    const kgPerUnit = c.kgPerUnit > 0 ? c.kgPerUnit : 1;
+    const weightKg = Number((c.qtyPer100Mcs * kgPerUnit).toFixed(4));
+    return {
+      comp: c,
+      effectiveCode,
+      kgPerUnit,
+      weightKg,
+    };
+  });
+
+  const totalNonPkgKg = weighted.reduce((s, w) => s + w.weightKg, 0);
+  if (totalNonPkgKg <= 0) return null;
+
+  const items: CompositeBomShareItem[] = weighted.map((w) => {
+    const exactRatio = w.weightKg / totalNonPkgKg;
+    const factor = factorLookup ? factorLookup(w.effectiveCode) : 1;
+    const safeFactor = factor > 0 ? factor : 1;
+    const allocatedKg = Number((Math.max(0, wasteKg) * exactRatio * safeFactor).toFixed(3));
+    const allocatedUnits = Number((allocatedKg / w.kgPerUnit).toFixed(3));
+    return {
+      code: w.effectiveCode,
+      name: w.comp.componentName,
+      group: w.comp.family,
+      ntmCategory: categoryFromFgFamily(w.comp.family, w.comp.componentName),
+      bomQtyPerBase: w.comp.qtyPer100Mcs,
+      uom: w.comp.uom,
+      kgPerUnit: w.kgPerUnit,
+      weightKg: Number(w.weightKg.toFixed(3)),
+      sharePct: Number((exactRatio * 100).toFixed(2)),
+      allocatedKg,
+      allocatedUnits,
+      isTobaccoCutRag: w.comp.isCutRag || w.comp.family.trim().toUpperCase() === 'CUTRAG',
+    };
+  });
+
+  const cutRagItems = items.filter((i) => i.isTobaccoCutRag);
+  const cutRagSharePct = Number(
+    cutRagItems.reduce((s, i) => s + i.sharePct, 0).toFixed(2)
+  );
+  const cutRagKg = Number(cutRagItems.reduce((s, i) => s + i.allocatedKg, 0).toFixed(3));
+
+  return {
+    fg,
+    totalNonPkgKg: Number(totalNonPkgKg.toFixed(3)),
+    cutRagSharePct,
+    cutRagKg,
+    cutRagCode: cutRagItems[0]?.code || fg.primaryCutRagCode,
+    cutRagName: cutRagItems[0]?.name || fg.primaryCutRagName,
+    items,
+  };
+}
+
+export function getFilterFormingBreakdown(
+  codeOrFgCode?: string,
+  wasteKg = 10,
+  factorLookup?: (componentCode: string) => number
+): {
+  filter: SapFilterBomDefinition;
+  viaFgCode?: string;
+  totalFormingKg: number;
+  items: CompositeBomShareItem[];
+} | null {
+  const resolved = resolveFilterBomForCode(codeOrFgCode);
+  if (!resolved) return null;
+  const { filter, viaFgCode } = resolved;
+
+  const formingItems = filter.items.filter(
+    (it) => !it.isWaste && !it.isAlternate && it.qtyPer1000Kst > 0 && isFilterFormingItem(it)
+  );
+  if (formingItems.length === 0) return null;
+
+  const weighted = formingItems.map((it) => {
+    const kgPerUnit = getFilterItemKgPerUnit(it);
+    const weightKg = Number((it.qtyPer1000Kst * kgPerUnit).toFixed(4));
+    return { item: it, kgPerUnit, weightKg };
+  });
+
+  const totalFormingKg = weighted.reduce((s, w) => s + w.weightKg, 0);
+  if (totalFormingKg <= 0) return null;
+
+  const items: CompositeBomShareItem[] = weighted.map((w) => {
+    const exactRatio = w.weightKg / totalFormingKg;
+    const factor = factorLookup ? factorLookup(w.item.componentCode) : 1;
+    const safeFactor = factor > 0 ? factor : 1;
+    const allocatedKg = Number((Math.max(0, wasteKg) * exactRatio * safeFactor).toFixed(3));
+    const allocatedUnits = Number((allocatedKg / w.kgPerUnit).toFixed(3));
+    return {
+      code: w.item.componentCode,
+      name: w.item.componentName,
+      group: w.item.matGroupDesc,
+      ntmCategory: categoryFromFilterGroup(w.item.matGroupDesc, w.item.componentName),
+      bomQtyPerBase: w.item.qtyPer1000Kst,
+      uom: w.item.uom,
+      kgPerUnit: w.kgPerUnit,
+      weightKg: Number(w.weightKg.toFixed(3)),
+      sharePct: Number((exactRatio * 100).toFixed(2)),
+      allocatedKg,
+      allocatedUnits,
+      isTobaccoCutRag: false,
+    };
+  });
+
+  return {
+    filter,
+    viaFgCode,
+    totalFormingKg: Number(totalFormingKg.toFixed(3)),
+    items,
+  };
+}
+
+
 // 1. Finish Product Catalog Targets (62 FG SKUs from BOM_finish_good + 30 Filter In-house SKUs reference)
 export const SAP_FINISH_GOOD_CATALOG_TARGETS: FinishProductBomTarget[] = SAP_FINISH_GOOD_BOMS.map((fg) => ({
   fgCode: fg.fgCode,
@@ -3594,6 +3821,9 @@ export const SAP_SECONDARY_CUTRAG_BOMS: SecondaryBomEntry[] = SAP_FINISH_GOOD_BO
   const wasteMakerSw = fg.components.find((c) => c.componentCode === '1000053817');
   const wasteMidp2 = fg.components.find((c) => c.componentCode === '1000056426');
   const wasteReclaim = fg.components.find((c) => c.componentCode === '1000056454');
+  const totalNonPkgKg = fg.components
+    .filter((c) => !c.isWaste && !c.isAlternate && c.qtyPer100Mcs > 0 && isFgNonPackagingComponent(c))
+    .reduce((sum, c) => sum + c.qtyPer100Mcs * (c.kgPerUnit > 0 ? c.kgPerUnit : 1), 0);
 
   const out: SecondaryBomEntry[] = [];
   for (const cr of activeCutRags) {
@@ -3630,6 +3860,9 @@ export const SAP_SECONDARY_CUTRAG_BOMS: SecondaryBomEntry[] = SAP_FINISH_GOOD_BO
       });
     }
     if (wasteReclaim) {
+      const crWeightKg = cr.qtyPer100Mcs * (cr.kgPerUnit > 0 ? cr.kgPerUnit : 1);
+      const nonPkgCutRagRatio =
+        totalNonPkgKg > 0 ? Number((crWeightKg / totalNonPkgKg).toFixed(4)) : 1;
       out.push({
         id: `sec-sap-${fg.fgCode}-${cr.componentCode}-rcl`,
         fgCode: fg.fgCode,
@@ -3637,10 +3870,10 @@ export const SAP_SECONDARY_CUTRAG_BOMS: SecondaryBomEntry[] = SAP_FINISH_GOOD_BO
         cutRagCode: cr.componentCode,
         cutRagName: cr.componentName,
         cutRagQtyPerUnitKg: qtyPerBoxKg,
-        cutRagShareRatio: 1,
+        cutRagShareRatio: nonPkgCutRagRatio,
         wasteCode: '1000056454',
         wasteName: 'WASTE_CIG. AVAL_RECLAIM',
-        processName: 'Secondary Maker Cigarette Reclaim',
+        processName: 'Secondary Maker Cigarette Reclaim (Non-Packaging Cut-Rag Share)',
         stdWastePct: Number(((Math.abs(wasteReclaim.qtyPer100Mcs) / Math.max(1, cr.qtyPer100Mcs)) * 100).toFixed(2)),
       });
     }
@@ -3664,7 +3897,11 @@ const FILTER_MATGRP_WASTE_MAP: Record<string, string> = {
   TOW: '1000056456',
   'FILTER WRAPPING PAPE': '1000056457',
   CAPSULE: '1000056455',
+  PLASTICIZER: '1000056583',
+  'FLAVOR&EXTRACT': '1000056583',
+  ADHESIVE: '1000056583',
   BOX: '1000056581',
+  'PE FILM': '1000056581',
 };
 
 // 3. NTM BOM Ratios covering BOTH:
@@ -3705,14 +3942,7 @@ export const SAP_NTM_BOM_RATIOS: NtmBomRatioRule[] = [
         ntmName: it.componentName,
         bomQtyPerBase: it.qtyPer1000Kst,
         bomUom: it.uom,
-        kgPerUnit:
-          it.uom === 'KG'
-            ? 1
-            : it.uom === 'RL'
-            ? 4.5
-            : it.componentName.toUpperCase().includes('BOX')
-            ? 0.42
-            : 0.08,
+        kgPerUnit: getFilterItemKgPerUnit(it),
         wasteCode: FILTER_MATGRP_WASTE_MAP[it.matGroupDesc.toUpperCase()] ?? '1000056583',
       }))
   ),
@@ -3759,18 +3989,97 @@ export const SAP_NTM_CONVERSION_RULES: NtmConversionRule[] = [
     wasteToSourceFactor: 1,
     processName: 'Filter Maker In-house (Capsule Insertion)',
   },
+  // 1000056583 WASTE_ROD FILTER PROD;-;0 -> Composite across ALL Filter-Forming materials (excl. BOX/PE FILM)
   {
-    id: 'sap-conv-flt-rod',
+    id: 'sap-conv-flt-rod-tow',
     wasteCode: '1000056583',
-    wasteName: 'WASTE_ROD FILTER PROD',
+    wasteName: 'WASTE_ROD FILTER PROD;-;0',
     wasteUom: 'KG',
-    ntmCode: '1000050224',
-    ntmName: 'FILTER ROD IN-HOUSE',
+    ntmCode: '1000020232',
+    ntmName: 'TOW (Pembentuk Filter — BOM Filter Proportional)',
     ntmCategory: 'FILTER_ROD',
-    sourceUom: 'KST',
-    kgPerSourceUnit: 0.42,
+    sourceUom: 'KG',
+    kgPerSourceUnit: 1,
     wasteToSourceFactor: 1,
-    processName: 'Filter Maker In-house (Rod Cutting)',
+    processName: 'Filter Maker In-house (Total Material Pembentuk Filter · Tow)',
+  },
+  {
+    id: 'sap-conv-flt-rod-wrap',
+    wasteCode: '1000056583',
+    wasteName: 'WASTE_ROD FILTER PROD;-;0',
+    wasteUom: 'KG',
+    ntmCode: '1000052295',
+    ntmName: 'FILTER WRAPPING PAPE (Pembentuk Filter — BOM Filter Proportional)',
+    ntmCategory: 'CIGARETTE_PAPER',
+    sourceUom: 'RL',
+    kgPerSourceUnit: 4.5,
+    wasteToSourceFactor: 1,
+    processName: 'Filter Maker In-house (Total Material Pembentuk Filter · Plug Wrap)',
+  },
+  {
+    id: 'sap-conv-flt-rod-triacetin',
+    wasteCode: '1000056583',
+    wasteName: 'WASTE_ROD FILTER PROD;-;0',
+    wasteUom: 'KG',
+    ntmCode: '1000045238',
+    ntmName: 'TRIACETIN;TA(TRIACETIN) (PLASTICIZER Pembentuk Filter)',
+    ntmCategory: 'FILTER_ROD',
+    sourceUom: 'KG',
+    kgPerSourceUnit: 1,
+    wasteToSourceFactor: 1,
+    processName: 'Filter Maker In-house (Total Material Pembentuk Filter · Plasticizer)',
+  },
+  {
+    id: 'sap-conv-flt-rod-capsule',
+    wasteCode: '1000056583',
+    wasteName: 'WASTE_ROD FILTER PROD;-;0',
+    wasteUom: 'KG',
+    ntmCode: '1000000936',
+    ntmName: 'CAPSULE (Pembentuk Filter — BOM Filter Proportional)',
+    ntmCategory: 'FILTER_ROD',
+    sourceUom: 'KG',
+    kgPerSourceUnit: 1,
+    wasteToSourceFactor: 1,
+    processName: 'Filter Maker In-house (Total Material Pembentuk Filter · Capsule)',
+  },
+  {
+    id: 'sap-conv-flt-rod-flavor',
+    wasteCode: '1000056583',
+    wasteName: 'WASTE_ROD FILTER PROD;-;0',
+    wasteUom: 'KG',
+    ntmCode: '1000019989',
+    ntmName: 'FLAVOR&EXTRACT (Pembentuk Filter — BOM Filter Proportional)',
+    ntmCategory: 'FILTER_ROD',
+    sourceUom: 'KG',
+    kgPerSourceUnit: 1,
+    wasteToSourceFactor: 1,
+    processName: 'Filter Maker In-house (Total Material Pembentuk Filter · Flavor)',
+  },
+  {
+    id: 'sap-conv-flt-rod-hotmelt',
+    wasteCode: '1000056583',
+    wasteName: 'WASTE_ROD FILTER PROD;-;0',
+    wasteUom: 'KG',
+    ntmCode: '1000049436',
+    ntmName: 'HOT MELT;GALA TYPE_FILTER;EVA (Pembentuk Filter)',
+    ntmCategory: 'ADHESIVE',
+    sourceUom: 'KG',
+    kgPerSourceUnit: 1,
+    wasteToSourceFactor: 1,
+    processName: 'Filter Maker In-house (Total Material Pembentuk Filter · Hot Melt)',
+  },
+  {
+    id: 'sap-conv-flt-rod-adhesive',
+    wasteCode: '1000056583',
+    wasteName: 'WASTE_ROD FILTER PROD;-;0',
+    wasteUom: 'KG',
+    ntmCode: '1000046817',
+    ntmName: 'ADHESIVE;FOR TIPPING/FILTER;EVA (Pembentuk Filter)',
+    ntmCategory: 'ADHESIVE',
+    sourceUom: 'KG',
+    kgPerSourceUnit: 1,
+    wasteToSourceFactor: 1,
+    processName: 'Filter Maker In-house (Total Material Pembentuk Filter · Seam Adhesive)',
   },
   {
     id: 'sap-conv-flt-tray',
@@ -3784,6 +4093,85 @@ export const SAP_NTM_CONVERSION_RULES: NtmConversionRule[] = [
     kgPerSourceUnit: 0.42,
     wasteToSourceFactor: 1,
     processName: 'Filter Maker In-house (Tray Packing)',
+  },
+  // 1000056454 WASTE_CIG. AVAL_RECLAIM -> Composite across ALL Non-Packaging FG components (excl. Packer packaging)
+  {
+    id: 'sap-conv-reclaim-cutrag',
+    wasteCode: '1000056454',
+    wasteName: 'WASTE_CIG. AVAL_RECLAIM',
+    wasteUom: 'KG',
+    ntmCode: '1000051974',
+    ntmName: 'CUTRAG Non-Packaging Share (Diteruskan ke Tobacco FIFO)',
+    ntmCategory: 'TOBACCO_CUTRAG',
+    sourceUom: 'KG',
+    kgPerSourceUnit: 1,
+    wasteToSourceFactor: 1,
+    processName: 'Secondary Maker Cigarette Reclaim (Non-Packaging · Tobacco)',
+  },
+  {
+    id: 'sap-conv-reclaim-filter',
+    wasteCode: '1000056454',
+    wasteName: 'WASTE_CIG. AVAL_RECLAIM',
+    wasteUom: 'KG',
+    ntmCode: '1000052060',
+    ntmName: 'FILTER ROD Non-Packaging Share (Maker Proportional)',
+    ntmCategory: 'FILTER_ROD',
+    sourceUom: 'KST',
+    kgPerSourceUnit: 0.42,
+    wasteToSourceFactor: 1,
+    processName: 'Secondary Maker Cigarette Reclaim (Non-Packaging · Filter)',
+  },
+  {
+    id: 'sap-conv-reclaim-cgp',
+    wasteCode: '1000056454',
+    wasteName: 'WASTE_CIG. AVAL_RECLAIM',
+    wasteUom: 'KG',
+    ntmCode: '1000048030',
+    ntmName: 'CIG. PAPER Non-Packaging Share (Maker Proportional)',
+    ntmCategory: 'CIGARETTE_PAPER',
+    sourceUom: 'RL',
+    kgPerSourceUnit: 3.5,
+    wasteToSourceFactor: 1,
+    processName: 'Secondary Maker Cigarette Reclaim (Non-Packaging · Cig Paper)',
+  },
+  {
+    id: 'sap-conv-reclaim-tip',
+    wasteCode: '1000056454',
+    wasteName: 'WASTE_CIG. AVAL_RECLAIM',
+    wasteUom: 'KG',
+    ntmCode: '1000046422',
+    ntmName: 'TIP PAPER Non-Packaging Share (Maker Proportional)',
+    ntmCategory: 'TIPPING_PAPER',
+    sourceUom: 'RL',
+    kgPerSourceUnit: 8.5,
+    wasteToSourceFactor: 1,
+    processName: 'Secondary Maker Cigarette Reclaim (Non-Packaging · Tip Paper)',
+  },
+  {
+    id: 'sap-conv-reclaim-adh-cgp',
+    wasteCode: '1000056454',
+    wasteName: 'WASTE_CIG. AVAL_RECLAIM',
+    wasteUom: 'KG',
+    ntmCode: '1000041713',
+    ntmName: 'ADHESIVE;FOR CIG. PAPER(SKM) (Non-Packaging)',
+    ntmCategory: 'ADHESIVE',
+    sourceUom: 'KG',
+    kgPerSourceUnit: 1,
+    wasteToSourceFactor: 1,
+    processName: 'Secondary Maker Cigarette Reclaim (Non-Packaging · Maker Glue)',
+  },
+  {
+    id: 'sap-conv-reclaim-adh-tip',
+    wasteCode: '1000056454',
+    wasteName: 'WASTE_CIG. AVAL_RECLAIM',
+    wasteUom: 'KG',
+    ntmCode: '1000046817',
+    ntmName: 'ADHESIVE;FOR TIPPING PAPER(SKM) (Non-Packaging)',
+    ntmCategory: 'ADHESIVE',
+    sourceUom: 'KG',
+    kgPerSourceUnit: 1,
+    wasteToSourceFactor: 1,
+    processName: 'Secondary Maker Cigarette Reclaim (Non-Packaging · Tipping Glue)',
   },
   {
     id: 'sap-conv-fg-flt-maker',

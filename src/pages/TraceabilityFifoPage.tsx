@@ -1940,7 +1940,7 @@ export function TraceabilityFifoPage() {
         </section>
       )}
 
-      {/* Top Mode Switcher: Tobacco Primary<->Secondary vs Secondary NTM (WMS Lot <-> Original Lot <-> No. AJU) */}
+      {/* Top Mode Switcher: Tobacco Primary<->Secondary vs Secondary NTM (Chronological FIFO <-> Original Lot <-> No. AJU) */}
       <div
         role="tablist"
         aria-label={t.traceability.modeSwitcherLabel}
