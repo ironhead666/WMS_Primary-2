@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { TransactionTypeBadge } from '../components/StatusBadge';
 import { useWms } from '../context/WmsContext';
+import { canViewBom } from '../data/initialData';
 import { PageId } from '../types/wms';
 import {
   computeCropYearBalances,
@@ -104,6 +105,7 @@ export function LaporanMutasiStokPage({
 
   const isSecondaryWorkspace = activeWorkspace === 'SECONDARY';
   const isAdmin = currentUser?.role === 'ADMIN';
+  const showBom = canViewBom(currentUser);
   const isViewer = currentUser?.role === 'VIEWER';
   const canTrace = canViewPage('traceability');
 
@@ -493,7 +495,7 @@ export function LaporanMutasiStokPage({
           Waste_Name: r.waste.itemName,
           Total_Waste_Kg: r.waste.wasteQty,
         };
-        if (isAdmin) {
+        if (showBom) {
           row.BOM_Source_Material = '-';
           row.BOM_Share_Pct = '-';
         }
@@ -520,7 +522,7 @@ export function LaporanMutasiStokPage({
             Waste_Name: r.waste.itemName,
             Total_Waste_Kg: r.waste.wasteQty,
           };
-          if (isAdmin) {
+          if (showBom) {
             row.BOM_Source_Material =
               alloc.bomSharePct !== undefined
                 ? `${alloc.itemName} (${alloc.itemCode})`
@@ -701,7 +703,7 @@ export function LaporanMutasiStokPage({
           Primary_PPG_Order: ppgOrderRef,
           Tobacco_Material_Code: '-',
           Tobacco_Material_Name: '-',
-          BOM_Share_Pct: '-',
+          BOM_Share_Pct: showBom ? '-' : '',
           FIFO_Lot_ID: '-',
           Batch_No: '-',
           Crop_Year: r.waste.cropYearRef || '-',
@@ -726,7 +728,7 @@ export function LaporanMutasiStokPage({
             Tobacco_Material_Code: alloc.itemCode,
             Tobacco_Material_Name: alloc.itemName,
             BOM_Share_Pct:
-              alloc.bomSharePct !== undefined ? `${alloc.bomSharePct}%` : '-',
+              showBom && alloc.bomSharePct !== undefined ? `${alloc.bomSharePct}%` : '-',
             FIFO_Lot_ID: alloc.lotId,
             Batch_No: alloc.batchNo,
             Crop_Year:
@@ -882,7 +884,7 @@ export function LaporanMutasiStokPage({
         Usage_Source: g.sourceType,
         NTM_Code: g.ntmCode,
         NTM_Name: g.ntmName,
-        BOM_Std_Kg: g.bomStdKg,
+        ...(showBom ? { BOM_Std_Kg: g.bomStdKg } : {}),
         Actual_GI_Kg: g.actualGiKg,
         Effective_FIFO_Kg: g.effectiveConsumedKg,
         Variance_Kg: g.varianceKg,
@@ -893,7 +895,7 @@ export function LaporanMutasiStokPage({
         AJU_Links: g.allocations.map((a) => a.ajuNo || 'MISSING_AJU').join(', ') || '-',
         Status: g.status,
       })),
-    [ntmSummary.giTraceRows]
+    [ntmSummary.giTraceRows, showBom]
   );
 
   const ntmLotLedgerReportRows = useMemo(
@@ -1700,7 +1702,10 @@ export function LaporanMutasiStokPage({
                         <td className="px-3 py-2">
                           <div className="font-label text-label-lg">{row.Tobacco_Material_Name}</div>
                           <div className="font-mono text-label-sm text-light-primary">
-                            {row.Tobacco_Material_Code} · Share {row.BOM_Share_Pct}
+                            {row.Tobacco_Material_Code}
+                            {showBom && row.BOM_Share_Pct && row.BOM_Share_Pct !== '-'
+                              ? ` · Share ${row.BOM_Share_Pct}`
+                              : ''}
                           </div>
                         </td>
                         <td className="px-3 py-2 font-mono text-mono-sm">
@@ -2026,21 +2031,23 @@ export function LaporanMutasiStokPage({
                           <div className="font-semibold text-light-on-surface">
                             GI {Number(g.Actual_GI_Kg).toLocaleString('id-ID')} kg
                           </div>
-                          <div className="text-label-sm text-light-on-surface-variant">
-                            BOM {Number(g.BOM_Std_Kg).toLocaleString('id-ID')} kg · Var{' '}
-                            <span
-                              className={
-                                Number(g.Variance_Kg) > 0
-                                  ? 'text-warning'
-                                  : Number(g.Variance_Kg) < 0
-                                  ? 'text-success'
-                                  : ''
-                              }
-                            >
-                              {Number(g.Variance_Kg) >= 0 ? '+' : ''}
-                              {Number(g.Variance_Kg).toLocaleString('id-ID')} kg
-                            </span>
-                          </div>
+                          {showBom && (
+                            <div className="text-label-sm text-light-on-surface-variant">
+                              BOM {Number(g.BOM_Std_Kg).toLocaleString('id-ID')} kg · Var{' '}
+                              <span
+                                className={
+                                  Number(g.Variance_Kg) > 0
+                                    ? 'text-warning'
+                                    : Number(g.Variance_Kg) < 0
+                                    ? 'text-success'
+                                    : ''
+                                }
+                              >
+                                {Number(g.Variance_Kg) >= 0 ? '+' : ''}
+                                {Number(g.Variance_Kg).toLocaleString('id-ID')} kg
+                              </span>
+                            </div>
+                          )}
                         </td>
                         <td className="px-3 py-2 font-mono text-mono-sm">
                           <div>{g.FIFO_Lot_Refs}</div>

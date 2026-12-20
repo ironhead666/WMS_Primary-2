@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { SecondaryNtmTraceabilityPanel } from '../components/SecondaryNtmTraceabilityPanel';
 import { useWms } from '../context/WmsContext';
-import { INITIAL_WASTE_RECORDS } from '../data/initialData';
+import { canViewBom, INITIAL_WASTE_RECORDS } from '../data/initialData';
 import { FinishProductBomTarget, ProcessStage, WasteRecord } from '../types/wms';
 import { SAP_FINISH_GOOD_BOM_MAP } from '../data/secondarySapBoms';
 import {
@@ -180,6 +180,7 @@ export function TraceabilityFifoPage() {
   } = useWms();
 
   const isAdmin = currentUser?.role === 'ADMIN';
+  const showBom = canViewBom(currentUser);
   const isViewer = currentUser?.role === 'VIEWER';
 
   const [traceMode, setTraceMode] = useState<'tobacco' | 'ntm'>('tobacco');
@@ -4060,7 +4061,8 @@ export function TraceabilityFifoPage() {
         </div>
       </section>
 
-      {/* Hierarchical Sample BOM Reference: Secondary 10000214A0 <-> Primary L1-L5 */}
+      {/* Hierarchical Sample BOM Reference: Secondary 10000214A0 <-> Primary L1-L5 (ADMIN / MANAGER only) */}
+      {showBom && (
       <section
         aria-label={t.traceability.sampleBom10000214A0Title}
         className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
@@ -4248,6 +4250,7 @@ export function TraceabilityFifoPage() {
           </div>
         )}
       </section>
+      )}
 
       {/* Traceability Chain Table */}
       <section className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">

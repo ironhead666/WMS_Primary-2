@@ -31,6 +31,23 @@ export {
   INITIAL_SECONDARY_GR_RECORDS,
 } from '../utils/secondaryBomParser';
 
+export const LEGACY_DEMO_USERNAMES = new Set([
+  'admin',
+  'pri_admin',
+  'manager1',
+  'operator1',
+  'viewer1',
+  'sec_admin',
+  'sec_manager',
+  'sec_operator',
+  'sec_viewer',
+  'andhikam',
+]);
+
+// Precomputed SHA-256 hex digest for the initial standard password so no plaintext password is stored in source or localStorage.
+export const INITIAL_USER_CREDENTIAL_DIGEST =
+  'cfa1887580695842e338a03ed5541912101efd37bda6c61e0c3c104c0e0f0f54';
+
 export function resolveUserWorkspaceScope(
   user?: Pick<User, 'username' | 'role' | 'workspaceScope'> | null
 ): UserWorkspaceScope {
@@ -43,8 +60,17 @@ export function resolveUserWorkspaceScope(
     return user.workspaceScope;
   }
   const lower = user.username.toLowerCase();
-  if (lower === 'admin') return 'ALL';
-  if (lower.startsWith('sec_') || lower.startsWith('secondary')) return 'SECONDARY';
+  if (lower === 'dwi' || lower === 'admin' || lower === 'teguh' || lower === 'susanto') {
+    return 'ALL';
+  }
+  if (
+    lower === 'arni' ||
+    lower === 'yudhis' ||
+    lower.startsWith('sec_') ||
+    lower.startsWith('secondary')
+  ) {
+    return 'SECONDARY';
+  }
   return 'PRIMARY';
 }
 
@@ -57,19 +83,111 @@ export function canUserAccessWorkspace(
   return scope === 'ALL' || scope === workspace;
 }
 
+/**
+ * Only Global Admin (ADMIN with ALL workspace scope, e.g. dwi) can access Master Setting,
+ * Alert Settings, User Management, and MB51 Beginning Balance.
+ * Scoped Officer Admins (PRIMARY / SECONDARY) keep operational access without Master Setting.
+ */
+export function canAccessMasterSetting(
+  user?: Pick<User, 'username' | 'role' | 'workspaceScope'> | null
+): boolean {
+  if (!user || user.role !== 'ADMIN') return false;
+  return resolveUserWorkspaceScope(user) === 'ALL';
+}
+
+/**
+ * BOM ratios, hierarchies, and Master BOM explorers are visible to ADMIN (Global & Officer Admin)
+ * and MANAGER roles only. Hidden from OPERATOR and VIEWER views.
+ */
+export function canViewBom(
+  user?: Pick<User, 'username' | 'role' | 'workspaceScope'> | null
+): boolean {
+  if (!user) return false;
+  return user.role === 'ADMIN' || user.role === 'MANAGER';
+}
+
 export const INITIAL_USERS: User[] = [
-  // Cross-Plant Global Admin (Primary & Secondary)
-  { username: 'admin', password: 'admin123', role: 'ADMIN', workspaceScope: 'ALL' },
-  // Primary Plant Separated Accounts
-  { username: 'pri_admin', password: 'pri123', role: 'ADMIN', workspaceScope: 'PRIMARY' },
-  { username: 'manager1', password: 'mgr123', role: 'MANAGER', workspaceScope: 'PRIMARY' },
-  { username: 'operator1', password: 'op123', role: 'OPERATOR', workspaceScope: 'PRIMARY' },
-  { username: 'viewer1', password: 'view123', role: 'VIEWER', workspaceScope: 'PRIMARY' },
-  // Secondary Plant Separated Accounts
-  { username: 'sec_admin', password: 'sec123', role: 'ADMIN', workspaceScope: 'SECONDARY' },
-  { username: 'sec_manager', password: 'sec123', role: 'MANAGER', workspaceScope: 'SECONDARY' },
-  { username: 'sec_operator', password: 'sec123', role: 'OPERATOR', workspaceScope: 'SECONDARY' },
-  { username: 'sec_viewer', password: 'sec123', role: 'VIEWER', workspaceScope: 'SECONDARY' },
+  // Global Admin (All Functions incl. Master Setting, Primary & Secondary)
+  {
+    username: 'dwi',
+    password: '',
+    credentialDigest: INITIAL_USER_CREDENTIAL_DIGEST,
+    role: 'ADMIN',
+    workspaceScope: 'ALL',
+  },
+  // Secondary Officer Admins (Admin access in Secondary without Master Setting)
+  {
+    username: 'arni',
+    password: '',
+    credentialDigest: INITIAL_USER_CREDENTIAL_DIGEST,
+    role: 'ADMIN',
+    workspaceScope: 'SECONDARY',
+  },
+  {
+    username: 'yudhis',
+    password: '',
+    credentialDigest: INITIAL_USER_CREDENTIAL_DIGEST,
+    role: 'ADMIN',
+    workspaceScope: 'SECONDARY',
+  },
+  // Primary Officer Admins (Operational access in Primary without Master Setting)
+  {
+    username: 'firdaus',
+    password: '',
+    credentialDigest: INITIAL_USER_CREDENTIAL_DIGEST,
+    role: 'OPERATOR',
+    workspaceScope: 'PRIMARY',
+  },
+  {
+    username: 'ilham',
+    password: '',
+    credentialDigest: INITIAL_USER_CREDENTIAL_DIGEST,
+    role: 'OPERATOR',
+    workspaceScope: 'PRIMARY',
+  },
+  {
+    username: 'eka',
+    password: '',
+    credentialDigest: INITIAL_USER_CREDENTIAL_DIGEST,
+    role: 'OPERATOR',
+    workspaceScope: 'PRIMARY',
+  },
+  {
+    username: 'andhika',
+    password: '',
+    credentialDigest: INITIAL_USER_CREDENTIAL_DIGEST,
+    role: 'OPERATOR',
+    workspaceScope: 'PRIMARY',
+  },
+  {
+    username: 'alif',
+    password: '',
+    credentialDigest: INITIAL_USER_CREDENTIAL_DIGEST,
+    role: 'OPERATOR',
+    workspaceScope: 'PRIMARY',
+  },
+  {
+    username: 'dimas',
+    password: '',
+    credentialDigest: INITIAL_USER_CREDENTIAL_DIGEST,
+    role: 'OPERATOR',
+    workspaceScope: 'PRIMARY',
+  },
+  // Managers (Primary & Secondary Approval & Monitoring)
+  {
+    username: 'teguh',
+    password: '',
+    credentialDigest: INITIAL_USER_CREDENTIAL_DIGEST,
+    role: 'MANAGER',
+    workspaceScope: 'ALL',
+  },
+  {
+    username: 'susanto',
+    password: '',
+    credentialDigest: INITIAL_USER_CREDENTIAL_DIGEST,
+    role: 'MANAGER',
+    workspaceScope: 'ALL',
+  },
 ];
 
 export const INITIAL_FINISH_PRODUCT_CATALOG: FinishProductBomTarget[] = [

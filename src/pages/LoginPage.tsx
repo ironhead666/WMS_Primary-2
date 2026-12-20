@@ -1,48 +1,31 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, Factory, Layers, LogIn } from 'lucide-react';
+import { Eye, EyeOff, Factory, FlaskConical, Layers, LogIn, ShieldCheck } from 'lucide-react';
 import { LanguageSwitcher } from '../components/LanguageSwitcher';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { useWms } from '../context/WmsContext';
-import { ProcessStage } from '../types/wms';
-
-const PRIMARY_TO_SECONDARY_DEMO: Record<string, { u: string; p: string }> = {
-  pri_admin: { u: 'sec_admin', p: 'sec123' },
-  manager1: { u: 'sec_manager', p: 'sec123' },
-  operator1: { u: 'sec_operator', p: 'sec123' },
-  viewer1: { u: 'sec_viewer', p: 'sec123' },
-};
-
-const SECONDARY_TO_PRIMARY_DEMO: Record<string, { u: string; p: string }> = {
-  sec_admin: { u: 'pri_admin', p: 'pri123' },
-  sec_manager: { u: 'manager1', p: 'mgr123' },
-  sec_operator: { u: 'operator1', p: 'op123' },
-  sec_viewer: { u: 'viewer1', p: 'view123' },
-};
+import { AppMode, ProcessStage } from '../types/wms';
 
 export function LoginPage() {
-  const { login, t } = useWms();
+  const { login, appMode, setAppMode, t } = useWms();
   const [workspace, setWorkspace] = useState<ProcessStage>('PRIMARY');
-  const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('admin123');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const handleSelectMode = (nextMode: AppMode) => {
+    setAppMode(nextMode);
+    setFeedback(null);
+  };
 
   const handleSelectWorkspace = (nextWs: ProcessStage) => {
     setWorkspace(nextWs);
     setFeedback(null);
-    const trimmed = username.trim().toLowerCase();
-    if (nextWs === 'SECONDARY' && PRIMARY_TO_SECONDARY_DEMO[trimmed]) {
-      setUsername(PRIMARY_TO_SECONDARY_DEMO[trimmed].u);
-      setPassword(PRIMARY_TO_SECONDARY_DEMO[trimmed].p);
-    } else if (nextWs === 'PRIMARY' && SECONDARY_TO_PRIMARY_DEMO[trimmed]) {
-      setUsername(SECONDARY_TO_PRIMARY_DEMO[trimmed].u);
-      setPassword(SECONDARY_TO_PRIMARY_DEMO[trimmed].p);
-    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const res = login(username, password, workspace);
+    const res = login(username, password, workspace, appMode);
     if (!res.ok) {
       setFeedback({ ok: false, text: res.message });
     } else {
@@ -88,6 +71,62 @@ export function LoginPage() {
           </header>
 
           <form onSubmit={handleSubmit} className="flex flex-col gap-gutter-md">
+            <fieldset className="flex flex-col gap-gutter-xs">
+              <legend className="font-label text-label-lg text-light-on-surface mb-1">
+                {t.login.appModeLabel}
+              </legend>
+              <div className="grid grid-cols-2 gap-gutter-xs">
+                <button
+                  type="button"
+                  onClick={() => handleSelectMode('DEMO')}
+                  aria-pressed={appMode === 'DEMO'}
+                  className={`p-3 rounded-DEFAULT border text-left flex flex-col gap-1 transition-colors duration-state-change ${
+                    appMode === 'DEMO'
+                      ? 'border-warning bg-warning-container text-on-warning-container'
+                      : 'border-light-outline-variant bg-light-surface-container-low text-light-on-surface-variant hover:border-light-outline'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-label text-label-lg">
+                    <FlaskConical className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>{t.login.modeDemoTitle}</span>
+                  </div>
+                  <span
+                    className={`font-body text-label-sm leading-snug ${
+                      appMode === 'DEMO'
+                        ? 'text-on-warning-container/85'
+                        : 'text-light-on-surface-variant'
+                    }`}
+                  >
+                    {t.login.modeDemoDesc}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectMode('LIVE')}
+                  aria-pressed={appMode === 'LIVE'}
+                  className={`p-3 rounded-DEFAULT border text-left flex flex-col gap-1 transition-colors duration-state-change ${
+                    appMode === 'LIVE'
+                      ? 'border-success bg-success-container text-on-success-container'
+                      : 'border-light-outline-variant bg-light-surface-container-low text-light-on-surface-variant hover:border-light-outline'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-label text-label-lg">
+                    <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>{t.login.modeLiveTitle}</span>
+                  </div>
+                  <span
+                    className={`font-body text-label-sm leading-snug ${
+                      appMode === 'LIVE'
+                        ? 'text-on-success-container/85'
+                        : 'text-light-on-surface-variant'
+                    }`}
+                  >
+                    {t.login.modeLiveDesc}
+                  </span>
+                </button>
+              </div>
+            </fieldset>
+
             <fieldset className="flex flex-col gap-gutter-xs">
               <legend className="font-label text-label-lg text-light-on-surface mb-1">
                 {t.login.workspaceLabel}
@@ -193,7 +232,8 @@ export function LoginPage() {
             >
               <LogIn className="w-[18px] h-[18px]" aria-hidden="true" />
               <span>
-                {workspace === 'SECONDARY' ? t.login.submitSecondary : t.login.submitPrimary}
+                {workspace === 'SECONDARY' ? t.login.submitSecondary : t.login.submitPrimary}{' '}
+                {appMode === 'LIVE' ? t.login.submitLiveSuffix : t.login.submitDemoSuffix}
               </span>
             </button>
           </form>

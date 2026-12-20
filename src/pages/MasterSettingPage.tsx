@@ -20,8 +20,10 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
+import { AiSupportReportsPanel } from '../components/AiSupportReportsPanel';
 import { useWms } from '../context/WmsContext';
 import {
+  canAccessMasterSetting,
   INITIAL_ROLE_PERMISSIONS,
   resolveUserWorkspaceScope,
 } from '../data/initialData';
@@ -126,12 +128,17 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
     mb51AppliedSignatures,
     recordMb51ValidationCheck,
     applyMb51BeginningBalance,
+    aiSupportReports,
     t,
   } = useWms();
 
   const [activeSection, setActiveSection] = useState<
-    'ALL' | 'MASTER' | 'ACCESS' | 'INTERFACE' | 'MB51'
+    'ALL' | 'MASTER' | 'ACCESS' | 'INTERFACE' | 'MB51' | 'AI_REPORTS'
   >('ALL');
+  const openAiReportsCount = useMemo(
+    () => aiSupportReports.filter((r) => r.status === 'OPEN').length,
+    [aiSupportReports]
+  );
 
   const [itemCode, setItemCode] = useState('');
   const [itemName, setItemName] = useState('');
@@ -274,7 +281,7 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
   const [mb51Msg, setMb51Msg] = useState<{ ok: boolean; text: string } | null>(null);
   const mb51FileRef = useRef<HTMLInputElement | null>(null);
 
-  const isAdmin = currentUser?.role === 'ADMIN';
+  const isAdmin = canAccessMasterSetting(currentUser);
   const mb51Signature = useMemo(() => buildMb51UploadSignature(mb51Rows), [mb51Rows]);
   const mb51IsDupSig = Boolean(
     mb51Signature && mb51AppliedSignatures.includes(mb51Signature)
@@ -326,7 +333,7 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
     [mb51Report.materialRows, mb51SelectedKeys, mb51SkipMatched]
   );
 
-  if (currentUser?.role !== 'ADMIN') {
+  if (!canAccessMasterSetting(currentUser)) {
     return (
       <section
         role="alert"
@@ -917,22 +924,33 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
             { id: 'ACCESS', label: t.setting.secTabAccess },
             { id: 'INTERFACE', label: t.setting.secTabInterface },
             { id: 'MB51', label: t.setting.secTabMb51 },
+            { id: 'AI_REPORTS', label: t.setting.secTabAiReports, badge: openAiReportsCount },
           ] as const
         ).map((sec) => (
           <button
             key={sec.id}
             type="button"
             onClick={() => setActiveSection(sec.id)}
-            className={`px-3 py-1.5 rounded-sm font-label text-label-md whitespace-nowrap transition-colors duration-state-change ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-sm font-label text-label-md whitespace-nowrap transition-colors duration-state-change ${
               activeSection === sec.id
                 ? 'bg-light-primary text-light-on-primary'
                 : 'text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-lowest'
             }`}
           >
-            {sec.label}
+            <span>{sec.label}</span>
+            {'badge' in sec && sec.badge > 0 && (
+              <span className="inline-flex items-center justify-center min-w-[18px] h-4 px-1 rounded-sm bg-warning-container text-on-warning-container font-mono text-[10px] tabular-nums">
+                {sec.badge}
+              </span>
+            )}
           </button>
         ))}
       </nav>
+
+      {/* AI Support Escalation Reports Inbox (Global Admin dwi only) */}
+      {(activeSection === 'ALL' || activeSection === 'AI_REPORTS') && (
+        <AiSupportReportsPanel />
+      )}
 
       {/* Role View Access Rules Card */}
       {(activeSection === 'ALL' || activeSection === 'ACCESS') && (
@@ -1932,7 +1950,9 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
                           <span
                             className={`inline-flex items-center px-2 py-0.5 rounded-DEFAULT font-label text-label-sm ${
                               u.role === 'ADMIN'
-                                ? 'bg-light-primary text-light-on-primary'
+                                ? scope === 'ALL'
+                                  ? 'bg-light-primary text-light-on-primary'
+                                  : 'bg-light-secondary/15 border border-light-secondary/40 text-light-secondary'
                                 : u.role === 'MANAGER'
                                 ? 'bg-warning-container text-on-warning-container'
                                 : u.role === 'VIEWER'
@@ -1940,7 +1960,11 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
                                 : 'bg-light-surface-container-high text-light-on-surface'
                             }`}
                           >
-                            {u.role === 'VIEWER' ? t.common.viewer : u.role}
+                            {u.role === 'VIEWER'
+                              ? t.common.viewer
+                              : u.role === 'ADMIN' && scope !== 'ALL'
+                              ? 'OFFICER ADMIN'
+                              : u.role}
                           </span>
                         </td>
                         <td className="px-3 py-2 whitespace-nowrap">

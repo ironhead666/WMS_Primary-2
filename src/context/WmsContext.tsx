@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
+  canAccessMasterSetting,
   canUserAccessWorkspace,
   INITIAL_ALERT_SETTINGS,
   INITIAL_AUDIT_LOGS,
@@ -18,12 +19,16 @@ import {
   INITIAL_USERS,
   INITIAL_WASTE_BOM,
   INITIAL_WASTE_RECORDS,
+  LEGACY_DEMO_USERNAMES,
   resolveUserWorkspaceScope,
 } from '../data/initialData';
 import { sha256HexSync } from '../utils/crypto';
 import { Language, TRANSLATIONS, Translations } from '../i18n/translations';
 import {
+  AiSupportReport,
+  AiSupportReportReason,
   AlertSettings,
+  AppMode,
   AuditLogEntry,
   BomUploadMeta,
   BulkDustStockInRow,
@@ -130,6 +135,7 @@ interface WmsState {
   revisionRequests: RevisionRequest[];
   mb51SyncHistory: Mb51SyncSnapshot[];
   mb51AppliedSignatures: string[];
+  aiSupportReports: AiSupportReport[];
 }
 
 interface SubmitRevisionInput {
@@ -238,12 +244,20 @@ export function getBlockedKgAtLocation(
 }
 
 interface WmsContextValue extends WmsState {
+  appMode: AppMode;
+  setAppMode: (mode: AppMode) => void;
+  resetDemoData: () => ActionResult;
   language: Language;
   setLanguage: (lang: Language) => void;
   theme: GuiTheme;
   setTheme: (theme: GuiTheme) => void;
   t: Translations;
-  login: (username: string, password: string, workspace?: ProcessStage) => ActionResult;
+  login: (
+    username: string,
+    password: string,
+    workspace?: ProcessStage,
+    mode?: AppMode
+  ) => ActionResult;
   setWorkspace: (workspace: ProcessStage) => void;
   logout: () => void;
   recordTransaction: (input: RecordTransactionInput) => ActionResult;
@@ -389,6 +403,16 @@ interface WmsContextValue extends WmsState {
     entries: Mb51BeginningBalanceEntry[],
     options: Mb51BeginningBalanceApplyOptions
   ) => ActionResult;
+  aiSupportReports: AiSupportReport[];
+  submitAiSupportReport: (payload: {
+    question: string;
+    aiAnswer?: string;
+    reason: AiSupportReportReason;
+    userNote?: string;
+    activePage: PageId;
+  }) => ActionResult & { reportCode?: string };
+  resolveAiSupportReport: (reportId: number, adminReply: string) => ActionResult;
+  reopenAiSupportReport: (reportId: number) => ActionResult;
 }
 
 function normalizeRolePermissions(
@@ -423,10 +447,24 @@ function normalizeRolePermissions(
 
 function mergeSeedUsers(stored?: User[]): User[] {
   if (!Array.isArray(stored) || stored.length === 0) return INITIAL_USERS;
-  const normalizedStored = stored.map((u) => ({
-    ...u,
-    workspaceScope: resolveUserWorkspaceScope(u),
-  }));
+  const seedByName = new Map(INITIAL_USERS.map((u) => [u.username.toLowerCase(), u]));
+  const normalizedStored = stored
+    .filter((u) => !LEGACY_DEMO_USERNAMES.has(u.username.toLowerCase()))
+    .map((u) => {
+      const seed = seedByName.get(u.username.toLowerCase());
+      const digest =
+        u.credentialDigest && u.credentialDigest.length > 0
+          ? u.credentialDigest
+          : u.password && u.password.length > 0
+          ? sha256HexSync(u.password)
+          : seed?.credentialDigest;
+      return {
+        ...u,
+        password: '',
+        credentialDigest: digest,
+        workspaceScope: resolveUserWorkspaceScope(u),
+      };
+    });
   const existingNames = new Set(normalizedStored.map((u) => u.username.toLowerCase()));
   const missing = INITIAL_USERS.filter((u) => !existingNames.has(u.username.toLowerCase()));
   return [...normalizedStored, ...missing];
@@ -536,10 +574,26 @@ function mapPageToPermissionKey(page: PageId): ViewPermissionKey {
   return page;
 }
 
-const STORAGE_KEY = 'wms_primary_state_v2';
+const DEMO_STORAGE_KEY = 'wms_primary_state_v2';
+const LIVE_STORAGE_KEY = 'wms_primary_state_live_v1';
+const APP_MODE_STORAGE_KEY = 'wms_primary_app_mode_v1';
 const LEGACY_STORAGE_KEY = 'wms_primary_state_v1';
 const LANG_STORAGE_KEY = 'wms_primary_lang_v1';
 const THEME_STORAGE_KEY = 'wms_primary_theme_v1';
+
+function getStorageKeyForMode(mode: AppMode): string {
+  return mode === 'LIVE' ? LIVE_STORAGE_KEY : DEMO_STORAGE_KEY;
+}
+
+function loadInitialAppMode(): AppMode {
+  try {
+    const saved = localStorage.getItem(APP_MODE_STORAGE_KEY);
+    if (saved === 'LIVE' || saved === 'DEMO') return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'DEMO';
+}
 
 function loadInitialLanguage(): Language {
   try {
@@ -615,9 +669,11 @@ function mergeInitialReferences(stored?: Partial<ReferenceMaps>): ReferenceMaps 
   };
 }
 
-function mergeSeedItems(stored: StockItem[]): StockItem[] {
+function mergeSeedItems(stored: StockItem[], mode: AppMode = 'DEMO'): StockItem[] {
   const existingCodes = new Set(stored.map((i) => i.code));
-  const missing = INITIAL_ITEMS.filter((i) => !existingCodes.has(i.code));
+  const missing = INITIAL_ITEMS.filter((i) => !existingCodes.has(i.code)).map((i) =>
+    mode === 'LIVE' ? { ...i, stock: 0 } : i
+  );
   return [...stored, ...missing];
 }
 
@@ -658,117 +714,7 @@ function dedupeNumericIdList<T extends { id: number }>(rows: T[], floor = 100): 
   });
 }
 
-function loadInitialState(): WmsState {
-  try {
-    localStorage.removeItem(LEGACY_STORAGE_KEY);
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<WmsState>;
-      if (parsed && Array.isArray(parsed.items) && Array.isArray(parsed.transactions)) {
-        const resolvedWasteBoms = Array.isArray(parsed.wasteBoms)
-          ? parsed.wasteBoms
-          : INITIAL_WASTE_BOM;
-        const resolvedHierarchy = Array.isArray(parsed.bomHierarchy)
-          ? parsed.bomHierarchy
-          : INITIAL_BOM_HIERARCHY;
-        const resolvedSecondaryBoms = mergeSecondaryBoms(parsed.secondaryBoms);
-        const resolvedSecondaryGr = Array.isArray(parsed.secondaryGrRecords)
-          ? parsed.secondaryGrRecords
-          : INITIAL_SECONDARY_GR_RECORDS;
-        const resolvedNtmLots = Array.isArray(parsed.ntmLotMappings)
-          ? parsed.ntmLotMappings
-          : INITIAL_NTM_LOT_MAPPINGS;
-        const resolvedNtmRules = mergeNtmConversionRules(parsed.ntmConversionRules);
-        const resolvedNtmWaste = Array.isArray(parsed.ntmWasteRecords)
-          ? parsed.ntmWasteRecords
-          : INITIAL_NTM_WASTE_RECORDS;
-        const resolvedNtmBomRatios = mergeNtmBomRatios(parsed.ntmBomRatios);
-        const resolvedNtmProdGr = Array.isArray(parsed.ntmProdGrRecords)
-          ? parsed.ntmProdGrRecords
-          : INITIAL_NTM_PROD_GR_RECORDS;
-        const resolvedNtmProdGi = Array.isArray(parsed.ntmProdGiRecords)
-          ? parsed.ntmProdGiRecords
-          : INITIAL_NTM_PROD_GI_RECORDS;
-
-        const normalizedCurrentUser = parsed.currentUser
-          ? {
-              ...parsed.currentUser,
-              workspaceScope: resolveUserWorkspaceScope(parsed.currentUser),
-            }
-          : null;
-        const requestedWorkspace: ProcessStage =
-          parsed.activeWorkspace === 'SECONDARY' ? 'SECONDARY' : 'PRIMARY';
-        const safeWorkspace: ProcessStage =
-          normalizedCurrentUser && !canUserAccessWorkspace(normalizedCurrentUser, requestedWorkspace)
-            ? resolveUserWorkspaceScope(normalizedCurrentUser) === 'SECONDARY'
-              ? 'SECONDARY'
-              : 'PRIMARY'
-            : requestedWorkspace;
-
-        return {
-          currentUser: normalizedCurrentUser,
-          activeWorkspace: safeWorkspace,
-          users: mergeSeedUsers(parsed.users),
-          items: mergeSeedItems(parsed.items),
-          grades: mergeSeedGrades(parsed.grades ?? INITIAL_GRADES),
-          references: mergeInitialReferences(parsed.references),
-          transactions: dedupeNumericIdList(mergeInitialDocMetadata(parsed.transactions), 650),
-          auditLogs: dedupeNumericIdList(
-            Array.isArray(parsed.auditLogs) ? parsed.auditLogs : INITIAL_AUDIT_LOGS,
-            100
-          ),
-          alertSettings: parsed.alertSettings ?? INITIAL_ALERT_SETTINGS,
-          interfaceSettings: {
-            sap: {
-              ...INITIAL_INTERFACE_SETTINGS.sap,
-              ...(parsed.interfaceSettings?.sap ?? {}),
-            },
-            mes: {
-              ...INITIAL_INTERFACE_SETTINGS.mes,
-              ...(parsed.interfaceSettings?.mes ?? {}),
-            },
-            wms: {
-              ...INITIAL_INTERFACE_SETTINGS.wms,
-              ...(parsed.interfaceSettings?.wms ?? {}),
-            },
-          },
-          rolePermissions: normalizeRolePermissions(parsed.rolePermissions),
-          wasteRecords: Array.isArray(parsed.wasteRecords)
-            ? parsed.wasteRecords
-            : INITIAL_WASTE_RECORDS,
-          wasteBoms: resolvedWasteBoms,
-          bomHierarchy: resolvedHierarchy,
-          secondaryBoms: resolvedSecondaryBoms,
-          secondaryGrRecords: resolvedSecondaryGr,
-          finishProductCatalog: mergeFinishProductCatalog(parsed.finishProductCatalog),
-          bomUploadMeta:
-            parsed.bomUploadMeta && typeof parsed.bomUploadMeta === 'object'
-              ? { ...INITIAL_BOM_UPLOAD_META, ...parsed.bomUploadMeta }
-              : INITIAL_BOM_UPLOAD_META,
-          ntmLotMappings: resolvedNtmLots,
-          ntmConversionRules: resolvedNtmRules,
-          ntmWasteRecords: resolvedNtmWaste,
-          ntmBomRatios: resolvedNtmBomRatios,
-          ntmProdGrRecords: resolvedNtmProdGr,
-          ntmProdGiRecords: resolvedNtmProdGi,
-          revisionRequests: dedupeNumericIdList(
-            Array.isArray(parsed.revisionRequests)
-              ? parsed.revisionRequests
-              : INITIAL_REVISION_REQUESTS,
-            0
-          ),
-          mb51SyncHistory: Array.isArray(parsed.mb51SyncHistory)
-            ? parsed.mb51SyncHistory
-            : [],
-          mb51AppliedSignatures: Array.isArray(parsed.mb51AppliedSignatures)
-            ? parsed.mb51AppliedSignatures
-            : [],
-        };
-      }
-    }
-  } catch {
-    // Fallback to initial 1-cycle BOM seed
-  }
+function buildFreshDemoState(): WmsState {
   return {
     currentUser: null,
     activeWorkspace: 'PRIMARY',
@@ -797,7 +743,187 @@ function loadInitialState(): WmsState {
     revisionRequests: INITIAL_REVISION_REQUESTS,
     mb51SyncHistory: [],
     mb51AppliedSignatures: [],
+    aiSupportReports: [],
   };
+}
+
+function buildCleanLiveState(): WmsState {
+  return {
+    currentUser: null,
+    activeWorkspace: 'PRIMARY',
+    users: INITIAL_USERS,
+    items: INITIAL_ITEMS.map((i) => ({ ...i, stock: 0 })),
+    grades: INITIAL_GRADES,
+    references: INITIAL_REFERENCES,
+    transactions: [],
+    auditLogs: [],
+    alertSettings: INITIAL_ALERT_SETTINGS,
+    interfaceSettings: INITIAL_INTERFACE_SETTINGS,
+    rolePermissions: normalizeRolePermissions(),
+    wasteRecords: [],
+    wasteBoms: INITIAL_WASTE_BOM,
+    bomHierarchy: INITIAL_BOM_HIERARCHY,
+    secondaryBoms: INITIAL_SECONDARY_BOMS,
+    secondaryGrRecords: [],
+    finishProductCatalog: INITIAL_FINISH_PRODUCT_CATALOG,
+    bomUploadMeta: INITIAL_BOM_UPLOAD_META,
+    ntmLotMappings: [],
+    ntmConversionRules: INITIAL_NTM_CONVERSION_RULES,
+    ntmWasteRecords: [],
+    ntmBomRatios: INITIAL_NTM_BOM_RATIOS,
+    ntmProdGrRecords: [],
+    ntmProdGiRecords: [],
+    revisionRequests: [],
+    mb51SyncHistory: [],
+    mb51AppliedSignatures: [],
+    aiSupportReports: [],
+  };
+}
+
+function loadInitialState(mode: AppMode): WmsState {
+  const isLive = mode === 'LIVE';
+  try {
+    if (!isLive) {
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
+    }
+    const raw = localStorage.getItem(getStorageKeyForMode(mode));
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<WmsState>;
+      if (parsed && Array.isArray(parsed.items) && Array.isArray(parsed.transactions)) {
+        const resolvedWasteBoms = Array.isArray(parsed.wasteBoms)
+          ? parsed.wasteBoms
+          : INITIAL_WASTE_BOM;
+        const resolvedHierarchy = Array.isArray(parsed.bomHierarchy)
+          ? parsed.bomHierarchy
+          : INITIAL_BOM_HIERARCHY;
+        const resolvedSecondaryBoms = mergeSecondaryBoms(parsed.secondaryBoms);
+        const resolvedSecondaryGr = Array.isArray(parsed.secondaryGrRecords)
+          ? parsed.secondaryGrRecords
+          : isLive
+          ? []
+          : INITIAL_SECONDARY_GR_RECORDS;
+        const resolvedNtmLots = Array.isArray(parsed.ntmLotMappings)
+          ? parsed.ntmLotMappings
+          : isLive
+          ? []
+          : INITIAL_NTM_LOT_MAPPINGS;
+        const resolvedNtmRules = mergeNtmConversionRules(parsed.ntmConversionRules);
+        const resolvedNtmWaste = Array.isArray(parsed.ntmWasteRecords)
+          ? parsed.ntmWasteRecords
+          : isLive
+          ? []
+          : INITIAL_NTM_WASTE_RECORDS;
+        const resolvedNtmBomRatios = mergeNtmBomRatios(parsed.ntmBomRatios);
+        const resolvedNtmProdGr = Array.isArray(parsed.ntmProdGrRecords)
+          ? parsed.ntmProdGrRecords
+          : isLive
+          ? []
+          : INITIAL_NTM_PROD_GR_RECORDS;
+        const resolvedNtmProdGi = Array.isArray(parsed.ntmProdGiRecords)
+          ? parsed.ntmProdGiRecords
+          : isLive
+          ? []
+          : INITIAL_NTM_PROD_GI_RECORDS;
+
+        const rawCurrentUser =
+          parsed.currentUser && parsed.currentUser.username.toLowerCase() === 'andhikam'
+            ? { ...parsed.currentUser, username: 'andhika' }
+            : parsed.currentUser;
+        const normalizedCurrentUser =
+          rawCurrentUser &&
+          !LEGACY_DEMO_USERNAMES.has(rawCurrentUser.username.toLowerCase())
+            ? {
+                ...rawCurrentUser,
+                password: '',
+                workspaceScope: resolveUserWorkspaceScope(rawCurrentUser),
+              }
+            : null;
+        const requestedWorkspace: ProcessStage =
+          parsed.activeWorkspace === 'SECONDARY' ? 'SECONDARY' : 'PRIMARY';
+        const safeWorkspace: ProcessStage =
+          normalizedCurrentUser && !canUserAccessWorkspace(normalizedCurrentUser, requestedWorkspace)
+            ? resolveUserWorkspaceScope(normalizedCurrentUser) === 'SECONDARY'
+              ? 'SECONDARY'
+              : 'PRIMARY'
+            : requestedWorkspace;
+
+        return {
+          currentUser: normalizedCurrentUser,
+          activeWorkspace: safeWorkspace,
+          users: mergeSeedUsers(parsed.users),
+          items: mergeSeedItems(parsed.items, mode),
+          grades: mergeSeedGrades(parsed.grades ?? INITIAL_GRADES),
+          references: mergeInitialReferences(parsed.references),
+          transactions: dedupeNumericIdList(
+            isLive ? parsed.transactions : mergeInitialDocMetadata(parsed.transactions),
+            650
+          ),
+          auditLogs: dedupeNumericIdList(
+            Array.isArray(parsed.auditLogs)
+              ? parsed.auditLogs
+              : isLive
+              ? []
+              : INITIAL_AUDIT_LOGS,
+            100
+          ),
+          alertSettings: parsed.alertSettings ?? INITIAL_ALERT_SETTINGS,
+          interfaceSettings: {
+            sap: {
+              ...INITIAL_INTERFACE_SETTINGS.sap,
+              ...(parsed.interfaceSettings?.sap ?? {}),
+            },
+            mes: {
+              ...INITIAL_INTERFACE_SETTINGS.mes,
+              ...(parsed.interfaceSettings?.mes ?? {}),
+            },
+            wms: {
+              ...INITIAL_INTERFACE_SETTINGS.wms,
+              ...(parsed.interfaceSettings?.wms ?? {}),
+            },
+          },
+          rolePermissions: normalizeRolePermissions(parsed.rolePermissions),
+          wasteRecords: Array.isArray(parsed.wasteRecords)
+            ? parsed.wasteRecords
+            : isLive
+            ? []
+            : INITIAL_WASTE_RECORDS,
+          wasteBoms: resolvedWasteBoms,
+          bomHierarchy: resolvedHierarchy,
+          secondaryBoms: resolvedSecondaryBoms,
+          secondaryGrRecords: resolvedSecondaryGr,
+          finishProductCatalog: mergeFinishProductCatalog(parsed.finishProductCatalog),
+          bomUploadMeta:
+            parsed.bomUploadMeta && typeof parsed.bomUploadMeta === 'object'
+              ? { ...INITIAL_BOM_UPLOAD_META, ...parsed.bomUploadMeta }
+              : INITIAL_BOM_UPLOAD_META,
+          ntmLotMappings: resolvedNtmLots,
+          ntmConversionRules: resolvedNtmRules,
+          ntmWasteRecords: resolvedNtmWaste,
+          ntmBomRatios: resolvedNtmBomRatios,
+          ntmProdGrRecords: resolvedNtmProdGr,
+          ntmProdGiRecords: resolvedNtmProdGi,
+          revisionRequests: dedupeNumericIdList(
+            Array.isArray(parsed.revisionRequests)
+              ? parsed.revisionRequests
+              : INITIAL_REVISION_REQUESTS,
+            0
+          ),
+          mb51SyncHistory: Array.isArray(parsed.mb51SyncHistory)
+            ? parsed.mb51SyncHistory
+            : [],
+          mb51AppliedSignatures: Array.isArray(parsed.mb51AppliedSignatures)
+            ? parsed.mb51AppliedSignatures
+            : [],
+          aiSupportReports: Array.isArray(parsed.aiSupportReports)
+            ? dedupeNumericIdList(parsed.aiSupportReports, 0)
+            : [],
+        };
+      }
+    }
+  } catch {
+    // Fallback to clean mode seed
+  }
+  return isLive ? buildCleanLiveState() : buildFreshDemoState();
 }
 
 const wmsContextHolder = globalThis as typeof globalThis & {
@@ -810,7 +936,8 @@ const WmsContext =
     createContext<WmsContextValue | null>(null));
 
 export function WmsProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<WmsState>(loadInitialState);
+  const [appMode, setAppModeState] = useState<AppMode>(loadInitialAppMode);
+  const [state, setState] = useState<WmsState>(() => loadInitialState(loadInitialAppMode()));
   const [language, setLanguage] = useState<Language>(loadInitialLanguage);
   const [theme, setTheme] = useState<GuiTheme>(loadInitialTheme);
 
@@ -821,11 +948,19 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(getStorageKeyForMode(appMode), JSON.stringify(state));
     } catch {
       // Ignore storage quota errors
     }
-  }, [state]);
+  }, [state, appMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(APP_MODE_STORAGE_KEY, appMode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [appMode]);
 
   useEffect(() => {
     try {
@@ -849,17 +984,61 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     );
   }, [theme]);
 
+  const setAppMode = (nextMode: AppMode) => {
+    if (nextMode === appMode) return;
+    try {
+      localStorage.setItem(getStorageKeyForMode(appMode), JSON.stringify(latestStateRef.current));
+      localStorage.setItem(APP_MODE_STORAGE_KEY, nextMode);
+    } catch {
+      // Ignore storage errors
+    }
+    setAppModeState(nextMode);
+    setState(loadInitialState(nextMode));
+  };
+
+  const resetDemoData = (): ActionResult => {
+    if (appMode !== 'DEMO') {
+      return {
+        ok: false,
+        message: t.common.resetDemoOnlyError,
+      };
+    }
+    if (!canAccessMasterSetting(latestStateRef.current.currentUser)) {
+      return { ok: false, message: t.messages.settingAdminOnly };
+    }
+    const fresh = buildFreshDemoState();
+    const keepUser = latestStateRef.current.currentUser;
+    const keepWs = latestStateRef.current.activeWorkspace;
+    try {
+      localStorage.setItem(
+        DEMO_STORAGE_KEY,
+        JSON.stringify({ ...fresh, currentUser: keepUser, activeWorkspace: keepWs })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+    setState({ ...fresh, currentUser: keepUser, activeWorkspace: keepWs });
+    return {
+      ok: true,
+      message: t.common.resetDemoSuccess,
+    };
+  };
+
   const login = (
     username: string,
     password: string,
-    workspace: ProcessStage = 'PRIMARY'
+    workspace: ProcessStage = 'PRIMARY',
+    mode?: AppMode
   ): ActionResult => {
     const cleanUser = username.trim();
     if (!cleanUser || !password) {
       return { ok: false, message: t.login.errRequired };
     }
+    const targetMode: AppMode = mode === 'LIVE' || mode === 'DEMO' ? mode : appMode;
+    const modeState =
+      targetMode === appMode ? latestStateRef.current : loadInitialState(targetMode);
     const inputDigest = sha256HexSync(password);
-    const found = state.users.find(
+    const found = modeState.users.find(
       (u) =>
         u.username.toLowerCase() === cleanUser.toLowerCase() &&
         ((u.credentialDigest && u.credentialDigest === inputDigest) ||
@@ -876,24 +1055,33 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         message: t.login.errWorkspaceDenied(found.username, userScope, targetWorkspace),
       };
     }
-    const normalizedFound: User = { ...found, workspaceScope: userScope };
+    const normalizedFound: User = { ...found, password: '', workspaceScope: userScope };
     const timestamp = formatNowTimestamp();
-    setState((prev) => ({
-      ...prev,
+    if (targetMode !== appMode) {
+      try {
+        localStorage.setItem(getStorageKeyForMode(appMode), JSON.stringify(latestStateRef.current));
+        localStorage.setItem(APP_MODE_STORAGE_KEY, targetMode);
+      } catch {
+        // Ignore storage errors
+      }
+      setAppModeState(targetMode);
+    }
+    setState({
+      ...modeState,
       currentUser: normalizedFound,
       activeWorkspace: targetWorkspace,
       auditLogs: [
         {
-          id: nextUniqueId(prev.auditLogs, 100),
+          id: nextUniqueId(modeState.auditLogs, 100),
           time: timestamp,
           user: found.username,
           action: 'USER_LOGIN',
-          target: `users (${found.role} · ${userScope}) → ${targetWorkspace}`,
-          detail: `User ${found.username} (${userScope}) login WMS (${targetWorkspace})`,
+          target: `users (${found.role} · ${userScope}) → ${targetMode}/${targetWorkspace}`,
+          detail: `User ${found.username} (${userScope}) login WMS [${targetMode}] (${targetWorkspace})`,
         },
-        ...prev.auditLogs,
+        ...modeState.auditLogs,
       ],
-    }));
+    });
     return { ok: true, message: t.login.successLogin(found.username) };
   };
 
@@ -3413,7 +3601,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   };
 
   const upsertItem = (code: string, name: string, category: string): ActionResult => {
-    if (state.currentUser?.role !== 'ADMIN') {
+    if (!canAccessMasterSetting(state.currentUser)) {
       return { ok: false, message: t.messages.settingAdminOnly };
     }
     const cleanCode = code.trim();
@@ -3470,7 +3658,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     targetItemCode: string,
     gradeType: string
   ): ActionResult => {
-    if (state.currentUser?.role !== 'ADMIN') {
+    if (!canAccessMasterSetting(state.currentUser)) {
       return { ok: false, message: t.messages.settingAdminOnly };
     }
     const cleanCode = code.trim().toUpperCase();
@@ -3525,7 +3713,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     code: string,
     label: string
   ): ActionResult => {
-    if (state.currentUser?.role !== 'ADMIN') {
+    if (!canAccessMasterSetting(state.currentUser)) {
       return { ok: false, message: t.messages.settingAdminOnly };
     }
     const cleanCode = code.trim();
@@ -3566,7 +3754,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   };
 
   const bulkUpsertItems = (rows: BulkItemRow[]): ActionResult => {
-    if (state.currentUser?.role !== 'ADMIN') {
+    if (!canAccessMasterSetting(state.currentUser)) {
       return { ok: false, message: t.messages.settingAdminOnly };
     }
     const sanitized = rows
@@ -3659,7 +3847,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   };
 
   const bulkUpsertGrades = (rows: BulkGradeRow[]): ActionResult => {
-    if (state.currentUser?.role !== 'ADMIN') {
+    if (!canAccessMasterSetting(state.currentUser)) {
       return { ok: false, message: t.messages.settingAdminOnly };
     }
     const sanitized = rows
@@ -3745,7 +3933,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   };
 
   const bulkUpsertReferences = (rows: BulkReferenceRow[]): ActionResult => {
-    if (state.currentUser?.role !== 'ADMIN') {
+    if (!canAccessMasterSetting(state.currentUser)) {
       return { ok: false, message: t.messages.settingAdminOnly };
     }
     const validTypes = new Set<ReferenceType>(['origin', 'supplier', 'type', 'crop_year']);
@@ -3806,7 +3994,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     role: UserRole,
     workspaceScope: UserWorkspaceScope = 'PRIMARY'
   ): ActionResult => {
-    if (state.currentUser?.role !== 'ADMIN') {
+    if (!canAccessMasterSetting(state.currentUser)) {
       return { ok: false, message: t.messages.settingAdminOnly };
     }
     const cleanUser = username.trim();
@@ -3837,7 +4025,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
             u.username.toLowerCase() === cleanUser.toLowerCase()
               ? {
                   username: cleanUser,
-                  password: password.length >= 4 ? password : u.password,
+                  password: '',
                   credentialDigest: nextDigest,
                   role,
                   workspaceScope: safeScope,
@@ -3848,7 +4036,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
             ...prev.users,
             {
               username: cleanUser,
-              password,
+              password: '',
               credentialDigest: nextDigest,
               role,
               workspaceScope: safeScope,
@@ -3877,7 +4065,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     rules: AlertSettings,
     thresholds: Record<string, number>
   ): ActionResult => {
-    if (state.currentUser?.role !== 'ADMIN') {
+    if (!canAccessMasterSetting(state.currentUser)) {
       return { ok: false, message: t.messages.settingAdminOnly };
     }
     const actor = state.currentUser?.username ?? 'admin';
@@ -3914,7 +4102,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   };
 
   const saveInterfaceSettings = (next: SystemInterfaceSettings): ActionResult => {
-    if (state.currentUser?.role !== 'ADMIN') {
+    if (!canAccessMasterSetting(state.currentUser)) {
       return { ok: false, message: t.messages.settingAdminOnly };
     }
     const validateEndpoint = (url: string) => {
@@ -3966,7 +4154,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   };
 
   const resetInterfaceSettings = (): ActionResult => {
-    if (state.currentUser?.role !== 'ADMIN') {
+    if (!canAccessMasterSetting(state.currentUser)) {
       return { ok: false, message: t.messages.settingAdminOnly };
     }
     const actor = state.currentUser?.username ?? 'admin';
@@ -4009,7 +4197,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   };
 
   const importWorkspaceBackup = (jsonText: string): ActionResult => {
-    if (state.currentUser?.role !== 'ADMIN') {
+    if (!canAccessMasterSetting(state.currentUser)) {
       return { ok: false, message: t.messages.settingAdminOnly };
     }
     try {
@@ -4085,6 +4273,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         mb51AppliedSignatures: Array.isArray(payload.mb51AppliedSignatures)
           ? payload.mb51AppliedSignatures
           : prev.mb51AppliedSignatures,
+        aiSupportReports: Array.isArray(payload.aiSupportReports)
+          ? dedupeNumericIdList(payload.aiSupportReports, 0)
+          : prev.aiSupportReports,
       }));
 
       return {
@@ -4104,13 +4295,16 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     if (!targetRole) return false;
     const key = mapPageToPermissionKey(page);
     if (key === 'setting') {
+      if (!role && state.currentUser) {
+        return canAccessMasterSetting(state.currentUser);
+      }
       return targetRole === 'ADMIN';
     }
     return Boolean(state.rolePermissions[targetRole]?.[key]);
   };
 
   const saveRolePermissions = (permissions: RoleViewPermissions): ActionResult => {
-    if (state.currentUser?.role !== 'ADMIN') {
+    if (!state.currentUser || !canAccessMasterSetting(state.currentUser)) {
       return { ok: false, message: t.messages.settingAdminOnly };
     }
     const normalized = normalizeRolePermissions(permissions);
@@ -5336,7 +5530,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     slocMappingSummary: string
   ): ActionResult => {
     const user = state.currentUser;
-    if (!user || user.role !== 'ADMIN') {
+    if (!user || !canAccessMasterSetting(user)) {
       return { ok: false, message: t.messages.mb51AdminOnly };
     }
     const timestamp = formatNowTimestamp();
@@ -5392,7 +5586,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     options: Mb51BeginningBalanceApplyOptions
   ): ActionResult => {
     const user = state.currentUser;
-    if (!user || user.role !== 'ADMIN') {
+    if (!user || !canAccessMasterSetting(user)) {
       return { ok: false, message: t.messages.mb51AdminOnly };
     }
     if (
@@ -5628,10 +5822,154 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     };
   };
 
+  const submitAiSupportReport = (payload: {
+    question: string;
+    aiAnswer?: string;
+    reason: AiSupportReportReason;
+    userNote?: string;
+    activePage: PageId;
+  }): ActionResult & { reportCode?: string } => {
+    const user = state.currentUser;
+    if (!user) {
+      return { ok: false, message: t.messages.sessionExpired };
+    }
+    const question = payload.question.trim().slice(0, 2000);
+    if (!question) {
+      return { ok: false, message: t.assistant.reportQuestionRequired };
+    }
+    const aiAnswer = payload.aiAnswer ? payload.aiAnswer.trim().slice(0, 4000) : undefined;
+    const userNote = payload.userNote ? payload.userNote.trim().slice(0, 1000) : undefined;
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const dateStamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+    const timeStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+
+    const nextId =
+      state.aiSupportReports.reduce((max, r) => (r.id > max ? r.id : max), 0) + 1;
+    const seqToday =
+      state.aiSupportReports.filter((r) => r.code.startsWith(`ASK-${dateStamp}-`)).length + 1;
+    const code = `ASK-${dateStamp}-${String(seqToday).padStart(3, '0')}`;
+
+    const newReport: AiSupportReport = {
+      id: nextId,
+      code,
+      createdAt: timeStr,
+      appMode,
+      workspace: state.activeWorkspace,
+      activePage: payload.activePage,
+      reportedBy: user.username,
+      reportedRole: user.role,
+      question,
+      ...(aiAnswer ? { aiAnswer } : {}),
+      reason: payload.reason,
+      ...(userNote ? { userNote } : {}),
+      status: 'OPEN',
+      assignedTo: 'dwi',
+    };
+
+    const logId = state.auditLogs.reduce((max, l) => (l.id > max ? l.id : max), 0) + 1;
+    const newLog: AuditLogEntry = {
+      id: logId,
+      time: timeStr,
+      user: user.username,
+      action: 'AI_REPORT_SUBMIT',
+      target: code,
+      detail: `Laporan pertanyaan AI ke dwi (${payload.reason}): ${question.slice(0, 120)}`,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      aiSupportReports: [newReport, ...prev.aiSupportReports],
+      auditLogs: [newLog, ...prev.auditLogs],
+    }));
+
+    return {
+      ok: true,
+      reportCode: code,
+      message: t.assistant.reportSentSuccess(code),
+    };
+  };
+
+  const resolveAiSupportReport = (reportId: number, adminReply: string): ActionResult => {
+    const user = state.currentUser;
+    if (!user || !canAccessMasterSetting(user)) {
+      return { ok: false, message: t.messages.settingAdminOnly };
+    }
+    const target = state.aiSupportReports.find((r) => r.id === reportId);
+    if (!target) {
+      return { ok: false, message: t.assistant.reportNotFound };
+    }
+    const trimmedReply = adminReply.trim().slice(0, 2000);
+    if (!trimmedReply) {
+      return { ok: false, message: t.assistant.adminReplyRequired };
+    }
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const timeStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+
+    const logId = state.auditLogs.reduce((max, l) => (l.id > max ? l.id : max), 0) + 1;
+    const newLog: AuditLogEntry = {
+      id: logId,
+      time: timeStr,
+      user: user.username,
+      action: 'AI_REPORT_RESOLVE',
+      target: target.code,
+      detail: `Dijawab oleh ${user.username}: ${trimmedReply.slice(0, 120)}`,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      aiSupportReports: prev.aiSupportReports.map((r) =>
+        r.id === reportId
+          ? {
+              ...r,
+              status: 'RESOLVED',
+              resolvedBy: user.username,
+              resolvedAt: timeStr,
+              adminReply: trimmedReply,
+            }
+          : r
+      ),
+      auditLogs: [newLog, ...prev.auditLogs],
+    }));
+
+    return {
+      ok: true,
+      message: t.assistant.adminResolveSuccess(target.code),
+    };
+  };
+
+  const reopenAiSupportReport = (reportId: number): ActionResult => {
+    const user = state.currentUser;
+    if (!user || !canAccessMasterSetting(user)) {
+      return { ok: false, message: t.messages.settingAdminOnly };
+    }
+    const target = state.aiSupportReports.find((r) => r.id === reportId);
+    if (!target) {
+      return { ok: false, message: t.assistant.reportNotFound };
+    }
+    setState((prev) => ({
+      ...prev,
+      aiSupportReports: prev.aiSupportReports.map((r) =>
+        r.id === reportId
+          ? {
+              ...r,
+              status: 'OPEN',
+            }
+          : r
+      ),
+    }));
+    return { ok: true, message: t.assistant.adminReopenSuccess(target.code) };
+  };
+
   return (
     <WmsContext.Provider
       value={{
         ...state,
+        appMode,
+        setAppMode,
+        resetDemoData,
         language,
         setLanguage,
         theme,
@@ -5703,6 +6041,10 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         mb51AppliedSignatures: state.mb51AppliedSignatures,
         recordMb51ValidationCheck,
         applyMb51BeginningBalance,
+        aiSupportReports: state.aiSupportReports,
+        submitAiSupportReport,
+        resolveAiSupportReport,
+        reopenAiSupportReport,
       }}
     >
       {children}

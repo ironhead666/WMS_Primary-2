@@ -3,6 +3,7 @@ import { ShieldAlert } from 'lucide-react';
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { WmsProvider, useWms } from './context/WmsContext';
+import { canAccessMasterSetting } from './data/initialData';
 import { DetailStokBarangPage } from './pages/DetailStokBarangPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { LaporanMutasiStokPage } from './pages/LaporanMutasiStokPage';
@@ -58,7 +59,7 @@ function WmsAppContent() {
 
   const isPageAllowedInWorkspace = (page: PageId) => {
     if (activeWorkspace !== 'SECONDARY') return true;
-    if (currentUser?.role === 'ADMIN' && (page === 'setting' || page === 'peringatan')) {
+    if (canAccessMasterSetting(currentUser) && (page === 'setting' || page === 'peringatan')) {
       return true;
     }
     return SECONDARY_ALLOWED_PAGES.includes(page);
@@ -139,7 +140,7 @@ function WmsAppContent() {
 
   const isMasterSettingBlocked =
     (activePage === 'setting' || activePage === 'peringatan') &&
-    currentUser.role !== 'ADMIN';
+    !canAccessMasterSetting(currentUser);
 
   return (
     <AppShell activePage={activePage} onNavigate={handleNavigate}>
@@ -209,10 +210,10 @@ function WmsAppContent() {
               initialTxId={revisionTxPreset?.txId ?? null}
             />
           )}
-          {activePage === 'setting' && currentUser.role === 'ADMIN' && (
+          {activePage === 'setting' && canAccessMasterSetting(currentUser) && (
             <MasterSettingPage onNavigate={handleNavigate} />
           )}
-          {activePage === 'peringatan' && currentUser.role === 'ADMIN' && (
+          {activePage === 'peringatan' && canAccessMasterSetting(currentUser) && (
             <PengaturanPeringatanStokPage onNavigate={handleNavigate} />
           )}
           {activePage === 'traceability' && <TraceabilityFifoPage />}

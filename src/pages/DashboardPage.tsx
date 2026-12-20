@@ -21,6 +21,7 @@ import {
 } from 'recharts';
 import { StockStatusBadge, TransactionTypeBadge } from '../components/StatusBadge';
 import { useWms } from '../context/WmsContext';
+import { canViewBom } from '../data/initialData';
 import { ChamberCode, PageId, SaldoViewMode, SlocFilterKey } from '../types/wms';
 import {
   C48_BOX_WEIGHT_KG,
@@ -82,6 +83,7 @@ export function DashboardPage({
   } = useWms();
 
   const isAdmin = currentUser?.role === 'ADMIN';
+  const showBom = canViewBom(currentUser);
   const isViewer = currentUser?.role === 'VIEWER';
 
   const availableMonths = useMemo(() => {
@@ -1066,7 +1068,10 @@ export function DashboardPage({
                                     </span>{' '}
                                     <span className="text-light-on-surface-variant">
                                       ({a.itemCode}
-                                      {a.bomSharePct !== undefined ? ` · ${a.bomSharePct}%` : ''}) ·{' '}
+                                      {showBom && a.bomSharePct !== undefined
+                                        ? ` · ${a.bomSharePct}%`
+                                        : ''}
+                                      ) ·{' '}
                                       {a.lotId} · CY {a.cropYear} ·{' '}
                                       {a.ajuNumbers[0] || a.poNumbers[0] || '-'}
                                     </span>

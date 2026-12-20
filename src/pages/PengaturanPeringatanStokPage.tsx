@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { StockStatusBadge } from '../components/StatusBadge';
 import { useWms } from '../context/WmsContext';
+import { canAccessMasterSetting } from '../data/initialData';
 import { AlertSettings, PageId } from '../types/wms';
 import { computeStockStatus } from '../utils/barcode';
 
@@ -55,7 +56,7 @@ export function PengaturanPeringatanStokPage({
     });
   }, [items, thresholds, searchQuery, statusFilter]);
 
-  if (currentUser?.role !== 'ADMIN') {
+  if (!canAccessMasterSetting(currentUser)) {
     return (
       <section
         role="alert"

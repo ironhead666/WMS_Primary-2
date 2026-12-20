@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { useWms } from '../context/WmsContext';
+import { canViewBom } from '../data/initialData';
 import {
   explodeFilterSapBom,
   explodeFgSapBom,
@@ -90,6 +91,7 @@ export function SecondaryNtmTraceabilityPanel() {
   } = useWms();
 
   const isViewer = currentUser?.role === 'VIEWER';
+  const showBom = canViewBom(currentUser);
   const isSupervisorSecondary =
     currentUser?.role === 'MANAGER' || currentUser?.role === 'ADMIN';
   const sapEnabled = interfaceSettings.sap.enabled;
@@ -1120,8 +1122,13 @@ export function SecondaryNtmTraceabilityPanel() {
           Usage_Source: g.sourceType,
           NTM_Code: g.ntmCode,
           NTM_Name: g.ntmName,
-          BOM_Ratio_Per_Base: g.bomQtyPerBase > 0 ? `${g.bomQtyPerBase} / ${g.bomBaseQty} ${g.bomBaseUom}` : '-',
-          BOM_Std_Kg: g.bomStdKg,
+          ...(showBom
+            ? {
+                BOM_Ratio_Per_Base:
+                  g.bomQtyPerBase > 0 ? `${g.bomQtyPerBase} / ${g.bomBaseQty} ${g.bomBaseUom}` : '-',
+                BOM_Std_Kg: g.bomStdKg,
+              }
+            : {}),
           Actual_GI_Kg: g.actualGiKg,
           Effective_Consumed_Kg: g.effectiveConsumedKg,
           Variance_Kg: g.varianceKg,
@@ -1147,8 +1154,13 @@ export function SecondaryNtmTraceabilityPanel() {
             Usage_Source: g.sourceType,
             NTM_Code: g.ntmCode,
             NTM_Name: g.ntmName,
-            BOM_Ratio_Per_Base: g.bomQtyPerBase > 0 ? `${g.bomQtyPerBase} / ${g.bomBaseQty} ${g.bomBaseUom}` : '-',
-            BOM_Std_Kg: g.bomStdKg,
+            ...(showBom
+              ? {
+                  BOM_Ratio_Per_Base:
+                    g.bomQtyPerBase > 0 ? `${g.bomQtyPerBase} / ${g.bomBaseQty} ${g.bomBaseUom}` : '-',
+                  BOM_Std_Kg: g.bomStdKg,
+                }
+              : {}),
             Actual_GI_Kg: g.actualGiKg,
             Effective_Consumed_Kg: g.effectiveConsumedKg,
             Variance_Kg: g.varianceKg,
@@ -2380,17 +2392,19 @@ export function SecondaryNtmTraceabilityPanel() {
             >
               {t.traceability.ntmTabRules} ({ntmConversionRules.length})
             </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('bom_master')}
-              className={`px-3.5 py-1.5 rounded-DEFAULT font-label text-label-lg whitespace-nowrap shrink-0 transition-colors duration-state-change ${
-                subTab === 'bom_master'
-                  ? 'bg-light-primary text-light-on-primary'
-                  : 'bg-light-surface-container-low text-light-on-surface-variant hover:text-light-on-surface'
-              }`}
-            >
-              {t.traceability.ntmTabBomMaster} ({SAP_FINISH_GOOD_BOMS.length}+{SAP_FILTER_INHOUSE_BOMS.length})
-            </button>
+            {showBom && (
+              <button
+                type="button"
+                onClick={() => setSubTab('bom_master')}
+                className={`px-3.5 py-1.5 rounded-DEFAULT font-label text-label-lg whitespace-nowrap shrink-0 transition-colors duration-state-change ${
+                  subTab === 'bom_master'
+                    ? 'bg-light-primary text-light-on-primary'
+                    : 'bg-light-surface-container-low text-light-on-surface-variant hover:text-light-on-surface'
+                }`}
+              >
+                {t.traceability.ntmTabBomMaster} ({SAP_FINISH_GOOD_BOMS.length}+{SAP_FILTER_INHOUSE_BOMS.length})
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -2535,7 +2549,8 @@ export function SecondaryNtmTraceabilityPanel() {
                           ({row.convertedSourceUnits.toLocaleString('id-ID')} {row.sourceUom})
                         </div>
                         <div className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
-                          {row.kgPerSourceUnit} kg/{row.sourceUom} · BOM Share: {row.bomSharePct}%
+                          {row.kgPerSourceUnit} kg/{row.sourceUom}
+                          {showBom ? ` · BOM Share: ${row.bomSharePct}%` : ''}
                         </div>
                         {row.cutRagTobaccoShareInfo && (
                           <div className="font-mono text-[11px] text-warning tabular-nums">
@@ -2656,9 +2671,11 @@ export function SecondaryNtmTraceabilityPanel() {
                   <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant">
                     {t.traceability.ntmColGiMaterial}
                   </th>
-                  <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
-                    {t.traceability.ntmColGiBomStd}
-                  </th>
+                  {showBom && (
+                    <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
+                      {t.traceability.ntmColGiBomStd}
+                    </th>
+                  )}
                   <th className="px-3 py-2.5 font-label text-label-sm text-light-on-surface-variant text-right">
                     {t.traceability.ntmColGiActualFifo}
                   </th>
@@ -2674,7 +2691,7 @@ export function SecondaryNtmTraceabilityPanel() {
                 {filteredGiRows.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={6}
+                      colSpan={showBom ? 6 : 5}
                       className="px-3 py-8 text-center text-light-on-surface-variant"
                     >
                       {t.traceability.ntmEmptyGiFifo}
@@ -2723,19 +2740,21 @@ export function SecondaryNtmTraceabilityPanel() {
                         </span>
                       </td>
 
-                      <td className="px-3 py-2.5 text-right font-mono text-mono-sm tabular-nums whitespace-nowrap">
-                        <div className="font-semibold text-light-on-surface">
-                          {row.bomStdKg.toLocaleString('id-ID')} kg
-                        </div>
-                        <div className="text-label-sm text-light-on-surface-variant">
-                          {row.bomStdQty.toLocaleString('id-ID')} {row.effectiveUom}
-                        </div>
-                        {row.bomQtyPerBase > 0 && (
-                          <div className="text-label-sm text-light-on-surface-variant">
-                            Ratio {row.bomQtyPerBase}/{row.bomBaseQty} {row.bomBaseUom}
+                      {showBom && (
+                        <td className="px-3 py-2.5 text-right font-mono text-mono-sm tabular-nums whitespace-nowrap">
+                          <div className="font-semibold text-light-on-surface">
+                            {row.bomStdKg.toLocaleString('id-ID')} kg
                           </div>
-                        )}
-                      </td>
+                          <div className="text-label-sm text-light-on-surface-variant">
+                            {row.bomStdQty.toLocaleString('id-ID')} {row.effectiveUom}
+                          </div>
+                          {row.bomQtyPerBase > 0 && (
+                            <div className="text-label-sm text-light-on-surface-variant">
+                              Ratio {row.bomQtyPerBase}/{row.bomBaseQty} {row.bomBaseUom}
+                            </div>
+                          )}
+                        </td>
+                      )}
 
                       <td className="px-3 py-2.5 text-right font-mono text-mono-sm tabular-nums whitespace-nowrap">
                         <div className="font-semibold text-light-primary">
@@ -3171,7 +3190,7 @@ export function SecondaryNtmTraceabilityPanel() {
         )}
 
         {/* Tab 5: Secondary Master BOM 2-Level Explorer (62 Finish Goods + 30 Filter In-house) */}
-        {subTab === 'bom_master' && (
+        {showBom && subTab === 'bom_master' && (
           <div className="flex flex-col gap-gutter-md">
             {/* Header & Primary Controls */}
             <div className="flex flex-wrap items-start justify-between gap-gutter-sm border-b border-light-outline-variant pb-gutter-sm">
@@ -3860,11 +3879,13 @@ export function SecondaryNtmTraceabilityPanel() {
                           <div className="font-semibold text-light-primary">
                             GI {g.effectiveConsumedKg.toLocaleString('id-ID')} kg
                           </div>
-                          <div className="text-light-on-surface-variant">
-                            BOM Std {g.bomStdKg.toLocaleString('id-ID')} kg (
-                            {g.varianceKg >= 0 ? '+' : ''}
-                            {g.varianceKg.toLocaleString('id-ID')} kg)
-                          </div>
+                          {showBom && (
+                            <div className="text-light-on-surface-variant">
+                              BOM Std {g.bomStdKg.toLocaleString('id-ID')} kg (
+                              {g.varianceKg >= 0 ? '+' : ''}
+                              {g.varianceKg.toLocaleString('id-ID')} kg)
+                            </div>
+                          )}
                         </div>
                       </div>
                     ))}

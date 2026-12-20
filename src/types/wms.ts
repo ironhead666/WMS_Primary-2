@@ -2,6 +2,8 @@ export type UserRole = 'ADMIN' | 'OPERATOR' | 'MANAGER' | 'VIEWER';
 
 export type UserWorkspaceScope = 'PRIMARY' | 'SECONDARY' | 'ALL';
 
+export type AppMode = 'DEMO' | 'LIVE';
+
 export interface User {
   username: string;
   password: string;
@@ -610,3 +612,31 @@ export interface Mb51SyncSnapshot {
   slocMappingSummary: string;
   notes?: string;
 }
+
+export type AiSupportReportStatus = 'OPEN' | 'RESOLVED';
+
+export type AiSupportReportReason =
+  | 'AI_UNAVAILABLE'
+  | 'AI_CANNOT_ANSWER'
+  | 'USER_ESCALATION';
+
+export interface AiSupportReport {
+  id: number;
+  code: string;
+  createdAt: string;
+  appMode: AppMode;
+  workspace: ProcessStage;
+  activePage: PageId;
+  reportedBy: string;
+  reportedRole: UserRole;
+  question: string;
+  aiAnswer?: string;
+  reason: AiSupportReportReason;
+  userNote?: string;
+  status: AiSupportReportStatus;
+  assignedTo: string;
+  resolvedBy?: string;
+  resolvedAt?: string;
+  adminReply?: string;
+}
+

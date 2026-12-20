@@ -1,21 +1,25 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CheckSquare,
+  FlaskConical,
   GitBranch,
   History,
   LayoutDashboard,
   Lock,
   LogOut,
   QrCode,
+  RotateCcw,
+  ShieldCheck,
   SlidersHorizontal,
   User as UserIcon,
   Warehouse,
   Workflow,
 } from 'lucide-react';
 import { useWms } from '../context/WmsContext';
-import { resolveUserWorkspaceScope } from '../data/initialData';
+import { canAccessMasterSetting, resolveUserWorkspaceScope } from '../data/initialData';
 import { PageId } from '../types/wms';
 import { isSecondaryScopeRevision } from '../utils/fifoTraceability';
+import { AiAssistantWidget } from './AiAssistantWidget';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { ThemeSwitcher } from './ThemeSwitcher';
 
@@ -28,6 +32,8 @@ interface AppShellProps {
 export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
   const {
     currentUser,
+    appMode,
+    resetDemoData,
     activeWorkspace,
     setWorkspace,
     logout,
@@ -36,7 +42,10 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
     revisionRequests,
     transactions,
     items,
+    aiSupportReports,
   } = useWms();
+  const [confirmingReset, setConfirmingReset] = useState(false);
+  const [resetFeedback, setResetFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const navSection: PageId =
     activePage === 'detail'
@@ -69,6 +78,10 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
       : currentUser?.role === 'ADMIN'
       ? approvedAdminCount
       : 0;
+
+  const openAiReportCount = canAccessMasterSetting(currentUser)
+    ? aiSupportReports.filter((r) => r.status === 'OPEN').length
+    : 0;
 
   const allNavItems: { id: PageId; label: string; icon: React.ReactNode; badge?: number }[] = [
     {
@@ -107,6 +120,7 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
       id: 'setting',
       label: t.common.navSetting,
       icon: <SlidersHorizontal className="w-[18px] h-[18px]" aria-hidden="true" />,
+      badge: openAiReportCount,
     },
     {
       id: 'traceability',
@@ -124,6 +138,9 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
   ];
 
   const navItems = allNavItems.filter((item) => {
+    if (item.id === 'setting' && !canAccessMasterSetting(currentUser)) {
+      return false;
+    }
     if (activeWorkspace === 'SECONDARY') {
       const allowedInSecondary =
         item.id === 'dashboard' ||
@@ -131,7 +148,7 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
         item.id === 'laporan' ||
         item.id === 'pembatalan' ||
         item.id === 'manual' ||
-        (currentUser?.role === 'ADMIN' && item.id === 'setting');
+        (canAccessMasterSetting(currentUser) && item.id === 'setting');
       return allowedInSecondary && canViewPage(item.id);
     }
     return canViewPage(item.id);
@@ -180,6 +197,21 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
           </button>
 
           <div className="flex flex-wrap items-center gap-gutter-sm">
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-DEFAULT font-mono text-label-sm font-semibold whitespace-nowrap shrink-0 border ${
+                appMode === 'LIVE'
+                  ? 'bg-success-container text-on-success-container border-success/40'
+                  : 'bg-warning-container text-on-warning-container border-warning/40'
+              }`}
+            >
+              {appMode === 'LIVE' ? (
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <FlaskConical className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{appMode === 'LIVE' ? t.common.modeLive : t.common.modeDemo}</span>
+            </span>
+
             <div
               role="group"
               aria-label={t.login.workspaceLabel}
@@ -306,10 +338,70 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
         </div>
       </nav>
 
+      {/* DEMO Mode Banner */}
+      {appMode === 'DEMO' && (
+        <div
+          role="region"
+          aria-label={t.common.modeDemo}
+          className="bg-warning-container text-on-warning-container border-b border-warning/30"
+        >
+          <div className="max-w-7xl mx-auto px-page-margin py-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-body text-label-sm">
+              <FlaskConical className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{resetFeedback ? resetFeedback.text : t.common.demoBannerText}</span>
+            </div>
+            {canAccessMasterSetting(currentUser) && (
+              <div className="flex items-center gap-2 shrink-0">
+                {!confirmingReset ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetFeedback(null);
+                      setConfirmingReset(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm border border-on-warning-container/30 bg-light-surface-container-lowest/70 hover:bg-light-surface-container-lowest font-label text-label-sm text-on-warning-container transition-colors duration-state-change"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t.common.resetDemoBtn}</span>
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-label text-label-sm">
+                      {t.common.resetDemoConfirm}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = resetDemoData();
+                        setConfirmingReset(false);
+                        setResetFeedback({ ok: res.ok, text: res.message });
+                      }}
+                      className="px-2.5 py-1 rounded-sm bg-light-error text-light-on-error font-label text-label-sm hover:opacity-90"
+                    >
+                      {t.common.resetDemoConfirmYes}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingReset(false)}
+                      className="px-2.5 py-1 rounded-sm border border-on-warning-container/30 bg-light-surface-container-lowest/70 font-label text-label-sm text-on-warning-container hover:bg-light-surface-container-lowest"
+                    >
+                      {t.common.resetDemoCancel}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Main Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-page-margin py-gutter-lg flex flex-col gap-gutter-lg">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-page-margin py-gutter-lg pb-24 flex flex-col gap-gutter-lg">
         {children}
       </main>
+
+      {/* In-app AI Help Assistant */}
+      <AiAssistantWidget activePage={activePage} />
     </div>
   );
 }

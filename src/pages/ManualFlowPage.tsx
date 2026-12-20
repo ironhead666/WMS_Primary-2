@@ -14,6 +14,7 @@ import {
   Workflow,
 } from 'lucide-react';
 import { useWms } from '../context/WmsContext';
+import { canAccessMasterSetting } from '../data/initialData';
 import { PageId } from '../types/wms';
 import {
   C48_BOX_WEIGHT_KG,
@@ -150,9 +151,10 @@ export function ManualFlowPage({ onNavigate }: ManualFlowPageProps) {
   const targetPage = NODE_TARGET_PAGE[selectedNode];
   const canOpenTarget =
     canViewPage(targetPage) &&
+    (targetPage !== 'setting' || canAccessMasterSetting(currentUser)) &&
     (!isSecondaryWorkspace ||
       SECONDARY_NAV_PAGES.includes(targetPage) ||
-      (currentUser?.role === 'ADMIN' && targetPage === 'setting'));
+      (canAccessMasterSetting(currentUser) && targetPage === 'setting'));
 
   const toneAccentColor = (tone: SvgNodeGeom['tone']) => {
     switch (tone) {
