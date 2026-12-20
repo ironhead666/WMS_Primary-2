@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, Factory, Layers, LogIn, ShieldCheck } from 'lucide-react';
+import { Eye, EyeOff, Factory, Layers, LogIn } from 'lucide-react';
 import { LanguageSwitcher } from '../components/LanguageSwitcher';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { useWms } from '../context/WmsContext';
@@ -49,70 +49,6 @@ export function LoginPage() {
       setFeedback({ ok: true, text: res.message });
     }
   };
-
-  const fillDemo = (u: string, p: string, targetWs?: ProcessStage) => {
-    if (targetWs) {
-      setWorkspace(targetWs);
-    }
-    setUsername(u);
-    setPassword(p);
-    setFeedback(null);
-  };
-
-  const scopedDemos =
-    workspace === 'SECONDARY'
-      ? [
-          {
-            roleLabel: `${t.common.admin} · ${t.common.workspaceSecondaryShort}`,
-            roleClass: 'text-light-secondary',
-            u: 'sec_admin',
-            p: 'sec123',
-          },
-          {
-            roleLabel: `${t.common.manager} · ${t.common.workspaceSecondaryShort}`,
-            roleClass: 'text-warning',
-            u: 'sec_manager',
-            p: 'sec123',
-          },
-          {
-            roleLabel: `${t.common.operator} · ${t.common.workspaceSecondaryShort}`,
-            roleClass: 'text-light-on-surface-variant',
-            u: 'sec_operator',
-            p: 'sec123',
-          },
-          {
-            roleLabel: `${t.common.viewer} · ${t.common.workspaceSecondaryShort}`,
-            roleClass: 'text-light-on-surface-variant',
-            u: 'sec_viewer',
-            p: 'sec123',
-          },
-        ]
-      : [
-          {
-            roleLabel: `${t.common.admin} · ${t.common.workspacePrimaryShort}`,
-            roleClass: 'text-light-primary',
-            u: 'pri_admin',
-            p: 'pri123',
-          },
-          {
-            roleLabel: `${t.common.manager} · ${t.common.workspacePrimaryShort}`,
-            roleClass: 'text-warning',
-            u: 'manager1',
-            p: 'mgr123',
-          },
-          {
-            roleLabel: `${t.common.operator} · ${t.common.workspacePrimaryShort}`,
-            roleClass: 'text-light-on-surface-variant',
-            u: 'operator1',
-            p: 'op123',
-          },
-          {
-            roleLabel: `${t.common.viewer} · ${t.common.workspacePrimaryShort}`,
-            roleClass: 'text-light-on-surface-variant',
-            u: 'viewer1',
-            p: 'view123',
-          },
-        ];
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-center p-page-margin bg-light-surface text-light-on-surface">
@@ -261,44 +197,6 @@ export function LoginPage() {
               </span>
             </button>
           </form>
-
-          <div className="pt-gutter-sm border-t border-light-outline-variant flex flex-col gap-gutter-xs">
-            <span className="font-label text-label-sm text-light-on-surface-variant">
-              {t.login.demoHint}
-            </span>
-
-            <button
-              type="button"
-              onClick={() => fillDemo('admin', 'admin123')}
-              className="w-full px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant flex items-center justify-between gap-2 text-left hover:border-light-primary transition-colors duration-state-change"
-            >
-              <span className="inline-flex items-center gap-1.5 font-label text-label-sm text-light-primary">
-                <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{t.common.admin} ({t.common.workspaceAllShort})</span>
-              </span>
-              <span className="font-mono text-mono-sm text-light-on-surface tabular-nums">
-                admin / admin123
-              </span>
-            </button>
-
-            <div className="grid grid-cols-2 gap-gutter-xs">
-              {scopedDemos.map((demo) => (
-                <button
-                  key={demo.u}
-                  type="button"
-                  onClick={() => fillDemo(demo.u, demo.p, workspace)}
-                  className="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant text-left hover:border-light-primary transition-colors duration-state-change"
-                >
-                  <span className={`block font-label text-label-sm ${demo.roleClass}`}>
-                    {demo.roleLabel}
-                  </span>
-                  <span className="font-mono text-mono-sm text-light-on-surface">
-                    {demo.u} / {demo.p}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
         </article>
       </main>
     </div>
