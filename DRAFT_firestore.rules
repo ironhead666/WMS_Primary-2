@@ -11,8 +11,18 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isKtngMicrosoftUser() {
+      return isSignedIn() &&
+        request.auth.token.firebase.sign_in_provider == 'microsoft.com' &&
+        request.auth.token.email != null &&
+        request.auth.token.email.matches('.*@ktng\\.co\\.id$');
+    }
+
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        isKtngMicrosoftUser()
+      );
     }
 
     function isOwner(userId) {
@@ -47,7 +57,8 @@ service cloud.firestore {
     function isWorkspaceMember(workspaceId) {
       return isAdmin() ||
         isWorkspaceOwner(workspaceId) ||
-        (isVerifiedUser() && exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)));
+        (isVerifiedUser() && exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))) ||
+        (workspaceId == 'ktng_tspm_main' && isKtngMicrosoftUser());
     }
 
     // Entity Validation Helpers (Pillar 2)
@@ -464,7 +475,7 @@ service cloud.firestore {
             isAdmin() ||
             (isWorkspaceMember(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedByUid', 'updatedAt']))
           );
-        allow delete: if isValidId(entryId) && isWorkspaceMember(workspaceId);
+        allow delete: if isValidId(entryId) && (isAdmin() || isWorkspaceOwner(workspaceId));
       }
 
       match /secondaryTrace/{docKey} {
@@ -483,12 +494,12 @@ service cloud.firestore {
             isAdmin() ||
             (isWorkspaceMember(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedByUid', 'updatedAt']))
           );
-        allow delete: if isValidId(docKey) && isWorkspaceMember(workspaceId);
+        allow delete: if isValidId(docKey) && (isAdmin() || isWorkspaceOwner(workspaceId));
       }
 
       match /wmsUsers/{userKey} {
-        allow get: if isValidId(userKey) && isWorkspaceMember(workspaceId);
-        allow list: if isWorkspaceMember(workspaceId);
+        allow get: if isValidId(userKey) && (isAdmin() || isWorkspaceOwner(workspaceId));
+        allow list: if isAdmin() || isWorkspaceOwner(workspaceId);
         allow create: if isValidId(userKey) && (isAdmin() || isWorkspaceOwner(workspaceId)) &&
           isValidWmsOperator(incoming()) &&
           incoming().createdAt == request.time &&

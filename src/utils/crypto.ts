@@ -66,3 +66,16 @@ export function sha256HexSync(message: string): string {
     .map((v) => v.toString(16).padStart(8, '0'))
     .join('');
 }
+
+const SAFE_AVATAR_DATA_URL_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+export const MAX_AVATAR_DATA_URL_LENGTH = 150000;
+
+export function isSafeAvatarDataUrl(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_AVATAR_DATA_URL_LENGTH &&
+    SAFE_AVATAR_DATA_URL_RE.test(value)
+  );
+}
+

@@ -677,6 +677,10 @@ export function MasterSettingPage({ onNavigate }: MasterSettingPageProps) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      setInterfaceMsg({ ok: false, text: t.setting.backupInvalidMsg });
+      return;
+    }
     try {
       const text = await file.text();
       const res = importWorkspaceBackup(text);

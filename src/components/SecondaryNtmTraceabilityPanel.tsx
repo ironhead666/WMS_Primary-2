@@ -2282,42 +2282,43 @@ export function SecondaryNtmTraceabilityPanel() {
                       <FlaskConical className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>1-Cycle</span>
                     </button>
-                    {confirmClearNtm ? (
-                      <div className="inline-flex items-center gap-1 rounded-DEFAULT border border-light-error bg-light-error-container/70 px-2 py-1">
-                        <span className="font-label text-label-sm text-light-on-error-container">
-                          {t.common.confirmClearPrompt}
-                        </span>
+                    {currentUser?.role === 'ADMIN' &&
+                      (confirmClearNtm ? (
+                        <div className="inline-flex items-center gap-1 rounded-DEFAULT border border-light-error bg-light-error-container/70 px-2 py-1">
+                          <span className="font-label text-label-sm text-light-on-error-container">
+                            {t.common.confirmClearPrompt}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              clearNtmWasteRecords();
+                              clearNtmProdGrGi();
+                              clearNtmLots();
+                              setConfirmClearNtm(false);
+                              setFeedback({ ok: true, text: t.traceability.ntmCleared });
+                            }}
+                            className="px-2 py-0.5 rounded-DEFAULT bg-light-error text-light-on-primary font-label text-label-sm whitespace-nowrap"
+                          >
+                            {t.common.confirmClear}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmClearNtm(false)}
+                            className="px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface whitespace-nowrap"
+                          >
+                            {t.common.cancel}
+                          </button>
+                        </div>
+                      ) : (
                         <button
                           type="button"
-                          onClick={() => {
-                            clearNtmWasteRecords();
-                            clearNtmProdGrGi();
-                            clearNtmLots();
-                            setConfirmClearNtm(false);
-                            setFeedback({ ok: true, text: t.traceability.ntmCleared });
-                          }}
-                          className="px-2 py-0.5 rounded-DEFAULT bg-light-error text-light-on-primary font-label text-label-sm whitespace-nowrap"
+                          onClick={() => setConfirmClearNtm(true)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm hover:opacity-90 whitespace-nowrap"
                         >
-                          {t.common.confirmClear}
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{t.traceability.clearData}</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmClearNtm(false)}
-                          className="px-2 py-0.5 rounded-DEFAULT bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface whitespace-nowrap"
-                        >
-                          {t.common.cancel}
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmClearNtm(true)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-DEFAULT bg-light-error-container text-light-on-error-container font-label text-label-sm hover:opacity-90 whitespace-nowrap"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{t.traceability.clearData}</span>
-                      </button>
-                    )}
+                      ))}
                   </>
                 )}
               </div>

@@ -10,6 +10,7 @@ export interface User {
   credentialDigest?: string;
   role: UserRole;
   workspaceScope?: UserWorkspaceScope;
+  avatarDataUrl?: string;
 }
 
 export interface FinishProductBomTarget {

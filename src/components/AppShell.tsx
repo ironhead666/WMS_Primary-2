@@ -18,10 +18,12 @@ import {
 import { useWms } from '../context/WmsContext';
 import { canAccessMasterSetting, resolveUserWorkspaceScope } from '../data/initialData';
 import { PageId } from '../types/wms';
+import { isSafeAvatarDataUrl } from '../utils/crypto';
 import { isSecondaryScopeRevision } from '../utils/fifoTraceability';
 import { AiAssistantWidget } from './AiAssistantWidget';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { ThemeSwitcher } from './ThemeSwitcher';
+import { UserProfileModal } from './UserProfileModal';
 
 interface AppShellProps {
   activePage: PageId;
@@ -46,6 +48,7 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
   } = useWms();
   const [confirmingReset, setConfirmingReset] = useState(false);
   const [resetFeedback, setResetFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [profileOpen, setProfileOpen] = useState(false);
 
   const navSection: PageId =
     activePage === 'detail'
@@ -268,11 +271,24 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
             <ThemeSwitcher variant="header" />
             <LanguageSwitcher variant="header" />
 
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-highest/10 border border-light-inverse-on-surface/20 whitespace-nowrap shrink-0">
-              <UserIcon
-                className="w-4 h-4 text-light-inverse-primary shrink-0"
-                aria-hidden="true"
-              />
+            <button
+              type="button"
+              onClick={() => setProfileOpen(true)}
+              title={t.profile.openTooltip}
+              aria-label={t.profile.openTooltip}
+              className="inline-flex items-center gap-2 px-2.5 py-1 rounded-DEFAULT bg-light-surface-container-highest/10 border border-light-inverse-on-surface/20 hover:bg-light-surface-container-highest/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-inverse-primary whitespace-nowrap shrink-0 transition-colors duration-state-change"
+            >
+              {isSafeAvatarDataUrl(currentUser?.avatarDataUrl) ? (
+                <img
+                  src={currentUser.avatarDataUrl}
+                  alt={currentUser.username}
+                  className="w-6 h-6 rounded-full object-cover border border-light-inverse-on-surface/30 shrink-0"
+                />
+              ) : (
+                <span className="w-6 h-6 rounded-full bg-light-inverse-primary/20 text-light-inverse-primary inline-flex items-center justify-center shrink-0">
+                  <UserIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                </span>
+              )}
               <span className="font-label text-label-sm text-light-inverse-on-surface">
                 {currentUser?.username ?? 'admin'}
               </span>
@@ -291,7 +307,7 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
               <span className="font-mono text-label-sm text-light-inverse-on-surface/75">
                 {userScopeShort}
               </span>
-            </div>
+            </button>
 
             <button
               type="button"
@@ -402,6 +418,9 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
 
       {/* In-app AI Help Assistant */}
       <AiAssistantWidget activePage={activePage} />
+
+      {/* User Profile Modal (Avatar & Self-Service Password Reset) */}
+      {profileOpen && <UserProfileModal onClose={() => setProfileOpen(false)} />}
     </div>
   );
 }

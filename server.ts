@@ -145,7 +145,62 @@ interface LiveChatMessage {
   sentAt: string;
 }
 
+const ALLOWED_ROLES = new Set(['ADMIN', 'MANAGER', 'OPERATOR', 'VIEWER']);
+
+function sanitizeRole(val: unknown, fallback = 'VIEWER'): string {
+  const upper = sanitizeText(val, 24).toUpperCase();
+  return ALLOWED_ROLES.has(upper) ? upper : fallback;
+}
+
+function sanitizePageId(val: unknown, fallback = 'dashboard'): string {
+  const raw = sanitizeText(val, 40);
+  return /^[a-zA-Z0-9_-]{1,40}$/.test(raw) ? raw : fallback;
+}
+
+function isAllowedWsOrigin(originHeader: string | undefined, hostHeader: string | undefined): boolean {
+  if (!originHeader) return true;
+  if (!hostHeader) return false;
+  try {
+    const originHost = new URL(originHeader).host.toLowerCase();
+    const expectedHost = hostHeader.split(',')[0].trim().toLowerCase();
+    return Boolean(originHost) && originHost === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
 const MAX_CHAT_HISTORY = 250;
+const MAX_WS_CLIENTS = 200;
+const AI_RATE_WINDOW_MS = 60_000;
+const AI_RATE_MAX_REQUESTS = 20;
+const WS_RATE_WINDOW_MS = 10_000;
+const WS_RATE_MAX_MESSAGES = 20;
+
+const aiRequestWindows = new Map<string, number[]>();
+
+function isAiRateLimited(ipKey: string): boolean {
+  const now = Date.now();
+  const prev = aiRequestWindows.get(ipKey) ?? [];
+  const recent = prev.filter((ts) => now - ts < AI_RATE_WINDOW_MS);
+  if (recent.length >= AI_RATE_MAX_REQUESTS) {
+    aiRequestWindows.set(ipKey, recent);
+    return true;
+  }
+  recent.push(now);
+  aiRequestWindows.set(ipKey, recent);
+  if (aiRequestWindows.size > 500) {
+    for (const [key, list] of aiRequestWindows.entries()) {
+      const pruned = list.filter((ts) => now - ts < AI_RATE_WINDOW_MS);
+      if (pruned.length === 0) {
+        aiRequestWindows.delete(key);
+      } else {
+        aiRequestWindows.set(key, pruned);
+      }
+    }
+  }
+  return false;
+}
+
 const clients = new Map<WebSocket, OnlineClient>();
 const liveChatMessages: LiveChatMessage[] = [];
 
@@ -226,7 +281,15 @@ function broadcastChatMessage(msg: LiveChatMessage): void {
 }
 
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+app.use(express.json({ limit: '256kb' }));
 
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ ok: true, onlineUsers: getOnlineUserSummaries().length });
@@ -234,6 +297,17 @@ app.get('/api/health', (_req: Request, res: Response) => {
 
 app.post('/api/assistant', async (req: Request, res: Response) => {
   try {
+    const callerIp =
+      (typeof req.headers['x-forwarded-for'] === 'string'
+        ? req.headers['x-forwarded-for'].split(',')[0].trim()
+        : req.ip) || 'unknown';
+    if (isAiRateLimited(callerIp)) {
+      res.status(429).json({
+        error: 'Terlalu banyak permintaan ke asisten AI. Mohon tunggu sebentar sebelum mencoba lagi.',
+      });
+      return;
+    }
+
     const body = (req.body ?? {}) as AssistantRequestBody;
     const message = sanitizeText(body.message, 2000);
     if (!message) {
@@ -261,12 +335,12 @@ app.post('/api/assistant', async (req: Request, res: Response) => {
       })
       .filter((h) => h.text.length > 0);
 
-    const ctx = body.context ?? {};
+    const ctx = body.context && typeof body.context === 'object' ? body.context : {};
     const appMode = ctx.appMode === 'LIVE' ? 'LIVE' : 'DEMO';
     const workspace = ctx.workspace === 'SECONDARY' ? 'SECONDARY' : 'PRIMARY';
-    const role = sanitizeText(ctx.role, 32) || 'OPERATOR';
-    const username = sanitizeText(ctx.username, 64) || 'user';
-    const activePage = sanitizeText(ctx.activePage, 64) || 'dashboard';
+    const role = sanitizeRole(ctx.role, 'OPERATOR');
+    const username = sanitizeUsername(ctx.username) || 'user';
+    const activePage = sanitizePageId(ctx.activePage, 'dashboard');
     const language =
       ctx.language === 'en' ? 'English' : ctx.language === 'ko' ? 'Korean' : 'Indonesian';
 
@@ -358,6 +432,21 @@ async function startServer() {
     server: httpServer,
     path: '/ws/chat',
     maxPayload: 16 * 1024,
+    verifyClient: (info, callback) => {
+      if (clients.size >= MAX_WS_CLIENTS) {
+        callback(false, 503, 'Too many connections');
+        return;
+      }
+      const hostHeader =
+        (typeof info.req.headers['x-forwarded-host'] === 'string'
+          ? info.req.headers['x-forwarded-host']
+          : info.req.headers.host) || '';
+      if (!isAllowedWsOrigin(info.origin, hostHeader)) {
+        callback(false, 403, 'Forbidden origin');
+        return;
+      }
+      callback(true);
+    },
   });
 
   wss.on('connection', (ws) => {
@@ -372,6 +461,7 @@ async function startServer() {
       connectedAt: new Date().toISOString(),
       isAlive: true,
     };
+    const msgTimestamps: number[] = [];
     clients.set(ws, client);
 
     ws.on('pong', () => {
@@ -379,12 +469,16 @@ async function startServer() {
     });
 
     ws.on('message', (rawData) => {
-      let data: Record<string, unknown>;
+      let parsed: unknown;
       try {
-        data = JSON.parse(String(rawData)) as Record<string, unknown>;
+        parsed = JSON.parse(String(rawData));
       } catch {
         return;
       }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return;
+      }
+      const data = parsed as Record<string, unknown>;
       const msgType = typeof data.type === 'string' ? data.type : '';
 
       if (msgType === 'ping') {
@@ -399,10 +493,10 @@ async function startServer() {
           return;
         }
         client.username = username;
-        client.role = sanitizeText(data.role, 24).toUpperCase() || 'VIEWER';
+        client.role = sanitizeRole(data.role, 'VIEWER');
         client.workspace = data.workspace === 'SECONDARY' ? 'SECONDARY' : 'PRIMARY';
         client.appMode = data.appMode === 'LIVE' ? 'LIVE' : 'DEMO';
-        client.activePage = sanitizeText(data.activePage, 40) || 'dashboard';
+        client.activePage = sanitizePageId(data.activePage, 'dashboard');
         client.isAlive = true;
 
         safeSend(ws, {
@@ -417,15 +511,25 @@ async function startServer() {
       if (!client.username) return;
 
       if (msgType === 'update_context') {
-        client.role = sanitizeText(data.role, 24).toUpperCase() || client.role;
+        client.role = sanitizeRole(data.role, client.role);
         client.workspace = data.workspace === 'SECONDARY' ? 'SECONDARY' : 'PRIMARY';
         client.appMode = data.appMode === 'LIVE' ? 'LIVE' : 'DEMO';
-        client.activePage = sanitizeText(data.activePage, 40) || client.activePage;
+        client.activePage = sanitizePageId(data.activePage, client.activePage);
         broadcastPresence();
         return;
       }
 
       if (msgType === 'message:send') {
+        const nowMs = Date.now();
+        while (msgTimestamps.length > 0 && nowMs - msgTimestamps[0] >= WS_RATE_WINDOW_MS) {
+          msgTimestamps.shift();
+        }
+        if (msgTimestamps.length >= WS_RATE_MAX_MESSAGES) {
+          safeSend(ws, { type: 'error', error: 'Rate limit exceeded' });
+          return;
+        }
+        msgTimestamps.push(nowMs);
+
         const text = sanitizeText(data.text, 1000);
         if (!text) return;
         const rawTo = typeof data.to === 'string' ? data.to.trim() : 'ALL';
@@ -476,15 +580,19 @@ async function startServer() {
   });
 
   const heartbeat = setInterval(() => {
+    let removedAny = false;
     for (const [ws, client] of clients.entries()) {
       if (!client.isAlive) {
+        if (client.username) removedAny = true;
         clients.delete(ws);
         ws.terminate();
-        broadcastPresence();
         continue;
       }
       client.isAlive = false;
       ws.ping();
+    }
+    if (removedAny) {
+      broadcastPresence();
     }
   }, 30000);
 

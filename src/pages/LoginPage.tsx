@@ -11,6 +11,7 @@ export function LoginPage() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
+  const [showForgot, setShowForgot] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const handleSelectMode = (nextMode: AppMode) => {
@@ -211,6 +212,20 @@ export function LoginPage() {
                   )}
                 </button>
               </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowForgot((v) => !v)}
+                  className="font-label text-label-sm text-light-primary hover:underline"
+                >
+                  {t.profile.forgotLink}
+                </button>
+              </div>
+              {showForgot && (
+                <p className="rounded-sm bg-light-surface-container-low border border-light-outline-variant px-3 py-2 font-body text-label-sm text-light-on-surface-variant">
+                  {t.profile.forgotHint}
+                </p>
+              )}
             </label>
 
             {feedback && (

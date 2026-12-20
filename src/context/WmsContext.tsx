@@ -22,7 +22,7 @@ import {
   LEGACY_DEMO_USERNAMES,
   resolveUserWorkspaceScope,
 } from '../data/initialData';
-import { sha256HexSync } from '../utils/crypto';
+import { isSafeAvatarDataUrl, sha256HexSync } from '../utils/crypto';
 import { Language, TRANSLATIONS, Translations } from '../i18n/translations';
 import {
   AiSupportReport,
@@ -413,6 +413,12 @@ interface WmsContextValue extends WmsState {
   }) => ActionResult & { reportCode?: string };
   resolveAiSupportReport: (reportId: number, adminReply: string) => ActionResult;
   reopenAiSupportReport: (reportId: number) => ActionResult;
+  changeOwnPassword: (
+    currentPassword: string,
+    newPassword: string,
+    confirmPassword: string
+  ) => ActionResult;
+  updateOwnAvatar: (avatarDataUrl: string | null) => ActionResult;
 }
 
 function normalizeRolePermissions(
@@ -458,12 +464,19 @@ function mergeSeedUsers(stored?: User[]): User[] {
           : u.password && u.password.length > 0
           ? sha256HexSync(u.password)
           : seed?.credentialDigest;
-      return {
+      const safeAvatar = isSafeAvatarDataUrl(u.avatarDataUrl) ? u.avatarDataUrl : undefined;
+      const merged: User = {
         ...u,
         password: '',
         credentialDigest: digest,
         workspaceScope: resolveUserWorkspaceScope(u),
       };
+      if (safeAvatar) {
+        merged.avatarDataUrl = safeAvatar;
+      } else {
+        delete merged.avatarDataUrl;
+      }
+      return merged;
     });
   const existingNames = new Set(normalizedStored.map((u) => u.username.toLowerCase()));
   const missing = INITIAL_USERS.filter((u) => !existingNames.has(u.username.toLowerCase()));
@@ -4029,6 +4042,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
                   credentialDigest: nextDigest,
                   role,
                   workspaceScope: safeScope,
+                  ...(existing.avatarDataUrl ? { avatarDataUrl: existing.avatarDataUrl } : {}),
                 }
               : u
           )
@@ -4200,9 +4214,24 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     if (!canAccessMasterSetting(state.currentUser)) {
       return { ok: false, message: t.messages.settingAdminOnly };
     }
+    if (typeof jsonText !== 'string' || jsonText.length > 10 * 1024 * 1024) {
+      return { ok: false, message: t.setting.backupInvalidMsg };
+    }
     try {
-      const raw = JSON.parse(jsonText) as { state?: Partial<WmsState> } & Partial<WmsState>;
-      const payload = raw.state && typeof raw.state === 'object' ? raw.state : raw;
+      const parsed = JSON.parse(jsonText, (key, value) => {
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+          return undefined;
+        }
+        return value;
+      }) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, message: t.setting.backupInvalidMsg };
+      }
+      const raw = parsed as { state?: Partial<WmsState> } & Partial<WmsState>;
+      const payload =
+        raw.state && typeof raw.state === 'object' && !Array.isArray(raw.state)
+          ? raw.state
+          : raw;
       if (!payload || !Array.isArray(payload.items) || !Array.isArray(payload.transactions)) {
         return { ok: false, message: t.setting.backupInvalidMsg };
       }
@@ -4376,7 +4405,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   };
 
   const clearWasteRecords = () => {
-    if (state.currentUser?.role === 'VIEWER') return;
+    if (state.currentUser?.role !== 'ADMIN') return;
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
     setState((prev) => {
@@ -5002,7 +5031,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   };
 
   const clearSecondaryGrRecords = () => {
-    if (state.currentUser?.role === 'VIEWER') return;
+    if (state.currentUser?.role !== 'ADMIN') return;
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
     setState((prev) => {
@@ -5136,12 +5165,12 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   };
 
   const resetDefaultNtmLots = () => {
-    if (state.currentUser?.role === 'VIEWER') return;
+    if (state.currentUser?.role !== 'ADMIN') return;
     uploadNtmLotMappings(INITIAL_NTM_LOT_MAPPINGS, 'it_inventory_send_gr_ntm_1cycle.xlsx');
   };
 
   const clearNtmLots = () => {
-    if (state.currentUser?.role === 'VIEWER') return;
+    if (state.currentUser?.role !== 'ADMIN') return;
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
     setState((prev) => {
@@ -5313,7 +5342,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   };
 
   const clearNtmWasteRecords = () => {
-    if (state.currentUser?.role === 'VIEWER') return;
+    if (state.currentUser?.role !== 'ADMIN') return;
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
     setState((prev) => {
@@ -5461,7 +5490,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   };
 
   const clearNtmProdGrGi = () => {
-    if (state.currentUser?.role === 'VIEWER') return;
+    if (state.currentUser?.role !== 'ADMIN') return;
     const actor = state.currentUser?.username ?? 'admin';
     const timestamp = formatNowTimestamp();
     setState((prev) => {
@@ -5963,6 +5992,125 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     return { ok: true, message: t.assistant.adminReopenSuccess(target.code) };
   };
 
+  const changeOwnPassword = (
+    currentPassword: string,
+    newPassword: string,
+    confirmPassword: string
+  ): ActionResult => {
+    const current = latestStateRef.current.currentUser;
+    if (!current) {
+      return { ok: false, message: t.login.errRequired };
+    }
+    if (!currentPassword || !newPassword || !confirmPassword) {
+      return { ok: false, message: t.profile.errRequired };
+    }
+    const userRecord = latestStateRef.current.users.find(
+      (u) => u.username.toLowerCase() === current.username.toLowerCase()
+    );
+    if (!userRecord) {
+      return { ok: false, message: t.profile.errCurrentInvalid };
+    }
+    const currentDigest = sha256HexSync(currentPassword);
+    const currentMatches =
+      (userRecord.credentialDigest && userRecord.credentialDigest === currentDigest) ||
+      (userRecord.password.length > 0 && userRecord.password === currentPassword);
+    if (!currentMatches) {
+      return { ok: false, message: t.profile.errCurrentInvalid };
+    }
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      return { ok: false, message: t.profile.errMinLength };
+    }
+    if (newPassword !== confirmPassword) {
+      return { ok: false, message: t.profile.errMismatch };
+    }
+    if (newPassword === currentPassword) {
+      return { ok: false, message: t.profile.errSameAsCurrent };
+    }
+
+    const nextDigest = sha256HexSync(newPassword);
+    const timestamp = formatNowTimestamp();
+    const targetLower = current.username.toLowerCase();
+
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.username.toLowerCase() === targetLower
+          ? { ...u, password: '', credentialDigest: nextDigest }
+          : u
+      ),
+      currentUser:
+        prev.currentUser && prev.currentUser.username.toLowerCase() === targetLower
+          ? { ...prev.currentUser, password: '', credentialDigest: nextDigest }
+          : prev.currentUser,
+      auditLogs: [
+        {
+          id: nextUniqueId(prev.auditLogs, 100),
+          time: timestamp,
+          user: current.username,
+          action: 'PASSWORD_CHANGE',
+          target: `users (${current.username})`,
+          detail: `User ${current.username} updated their own password`,
+        },
+        ...prev.auditLogs,
+      ],
+    }));
+
+    return { ok: true, message: t.profile.passwordUpdated };
+  };
+
+  const updateOwnAvatar = (avatarDataUrl: string | null): ActionResult => {
+    const current = latestStateRef.current.currentUser;
+    if (!current) {
+      return { ok: false, message: t.login.errRequired };
+    }
+    if (avatarDataUrl !== null) {
+      if (!isSafeAvatarDataUrl(avatarDataUrl)) {
+        return { ok: false, message: t.profile.avatarInvalidType };
+      }
+    }
+
+    const timestamp = formatNowTimestamp();
+    const targetLower = current.username.toLowerCase();
+    const applyAvatar = (u: User): User => {
+      if (avatarDataUrl === null) {
+        const next: User = { ...u };
+        delete next.avatarDataUrl;
+        return next;
+      }
+      return { ...u, avatarDataUrl };
+    };
+
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.username.toLowerCase() === targetLower ? applyAvatar(u) : u
+      ),
+      currentUser:
+        prev.currentUser && prev.currentUser.username.toLowerCase() === targetLower
+          ? applyAvatar(prev.currentUser)
+          : prev.currentUser,
+      auditLogs: [
+        {
+          id: nextUniqueId(prev.auditLogs, 100),
+          time: timestamp,
+          user: current.username,
+          action: 'AVATAR_UPDATE',
+          target: `users (${current.username})`,
+          detail:
+            avatarDataUrl === null
+              ? `User ${current.username} removed their profile photo`
+              : `User ${current.username} updated their profile photo`,
+        },
+        ...prev.auditLogs,
+      ],
+    }));
+
+    return {
+      ok: true,
+      message: avatarDataUrl ? t.profile.avatarUpdated : t.profile.avatarRemoved,
+    };
+  };
+
   return (
     <WmsContext.Provider
       value={{
@@ -6045,6 +6193,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         submitAiSupportReport,
         resolveAiSupportReport,
         reopenAiSupportReport,
+        changeOwnPassword,
+        updateOwnAvatar,
       }}
     >
       {children}

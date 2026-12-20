@@ -530,11 +530,13 @@ export function exportToCsv(
   rows: (string | number)[][]
 ): void {
   const escapeCell = (cell: string | number) => {
-    const str = String(cell ?? '');
-    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-      return `"${str.replace(/"/g, '""')}"`;
+    const rawStr = String(cell ?? '');
+    const neutralized =
+      typeof cell === 'string' && /^[=+\-@\t\r]/.test(rawStr) ? `'${rawStr}` : rawStr;
+    if (neutralized.includes(',') || neutralized.includes('"') || neutralized.includes('\n') || neutralized.includes('\r')) {
+      return `"${neutralized.replace(/"/g, '""')}"`;
     }
-    return str;
+    return neutralized;
   };
 
   const csvContent =
